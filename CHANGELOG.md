@@ -10,6 +10,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Security & Isolation
+
+- Rebranded Privacy Cockpit (`隐私工作台`) with independent app identifier `io.github.brucewang5638.privacycockpit`, isolated data directories (`~/.privacy_cockpit`, `~/.privacy_cockpit_dev`), isolated DPAPI vault directories (`%LOCALAPPDATA%\privacy-cockpit`, `%LOCALAPPDATA%\privacy-cockpit-dev`), and deep-link scheme `privacy-cockpit://`.
+- Disconnected upstream update endpoints, signing key, announcements, ads, sponsors, remote config, and background model catalog polling; disabled legacy background wakeup schedulers.
+- Enforced fail-closed privacy consent (missing/corrupt/read-error blocks collection), Rust-authoritative consent sync with visible error handling, and safe atomic vault writes with rolling `.bak` backups.
+- Protected `.bak` backups, `worktrees`, `backups`, vaults, and upstream `~/.cockpit_tools` data from cleanup.
+- Streamlined GitHub Actions to Windows x64 + Linux x64 daily checks and added an independent Windows x64 draft release pipeline.
+
 ## [1.7.1] - 2026-12-27
 
 ### Added

@@ -10,6 +10,14 @@
 
 ## [Unreleased]
 
+### 安全与独立化治理
+
+- 完成「隐私工作台 / Privacy Cockpit」品牌与应用隔离：独立应用标识 `io.github.brucewang5638.privacycockpit`、独立数据目录（`~/.privacy_cockpit` / `~/.privacy_cockpit_dev`）、独立 Windows 隐私保险库目录（`%LOCALAPPDATA%\privacy-cockpit` / `%LOCALAPPDATA%\privacy-cockpit-dev`）及自有协议 `privacy-cockpit://`。
+- 断开原版自动更新、签名公钥、公告、广告、赞助商、远程配置与后台模型目录每小时轮询，停用已移除页面的后台唤醒调度器。
+- 修复 P0 安全隐患：隐私授权默认关闭（文件缺失/损坏/读取失败均暂停采集）、Rust 后端作为唯一权威状态且禁止静默吞掉同步失败、保险库改为复用原子写入并保留 `.bak` 滚动备份。
+- 数据清理默认保护 `.bak` 备份、`worktrees`、`backups`、凭据保险库以及原版 `~/.cockpit_tools` 数据目录。
+- 重构 GitHub Actions 为 Windows x64 + Linux x64 日常检查，并建立独立可回滚的 Windows x64 草稿发布流水线。
+
 ## [1.7.1] - 2026-12-27
 
 ### 新增

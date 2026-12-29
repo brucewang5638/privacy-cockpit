@@ -36,6 +36,9 @@ function findExecutable(releaseDir, explicitPath) {
   const candidates = explicitPath
     ? [explicitPath]
     : [
+        path.join(releaseDir, 'privacy-cockpit.exe'),
+        path.join(releaseDir, 'Privacy Cockpit.exe'),
+        path.join(releaseDir, 'Privacy.Cockpit.exe'),
         path.join(releaseDir, 'cockpit_tools.exe'),
         path.join(releaseDir, 'cockpit-tools.exe'),
         path.join(releaseDir, 'Cockpit.Tools.exe'),
@@ -200,7 +203,7 @@ function buildWindowsPortableArchive({ releaseDir, outputDir, version, executabl
   const releaseRoot = path.resolve(releaseDir);
   const executablePath = findExecutable(releaseRoot, executable && path.resolve(executable));
   const files = collectPortableFiles({ releaseDir: releaseRoot, executablePath });
-  const archiveRoot = `Cockpit.Tools_${version}_x64-portable`;
+  const archiveRoot = `Privacy.Cockpit_${version}_x64-portable`;
   const entries = files.map((file) => ({
     sourcePath: file.sourcePath,
     archivePath: path.join(archiveRoot, file.archivePath),
@@ -212,11 +215,11 @@ function buildWindowsPortableArchive({ releaseDir, outputDir, version, executabl
   entries.push({
     archivePath: path.join(archiveRoot, 'README.txt'),
     content: Buffer.from(
-      'Cockpit Tools portable edition\r\n\r\n' +
+      'Privacy Cockpit (隐私工作台) portable edition\r\n\r\n' +
       `Extract this folder and run ${path.basename(executablePath)}.\r\n` +
         'To update, download the new portable ZIP and extract all files together.\r\n' +
         'Windows 10/11 with Microsoft Edge WebView2 Runtime is required.\r\n' +
-        '账号和配置仍按当前 Windows 用户目录保存，不会随 ZIP 文件夹自动迁移。\r\n',
+        '账号和配置独立保存在当前用户目录 ~/.privacy_cockpit 下，与原版 Cockpit Tools 完全隔离，不会随 ZIP 文件夹自动迁移。\r\n',
       'utf8',
     ),
   });
