@@ -1,5 +1,6 @@
 pub mod account_egress;
 pub mod atomic_io;
+pub mod privacy_change_plan;
 pub mod privacy_dlp_hook;
 pub mod privacy_file_guard;
 pub mod privacy_fingerprint;

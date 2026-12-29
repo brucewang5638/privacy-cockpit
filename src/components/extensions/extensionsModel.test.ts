@@ -357,10 +357,13 @@ test('ExtensionsHubPage stays native, uses plain Chinese labels, and has origin 
   const src = readFileSync(new URL('../../pages/ExtensionsHubPage.tsx', import.meta.url), 'utf8');
   assert.ok(!src.includes('ClientExtensionsPage'));
   assert.ok(!src.includes('cx-matrix'));
+  assert.ok(!src.includes('dt-kpi-strip')); // Removed fixed 4-cell KPI strip
+  assert.ok(!src.includes('公共库')); // Renamed to 本机库
   assert.ok(src.includes('工具自带'));
   assert.ok(src.includes('我的'));
+  assert.ok(src.includes('从其他工具添加'));
+  assert.ok(src.includes('看用法'));
   assert.ok(src.includes('ex-checkbox'));
-  assert.ok(src.includes('同步到其他工具'));
   assert.ok(!src.includes('分配给 AI'));
   assert.ok(!src.includes('多工具共用'));
   assert.ok(!src.includes('也用于：'));
@@ -371,6 +374,8 @@ test('ExtensionsHubPage stays native, uses plain Chinese labels, and has origin 
     'utf8',
   );
   assert.ok(!drawerSrc.includes('ui/Switch'));
+  assert.ok(!drawerSrc.includes('公共库'));
+  assert.ok(drawerSrc.includes('本机库'));
   assert.ok(!src.includes('KeyRound')); // Removed confusing 🔑N badges from list rows
   assert.equal(parentDirOf('C:\\Users\\a\\.claude\\settings.json'), 'C:\\Users\\a\\.claude');
 });

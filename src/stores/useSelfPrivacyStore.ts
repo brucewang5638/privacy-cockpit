@@ -195,9 +195,9 @@ export const useSelfPrivacyStore = create<SelfPrivacyStore>((set, get) => ({
             db_connection: 'block',
             env_secret: 'block',
             git_auth_url: 'block',
-            personal_pii: 'confirm',
-            internal_net: 'redact',
-            local_path_user: 'redact',
+            personal_pii: 'block',
+            internal_net: 'warn',
+            local_path_user: 'warn',
           }
         : mode === 'standard'
           ? { ...DEFAULT_DLP_ACTIONS }

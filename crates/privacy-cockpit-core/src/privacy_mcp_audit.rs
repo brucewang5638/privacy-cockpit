@@ -43,9 +43,21 @@ pub struct McpServerAuditItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct McpUnreadableConfig {
+    pub client: String,
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct McpAuditReport {
     pub scanned_at: i64,
     pub scanned_configs: Vec<String>,
+    #[serde(default)]
+    pub unreadable_configs: Vec<McpUnreadableConfig>,
+    #[serde(default)]
+    pub incomplete: bool,
     pub total_servers: usize,
     pub high_risk_count: usize,
     pub medium_risk_count: usize,
@@ -630,6 +642,7 @@ pub fn audit_mcp_configs_from_paths(
     let home_lower = home_dir.map(|p| p.display().to_string().to_lowercase());
     let mut seen_paths = BTreeSet::new();
     let mut scanned_configs = Vec::new();
+    let mut unreadable_configs = Vec::new();
     let mut servers = Vec::new();
 
     for (client, path) in sources {
@@ -640,15 +653,31 @@ pub fn audit_mcp_configs_from_paths(
         if !seen_paths.insert(path_str.clone()) {
             continue;
         }
-        let Ok(content) = fs::read_to_string(path) else {
-            continue;
+        let content = match fs::read_to_string(path) {
+            Ok(c) => c,
+            Err(_) => {
+                unreadable_configs.push(McpUnreadableConfig {
+                    client: (*client).to_string(),
+                    path: path_str,
+                    reason: "无法读取配置文件（权限不足或被占用）。".to_string(),
+                });
+                continue;
+            }
         };
-        scanned_configs.push(path_str);
-        let parsed = if path
+        let is_toml = path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
-        {
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"));
+        if !is_toml && serde_json::from_str::<Value>(&content).is_err() {
+            unreadable_configs.push(McpUnreadableConfig {
+                client: (*client).to_string(),
+                path: path_str,
+                reason: "JSON 格式损坏，无法解析 MCP 权限。".to_string(),
+            });
+            continue;
+        }
+        scanned_configs.push(path_str);
+        let parsed = if is_toml {
             parse_codex_toml_mcp_servers(&content)
         } else {
             parse_json_mcp_servers(&content)
@@ -673,8 +702,24 @@ pub fn audit_mcp_configs_from_paths(
     let total_servers = servers.len();
     let high_risk_count = servers.iter().filter(|s| s.risk_level == "high").count();
     let medium_risk_count = servers.iter().filter(|s| s.risk_level == "medium").count();
+    let incomplete = !unreadable_configs.is_empty();
 
-    let summary = if total_servers == 0 {
+    let summary = if incomplete {
+        if high_risk_count > 0 {
+            format!(
+                "检查不全：已检查 {} 份配置、发现 {} 个高风险插件；另有 {} 份配置无法读取或解析。",
+                scanned_configs.len(),
+                high_risk_count,
+                unreadable_configs.len()
+            )
+        } else {
+            format!(
+                "检查不全：已检查 {} 份配置，另有 {} 份配置无法读取或解析，不能判定为无风险。",
+                scanned_configs.len(),
+                unreadable_configs.len()
+            )
+        }
+    } else if total_servers == 0 {
         format!("已检查 {} 个配置文件，暂未发现已启用的 MCP 插件。", scanned_configs.len())
     } else if high_risk_count > 0 {
         format!(
@@ -693,6 +738,8 @@ pub fn audit_mcp_configs_from_paths(
     McpAuditReport {
         scanned_at: Utc::now().timestamp(),
         scanned_configs,
+        unreadable_configs,
+        incomplete,
         total_servers,
         high_risk_count,
         medium_risk_count,
@@ -837,5 +884,17 @@ API_KEY = "{secret}"
         assert_eq!(report.servers[0].flagged_env_keys, vec!["API_KEY".to_string()]);
         let serialized = serde_json::to_string(&report).expect("serialize");
         assert!(!serialized.contains(secret));
+    }
+
+    #[test]
+    fn corrupt_json_mcp_config_marks_report_incomplete() {
+        let dir = tempdir().expect("tempdir");
+        let bad = dir.path().join("mcp.json");
+        fs::write(&bad, "{not valid json").expect("write bad json");
+
+        let report = audit_mcp_configs_from_paths(&[("Cursor", bad)], None);
+        assert!(report.incomplete);
+        assert_eq!(report.unreadable_configs.len(), 1);
+        assert!(report.summary.contains("检查不全"));
     }
 }

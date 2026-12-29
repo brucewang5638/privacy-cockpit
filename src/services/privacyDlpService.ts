@@ -6,7 +6,15 @@
 
 export type DlpRiskTier = 'critical' | 'high' | 'medium' | 'low';
 
-export type DlpAction = 'block' | 'confirm' | 'redact' | 'info' | 'off';
+export type DlpAction = 'block' | 'warn' | 'off';
+
+export function normalizeLegacyDlpAction(raw: string): DlpAction {
+  const lower = (raw || '').trim().toLowerCase();
+  if (lower === 'block' || lower === 'confirm') return 'block';
+  if (lower === 'warn' || lower === 'redact' || lower === 'info') return 'warn';
+  if (lower === 'off') return 'off';
+  return 'block';
+}
 
 export type DlpCategoryId =
   | 'api_key_jwt'
@@ -34,22 +42,20 @@ export const DLP_TIER_META: Record<DlpRiskTier, { label: string; tone: 'risk' | 
 };
 
 export const DLP_ACTION_LABELS: Record<DlpAction, string> = {
-  block: '默认阻止',
-  confirm: '确认后处理',
-  redact: '建议脱敏',
-  info: '一般提示',
-  off: '已关闭',
+  block: '拦截发送',
+  warn: '提示并放行',
+  off: '关闭此规则',
 };
 
 export const DLP_CATEGORIES: DlpCategoryMeta[] = [
-  { id: 'private_key', label: 'SSH 与其他私钥', tier: 'critical', defaultAction: 'block', description: 'PEM / OpenSSH 私钥代码块' },
-  { id: 'api_key_jwt', label: 'API Key / Token / JWT', tier: 'critical', defaultAction: 'block', description: 'sk- / ghp_ / AKIA / AIza / JWT 令牌' },
-  { id: 'db_connection', label: '数据库连接串与密码', tier: 'high', defaultAction: 'confirm', description: 'postgres/mysql/mongodb/redis 连接串或 password=' },
-  { id: 'env_secret', label: '环境变量敏感凭据', tier: 'high', defaultAction: 'confirm', description: '*_API_KEY / *_SECRET / *_TOKEN / DATABASE_URL 赋值' },
-  { id: 'git_auth_url', label: 'Git 远程地址认证凭据', tier: 'high', defaultAction: 'confirm', description: 'https://user:pass@host/repo.git' },
-  { id: 'personal_pii', label: '手机号 / 身份证 / 邮箱', tier: 'medium', defaultAction: 'redact', description: '中国大陆手机号、18 位身份证与邮箱地址' },
-  { id: 'internal_net', label: '内网 IP / 企业内部域名', tier: 'medium', defaultAction: 'redact', description: 'RFC1918 私网 IP 及 .corp/.internal/.lan/.local 域名' },
-  { id: 'local_path_user', label: '本机用户名与绝对路径', tier: 'low', defaultAction: 'info', description: 'C:\\Users\\姓名\\、/Users/姓名/、/home/姓名/' },
+  { id: 'private_key', label: '私钥', tier: 'critical', defaultAction: 'block', description: 'SSH、PEM 等私钥内容' },
+  { id: 'api_key_jwt', label: '访问密钥与令牌', tier: 'critical', defaultAction: 'block', description: 'API Key、Token、JWT' },
+  { id: 'db_connection', label: '数据库凭据', tier: 'high', defaultAction: 'block', description: '带密码的数据库连接串' },
+  { id: 'env_secret', label: '环境变量中的密钥', tier: 'high', defaultAction: 'block', description: '赋值给密钥变量的内容' },
+  { id: 'git_auth_url', label: 'Git 地址中的凭据', tier: 'high', defaultAction: 'block', description: '含账号密码或令牌的远程地址' },
+  { id: 'personal_pii', label: '个人信息', tier: 'medium', defaultAction: 'warn', description: '手机号、证件号、邮箱' },
+  { id: 'internal_net', label: '内部网络信息', tier: 'medium', defaultAction: 'warn', description: '内网地址、内部域名' },
+  { id: 'local_path_user', label: '用户名与本机路径', tier: 'low', defaultAction: 'warn', description: '可能包含真实姓名的文件路径' },
 ];
 
 export const DEFAULT_DLP_ACTIONS: Record<DlpCategoryId, DlpAction> = DLP_CATEGORIES.reduce(

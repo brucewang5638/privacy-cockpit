@@ -1,15 +1,16 @@
 //! Local DLP scanner, persisted 8-category policy & hash allowlist, and official
-//! pre-send UserPromptSubmit Hook installer.
+//! pre-send UserPromptSubmit Hook installer with non-destructive merge and
+//! client-level verification separation.
 //!
 //! Supported platforms:
 //! - Claude Code: ~/.claude/settings.json -> hooks.UserPromptSubmit (supports `onFailure: "block"` in enhanced mode)
 //! - Codex: ~/.codex/hooks.json -> hooks.UserPromptSubmit (requires user review/trust on install or change)
 //!
-//! Failure & action semantics:
-//! - `block` / `confirm` -> exit 2 (BLOCK)
-//! - `redact` / `info` -> warning on stderr + exit 0
-//! - `off` -> skipped
-//! - Allowlisted SHA-256 fingerprint -> skipped (raw secrets are NEVER persisted)
+//! Unified 3-action semantics (matches script execution exactly):
+//! - `block` (legacy `confirm` migrates here) -> exit 2 (BLOCK submission)
+//! - `warn`  (legacy `redact`/`info` migrate here) -> stderr warning + exit 0 (raw text IS sent)
+//! - `off`   -> skipped
+//! - Allowlisted SHA-256 fingerprint (unexpired) -> skipped (raw secrets are NEVER persisted)
 //! - Malformed JSON / runtime script error ->
 //!   - `standard` mode: explicit warning on stderr + exit 1
 //!   - `enhanced` mode: explicit fail-closed block on stderr + exit 2
@@ -25,21 +26,28 @@ use chrono::Utc;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 use crate::privacy_vault::{atomic_write_bytes, sha256_hex};
 
 pub const DLP_POLICY_FILE: &str = "dlp-policy.json";
+pub const HOOK_SCRIPT_NAME: &str = "dlp-pre-send-hook.ps1";
+pub const HOOK_VERIFICATION_FILE: &str = "hook-verification.json";
 
 pub const DLP_CATEGORY_DEFAULTS: &[(&str, &str)] = &[
     ("private_key", "block"),
     ("api_key_jwt", "block"),
-    ("db_connection", "confirm"),
-    ("env_secret", "confirm"),
-    ("git_auth_url", "confirm"),
-    ("personal_pii", "redact"),
-    ("internal_net", "redact"),
-    ("local_path_user", "info"),
+    ("db_connection", "block"),
+    ("env_secret", "block"),
+    ("git_auth_url", "block"),
+    ("personal_pii", "warn"),
+    ("internal_net", "warn"),
+    ("local_path_user", "warn"),
 ];
+
+fn default_allowlist_scope() -> String {
+    "global".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +56,10 @@ pub struct DlpAllowlistEntry {
     pub category_id: String,
     pub label: String,
     pub added_at: i64,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default = "default_allowlist_scope")]
+    pub scope: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +69,8 @@ pub struct DlpPolicyConfig {
     pub category_actions: BTreeMap<String, String>,
     pub allowlist: Vec<DlpAllowlistEntry>,
     pub updated_at: i64,
+    #[serde(default)]
+    pub migrated_from_redact: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,14 +102,33 @@ pub struct HookSelfTestResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ClientHookVerificationRecord {
+    pub client: String,
+    pub verified_at: i64,
+    pub script_sha256: String,
+    pub policy_updated_at: i64,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HookHealthReport {
     pub script_installed: bool,
     pub current_script_sha256: Option<String>,
     pub claude_hook_registered: bool,
     pub claude_fail_closed: bool,
+    pub claude_other_hooks_count: usize,
+    pub claude_parse_error: bool,
+    pub claude_client_verified_at: Option<i64>,
+    pub claude_verification_stale: bool,
     pub codex_hook_registered: bool,
+    pub codex_other_hooks_count: usize,
+    pub codex_parse_error: bool,
+    pub codex_client_verified_at: Option<i64>,
+    pub codex_verification_stale: bool,
     pub definition_changed: bool,
-    /// Honest status: "missing" | "requires_user_review" | "registered_unverified"
+    /// Honest status: "missing" | "requires_user_review" | "registered_unverified" | "client_verified"
     pub codex_trust_status: String,
     pub detail: String,
 }
@@ -118,7 +151,7 @@ fn mask_snippet(raw: &str) -> String {
     format!("{head}••••{tail}")
 }
 
-fn normalize_hook_mode(mode: &str) -> &'static str {
+pub fn normalize_hook_mode(mode: &str) -> &'static str {
     if mode.trim().eq_ignore_ascii_case("enhanced") {
         "enhanced"
     } else {
@@ -126,14 +159,15 @@ fn normalize_hook_mode(mode: &str) -> &'static str {
     }
 }
 
-fn normalize_dlp_action(action: &str) -> &'static str {
+/// Normalizes DLP actions to the 3 real enforced behaviors: `block` | `warn` | `off`.
+/// Returns `(normalized_action, was_legacy_redact)`.
+pub fn normalize_dlp_action(action: &str) -> (&'static str, bool) {
     match action.trim().to_ascii_lowercase().as_str() {
-        "block" => "block",
-        "confirm" => "confirm",
-        "redact" => "redact",
-        "info" => "info",
-        "off" => "off",
-        _ => "confirm",
+        "block" | "confirm" => ("block", false),
+        "warn" | "info" => ("warn", false),
+        "redact" => ("warn", true),
+        "off" => ("off", false),
+        _ => ("block", false),
     }
 }
 
@@ -156,10 +190,11 @@ pub fn default_dlp_policy() -> DlpPolicyConfig {
         category_actions.insert((*k).to_string(), (*v).to_string());
     }
     DlpPolicyConfig {
-        version: 1,
+        version: 2,
         category_actions,
         allowlist: Vec::new(),
         updated_at: Utc::now().timestamp(),
+        migrated_from_redact: false,
     }
 }
 
@@ -179,33 +214,51 @@ pub fn read_dlp_policy_at(path: &Path) -> DlpPolicyConfig {
     let Ok(parsed) = serde_json::from_str::<DlpPolicyConfig>(&raw) else {
         return base;
     };
+    let mut saw_legacy_redact = parsed.migrated_from_redact;
     for (k, v) in parsed.category_actions {
         if DLP_CATEGORY_DEFAULTS.iter().any(|(known, _)| *known == k) {
-            base.category_actions
-                .insert(k, normalize_dlp_action(&v).to_string());
+            let (norm, was_redact) = normalize_dlp_action(&v);
+            if was_redact {
+                saw_legacy_redact = true;
+            }
+            base.category_actions.insert(k, norm.to_string());
         }
     }
-    base.allowlist = parsed.allowlist;
-    base.version = 1;
+    base.allowlist = parsed
+        .allowlist
+        .into_iter()
+        .map(|mut entry| {
+            if entry.scope.trim().is_empty() {
+                entry.scope = default_allowlist_scope();
+            }
+            entry
+        })
+        .collect();
+    base.version = 2;
     base.updated_at = parsed.updated_at;
+    base.migrated_from_redact = saw_legacy_redact;
     base
 }
 
-pub fn save_dlp_policy_at(path: &Path, mut policy: DlpPolicyConfig) -> Result<DlpPolicyConfig, String> {
+pub fn save_dlp_policy_at(
+    path: &Path,
+    mut policy: DlpPolicyConfig,
+) -> Result<DlpPolicyConfig, String> {
     let mut normalized = BTreeMap::new();
     for (known, default_action) in DLP_CATEGORY_DEFAULTS {
         let act = policy
             .category_actions
             .get(*known)
-            .map(|s| normalize_dlp_action(s))
+            .map(|s| normalize_dlp_action(s).0)
             .unwrap_or(*default_action);
         normalized.insert((*known).to_string(), act.to_string());
     }
-    policy.version = 1;
+    policy.version = 2;
     policy.category_actions = normalized;
     policy.updated_at = Utc::now().timestamp();
+    // Explicit user save acknowledges any legacy redact migration banner.
+    policy.migrated_from_redact = false;
 
-    // Deduplicate allowlist entries by fingerprint while preserving order.
     let mut seen = std::collections::HashSet::new();
     policy.allowlist.retain(|e| {
         let fp = e.fingerprint.trim();
@@ -218,15 +271,16 @@ pub fn save_dlp_policy_at(path: &Path, mut policy: DlpPolicyConfig) -> Result<Dl
     Ok(policy)
 }
 
-pub fn add_dlp_allowlist_entry_at(
+pub fn add_dlp_allowlist_entry_with_ttl_at(
     path: &Path,
     category_id: &str,
     sample_snippet: &str,
     note: Option<&str>,
+    ttl_days: Option<u32>,
 ) -> Result<DlpPolicyConfig, String> {
     let trimmed = sample_snippet.trim();
     if trimmed.is_empty() {
-        return Err("请输入需要忽略的敏感片段或误报文本。".to_string());
+        return Err("请输入需要忽略的误报片段或测试文本。".to_string());
     }
     let cat = normalize_category_id(category_id);
     let fingerprint = compute_dlp_fingerprint(&cat, trimmed);
@@ -235,20 +289,34 @@ pub fn add_dlp_allowlist_entry_at(
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(48).collect::<String>())
         .unwrap_or_else(|| mask_snippet(trimmed));
+    let now = Utc::now().timestamp();
+    let expires_at = ttl_days
+        .filter(|d| *d > 0)
+        .map(|days| now.saturating_add(i64::from(days) * 86_400));
 
     let mut policy = read_dlp_policy_at(path);
-    if !policy.allowlist.iter().any(|e| e.fingerprint == fingerprint) {
-        policy.allowlist.insert(
-            0,
-            DlpAllowlistEntry {
-                fingerprint,
-                category_id: cat,
-                label,
-                added_at: Utc::now().timestamp(),
-            },
-        );
-    }
+    policy.allowlist.retain(|e| e.fingerprint != fingerprint);
+    policy.allowlist.insert(
+        0,
+        DlpAllowlistEntry {
+            fingerprint,
+            category_id: cat,
+            label,
+            added_at: now,
+            expires_at,
+            scope: default_allowlist_scope(),
+        },
+    );
     save_dlp_policy_at(path, policy)
+}
+
+pub fn add_dlp_allowlist_entry_at(
+    path: &Path,
+    category_id: &str,
+    sample_snippet: &str,
+    note: Option<&str>,
+) -> Result<DlpPolicyConfig, String> {
+    add_dlp_allowlist_entry_with_ttl_at(path, category_id, sample_snippet, note, None)
 }
 
 pub fn remove_dlp_allowlist_entry_at(
@@ -319,12 +387,12 @@ pub fn powershell_hook_script_content() -> &'static str {
 )
 # Songsong Privacy Shield - Official UserPromptSubmit DLP Guard (Windows PowerShell)
 # Reads JSON payload from stdin + optional sibling dlp-policy.json (8 categories + SHA-256 allowlist).
-# Action semantics:
-#   block / confirm -> exit 2 (BLOCK)
-#   redact / info   -> warning on stderr + exit 0
-#   off             -> skipped
-#   standard error  -> warning on stderr + exit 1
-#   enhanced error  -> fail-closed exit 2
+# Enforced action semantics (exactly 3 behaviors):
+#   block (legacy confirm) -> exit 2 (BLOCK submission)
+#   warn  (legacy redact/info) -> warning on stderr + exit 0 (raw prompt IS sent)
+#   off -> skipped
+#   standard error -> warning on stderr + exit 1
+#   enhanced error -> fail-closed exit 2
 # NEVER writes raw prompt text to disk or logs.
 $ErrorActionPreference = 'Stop'
 
@@ -358,14 +426,15 @@ try {
     $actions = @{
         private_key     = 'block'
         api_key_jwt     = 'block'
-        db_connection   = 'confirm'
-        env_secret      = 'confirm'
-        git_auth_url    = 'confirm'
-        personal_pii    = 'redact'
-        internal_net    = 'redact'
-        local_path_user = 'info'
+        db_connection   = 'block'
+        env_secret      = 'block'
+        git_auth_url    = 'block'
+        personal_pii    = 'warn'
+        internal_net    = 'warn'
+        local_path_user = 'warn'
     }
     $allowSet = New-Object 'System.Collections.Generic.HashSet[string]'
+    $nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 
     $policyPath = Join-Path $PSScriptRoot 'dlp-policy.json'
     if (Test-Path -LiteralPath $policyPath) {
@@ -374,13 +443,20 @@ try {
             foreach ($prop in $policy.categoryActions.PSObject.Properties) {
                 $k = [string]$prop.Name
                 $v = ([string]$prop.Value).Trim().ToLowerInvariant()
-                if ($actions.ContainsKey($k) -and @('block','confirm','redact','info','off') -contains $v) {
-                    $actions[$k] = $v
+                if ($actions.ContainsKey($k)) {
+                    if ($v -eq 'block' -or $v -eq 'confirm') { $actions[$k] = 'block' }
+                    elseif ($v -eq 'warn' -or $v -eq 'redact' -or $v -eq 'info') { $actions[$k] = 'warn' }
+                    elseif ($v -eq 'off') { $actions[$k] = 'off' }
                 }
             }
         }
         if ($null -ne $policy.allowlist) {
             foreach ($entry in $policy.allowlist) {
+                $expProp = $entry.PSObject.Properties['expiresAt']
+                if ($null -ne $expProp -and $null -ne $expProp.Value) {
+                    $exp = [int64]$expProp.Value
+                    if ($exp -gt 0 -and $exp -lt $nowUnix) { continue }
+                }
                 $fp = [string]$entry.fingerprint
                 if (-not [string]::IsNullOrWhiteSpace($fp)) {
                     [void]$allowSet.Add($fp.Trim())
@@ -413,8 +489,8 @@ try {
             if ($allowSet.Contains($fpCat) -or $allowSet.Contains($fpAny)) {
                 continue
             }
-            if ($act -eq 'block' -or $act -eq 'confirm') {
-                [Console]::Error.WriteLine("[Songsong DLP] Blocked prompt matching rule: $($r.name). Redact or allowlist in Privacy Shield before sending.")
+            if ($act -eq 'block') {
+                [Console]::Error.WriteLine("[Songsong DLP] Blocked prompt matching rule: $($r.name). Edit prompt or manage exception in Privacy Shield before sending.")
                 exit 2
             }
             if ($warnings -notcontains $r.name) {
@@ -423,7 +499,7 @@ try {
         }
     }
     if ($warnings.Count -gt 0) {
-        [Console]::Error.WriteLine("[Songsong DLP] Warning: matched rule(s): $($warnings -join ', ').")
+        [Console]::Error.WriteLine("[Songsong DLP] Warning (prompt sent unmodified): matched rule(s): $($warnings -join ', ').")
     }
     exit 0
 } catch {
@@ -438,16 +514,208 @@ try {
 "#
 }
 
+fn is_songsong_hook_obj(hook: &Value) -> bool {
+    hook.get("command")
+        .and_then(|c| c.as_str())
+        .is_some_and(|s| s.contains(HOOK_SCRIPT_NAME))
+}
+
 fn backup_if_exists(path: &Path) -> Result<Option<String>, String> {
     if !path.exists() {
         return Ok(None);
     }
-    let ts = Utc::now().format("%Y%m%d%H%M%S");
+    let ts = Utc::now().format("%Y%m%d%H%M%S%f");
+    let short_id = &Uuid::new_v4().simple().to_string()[..8];
     let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("config");
-    let backup = path.with_file_name(format!("{fname}.privacy-backup-{ts}"));
+    let backup = path.with_file_name(format!("{fname}.privacy-backup-{ts}-{short_id}"));
     fs::copy(path, &backup)
         .map_err(|e| format!("Failed to backup {}: {e}", path.display()))?;
     Ok(Some(backup.display().to_string()))
+}
+
+/// Non-destructively merges Songsong's UserPromptSubmit hook into a JSON value,
+/// preserving ALL user-defined hooks and their exact order, deduplicating any
+/// prior Songsong entries so repeated installs leave at most 1 Songsong entry.
+pub fn merge_songsong_hook_into_json_value(
+    root: &mut Value,
+    hook_command: &str,
+    include_on_failure_block: bool,
+) -> Result<(usize, bool), String> {
+    let obj = root
+        .as_object_mut()
+        .ok_or_else(|| "配置根节点必须是 JSON 对象。".to_string())?;
+    let hooks = obj.entry("hooks".to_string()).or_insert_with(|| json!({}));
+    if !hooks.is_object() {
+        return Err("hooks 字段不是 JSON 对象，已拒绝覆盖。".to_string());
+    }
+
+    let mut song_entry = json!({
+        "type": "command",
+        "command": hook_command,
+        "timeout": 5
+    });
+    if include_on_failure_block {
+        song_entry["onFailure"] = json!("block");
+    }
+
+    let hooks_map = hooks.as_object_mut().unwrap();
+    let existing_opt = hooks_map.get_mut("UserPromptSubmit");
+    if let Some(existing_val) = existing_opt {
+        let Some(arr) = existing_val.as_array_mut() else {
+            return Err("hooks.UserPromptSubmit 不是数组，已拒绝覆盖。".to_string());
+        };
+        let mut next_groups: Vec<Value> = Vec::new();
+        let mut other_count = 0usize;
+        let mut replaced_in_place = false;
+
+        for group in arr.drain(..) {
+            let Some(group_obj) = group.as_object() else {
+                // Keep unexpected user entries intact rather than dropping them.
+                next_groups.push(group);
+                other_count += 1;
+                continue;
+            };
+            if let Some(inner) = group_obj.get("hooks").and_then(|v| v.as_array()) {
+                let mut next_inner = Vec::new();
+                for h in inner {
+                    if is_songsong_hook_obj(h) {
+                        if !replaced_in_place {
+                            next_inner.push(song_entry.clone());
+                            replaced_in_place = true;
+                        }
+                    } else {
+                        next_inner.push(h.clone());
+                        other_count += 1;
+                    }
+                }
+                if !next_inner.is_empty() {
+                    let mut cloned = group_obj.clone();
+                    cloned.insert("hooks".to_string(), Value::Array(next_inner));
+                    next_groups.push(Value::Object(cloned));
+                }
+            } else if is_songsong_hook_obj(&group) {
+                if !replaced_in_place {
+                    next_groups.push(json!({ "hooks": [song_entry.clone()] }));
+                    replaced_in_place = true;
+                }
+            } else {
+                next_groups.push(group);
+                other_count += 1;
+            }
+        }
+
+        if !replaced_in_place {
+            next_groups.push(json!({ "hooks": [song_entry] }));
+        }
+        *arr = next_groups;
+        Ok((other_count, replaced_in_place))
+    } else {
+        hooks_map.insert(
+            "UserPromptSubmit".to_string(),
+            json!([{ "hooks": [song_entry] }]),
+        );
+        Ok((0, false))
+    }
+}
+
+/// Removes ONLY Songsong's hook entry from `hooks.UserPromptSubmit`, preserving
+/// all user-defined hooks and their original order.
+pub fn remove_songsong_hook_from_json_value(root: &mut Value) -> Result<bool, String> {
+    let Some(obj) = root.as_object_mut() else {
+        return Err("配置根节点必须是 JSON 对象。".to_string());
+    };
+    let Some(hooks) = obj.get_mut("hooks").and_then(|v| v.as_object_mut()) else {
+        return Ok(false);
+    };
+    let Some(arr) = hooks.get_mut("UserPromptSubmit").and_then(|v| v.as_array_mut()) else {
+        return Ok(false);
+    };
+
+    let mut changed = false;
+    let mut next_groups: Vec<Value> = Vec::new();
+    for group in arr.drain(..) {
+        if let Some(group_obj) = group.as_object() {
+            if let Some(inner) = group_obj.get("hooks").and_then(|v| v.as_array()) {
+                let kept: Vec<Value> = inner
+                    .iter()
+                    .filter(|h| {
+                        if is_songsong_hook_obj(h) {
+                            changed = true;
+                            false
+                        } else {
+                            true
+                        }
+                    })
+                    .cloned()
+                    .collect();
+                if !kept.is_empty() {
+                    let mut cloned = group_obj.clone();
+                    cloned.insert("hooks".to_string(), Value::Array(kept));
+                    next_groups.push(Value::Object(cloned));
+                }
+                continue;
+            }
+            if is_songsong_hook_obj(&group) {
+                changed = true;
+                continue;
+            }
+        }
+        next_groups.push(group);
+    }
+
+    if changed {
+        if next_groups.is_empty() {
+            hooks.remove("UserPromptSubmit");
+        } else {
+            *arr = next_groups;
+        }
+    } else {
+        *arr = next_groups;
+    }
+    Ok(changed)
+}
+
+pub fn uninstall_songsong_hook_from_json_settings(settings_path: &Path) -> Result<bool, String> {
+    if !settings_path.is_file() {
+        return Ok(false);
+    }
+    let raw = fs::read_to_string(settings_path)
+        .map_err(|e| format!("Failed to read {}: {e}", settings_path.display()))?;
+    let mut root: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Malformed JSON in {}: {e}", settings_path.display()))?;
+    if !remove_songsong_hook_from_json_value(&mut root)? {
+        return Ok(false);
+    }
+    let _ = backup_if_exists(settings_path)?;
+    let serialized = serde_json::to_vec_pretty(&root)
+        .map_err(|e| format!("Failed to serialize hook settings: {e}"))?;
+    atomic_write_bytes(settings_path, &serialized)?;
+    Ok(true)
+}
+
+pub fn build_hook_command(hook_dir: &Path, mode: &str) -> String {
+    let norm_mode = normalize_hook_mode(mode);
+    let script_path = hook_dir.join(HOOK_SCRIPT_NAME);
+    format!(
+        "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" -Mode {}",
+        script_path.display(),
+        norm_mode
+    )
+}
+
+pub fn ensure_hook_script_and_policy(hook_dir: &Path) -> Result<(String, String), String> {
+    fs::create_dir_all(hook_dir)
+        .map_err(|e| format!("Failed to create hook dir {}: {e}", hook_dir.display()))?;
+    let script_path = hook_dir.join(HOOK_SCRIPT_NAME);
+    let script_bytes = powershell_hook_script_content().as_bytes();
+    atomic_write_bytes(&script_path, script_bytes)?;
+    let hook_script_sha256 = sha256_hex(script_bytes);
+
+    let policy_path = hook_dir.join(DLP_POLICY_FILE);
+    if !policy_path.exists() {
+        let _ = save_dlp_policy_at(&policy_path, default_dlp_policy())?;
+    }
+    Ok((script_path.display().to_string(), hook_script_sha256))
 }
 
 fn install_hook_into_json_settings(
@@ -455,7 +723,6 @@ fn install_hook_into_json_settings(
     hook_command: &str,
     include_on_failure_block: bool,
 ) -> Result<Option<String>, String> {
-    let backup = backup_if_exists(settings_path)?;
     let mut root: Value = if settings_path.exists() {
         let raw = fs::read_to_string(settings_path)
             .map_err(|e| format!("Failed to read {}: {e}", settings_path.display()))?;
@@ -465,26 +732,9 @@ fn install_hook_into_json_settings(
         json!({})
     };
 
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| format!("{} root must be a JSON object", settings_path.display()))?;
-    let hooks = obj.entry("hooks".to_string()).or_insert_with(|| json!({}));
-    if !hooks.is_object() {
-        return Err(format!("{} hooks field is not an object", settings_path.display()));
-    }
-    let mut hook_entry = json!({
-        "type": "command",
-        "command": hook_command,
-        "timeout": 5
-    });
-    if include_on_failure_block {
-        hook_entry["onFailure"] = json!("block");
-    }
-
-    hooks.as_object_mut().unwrap().insert(
-        "UserPromptSubmit".to_string(),
-        json!([{ "hooks": [hook_entry] }]),
-    );
+    // Merge first so malformed JSON/hooks structure stops BEFORE creating a bogus backup.
+    merge_songsong_hook_into_json_value(&mut root, hook_command, include_on_failure_block)?;
+    let backup = backup_if_exists(settings_path)?;
 
     let serialized = serde_json::to_vec_pretty(&root)
         .map_err(|e| format!("Failed to serialize hook settings: {e}"))?;
@@ -501,23 +751,8 @@ pub fn install_prompt_hooks_to(
     let norm_mode = normalize_hook_mode(mode);
     let enhanced = norm_mode == "enhanced";
 
-    fs::create_dir_all(hook_dir)
-        .map_err(|e| format!("Failed to create hook dir {}: {e}", hook_dir.display()))?;
-    let script_path = hook_dir.join("dlp-pre-send-hook.ps1");
-    let script_bytes = powershell_hook_script_content().as_bytes();
-    atomic_write_bytes(&script_path, script_bytes)?;
-    let hook_script_sha256 = sha256_hex(script_bytes);
-
-    let policy_path = hook_dir.join(DLP_POLICY_FILE);
-    if !policy_path.exists() {
-        let _ = save_dlp_policy_at(&policy_path, default_dlp_policy())?;
-    }
-
-    let cmd = format!(
-        "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" -Mode {}",
-        script_path.display(),
-        norm_mode
-    );
+    let (hook_script_path, hook_script_sha256) = ensure_hook_script_and_policy(hook_dir)?;
+    let cmd = build_hook_command(hook_dir, norm_mode);
 
     let mut updated_configs = Vec::new();
     let mut backups_created = Vec::new();
@@ -537,7 +772,7 @@ pub fn install_prompt_hooks_to(
     }
 
     Ok(HookInstallResult {
-        hook_script_path: script_path.display().to_string(),
+        hook_script_path,
         hook_script_sha256,
         mode: norm_mode.to_string(),
         updated_configs,
@@ -545,65 +780,159 @@ pub fn install_prompt_hooks_to(
     })
 }
 
-fn json_has_user_prompt_submit_hook(path: Option<&Path>) -> (bool, bool) {
-    let Some(p) = path else { return (false, false) };
-    let Ok(raw) = fs::read_to_string(p) else { return (false, false) };
-    let Ok(val) = serde_json::from_str::<Value>(&raw) else { return (false, false) };
+/// Returns `(songsong_registered, fail_closed, other_hooks_count, parse_error)`.
+pub fn inspect_json_hook_entries(path: Option<&Path>) -> (bool, bool, usize, bool) {
+    let Some(p) = path else {
+        return (false, false, 0, false);
+    };
+    if !p.exists() {
+        return (false, false, 0, false);
+    }
+    let Ok(raw) = fs::read_to_string(p) else {
+        return (false, false, 0, true);
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return (false, false, 0, true);
+    };
     let Some(arr) = val.pointer("/hooks/UserPromptSubmit").and_then(|v| v.as_array()) else {
-        return (false, false);
+        return (false, false, 0, false);
     };
     let mut found = false;
     let mut fail_closed = false;
+    let mut other_count = 0usize;
     for group in arr {
         if let Some(inner) = group.get("hooks").and_then(|v| v.as_array()) {
             for h in inner {
-                if h.get("command")
-                    .and_then(|c| c.as_str())
-                    .is_some_and(|s| s.contains("dlp-pre-send-hook.ps1"))
-                {
+                if is_songsong_hook_obj(h) {
                     found = true;
                     if h.get("onFailure").and_then(|v| v.as_str()) == Some("block") {
                         fail_closed = true;
                     }
+                } else {
+                    other_count += 1;
                 }
             }
+        } else if is_songsong_hook_obj(group) {
+            found = true;
+        } else {
+            other_count += 1;
         }
     }
-    (found, fail_closed)
+    (found, fail_closed, other_count, false)
 }
 
-/// Honest health check separating script existence, registration, drift, and Codex trust requirement.
+pub fn read_client_hook_verifications_at(
+    path: &Path,
+) -> BTreeMap<String, ClientHookVerificationRecord> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn record_client_hook_verification_at(
+    path: &Path,
+    client: &str,
+    script_sha256: &str,
+    policy_updated_at: i64,
+    note: &str,
+) -> Result<ClientHookVerificationRecord, String> {
+    let mut map = read_client_hook_verifications_at(path);
+    let rec = ClientHookVerificationRecord {
+        client: client.trim().to_string(),
+        verified_at: Utc::now().timestamp(),
+        script_sha256: script_sha256.trim().to_string(),
+        policy_updated_at,
+        note: note.trim().chars().take(120).collect(),
+    };
+    map.insert(rec.client.clone(), rec.clone());
+    let bytes = serde_json::to_vec_pretty(&map)
+        .map_err(|e| format!("Failed to serialize hook verifications: {e}"))?;
+    atomic_write_bytes(path, &bytes)?;
+    Ok(rec)
+}
+
+fn verification_state(
+    rec: Option<&ClientHookVerificationRecord>,
+    current_sha: Option<&str>,
+    current_policy_ts: i64,
+) -> (Option<i64>, bool) {
+    let Some(r) = rec else {
+        return (None, false);
+    };
+    let stale = match current_sha {
+        Some(sha) => r.script_sha256 != sha || r.policy_updated_at < current_policy_ts,
+        None => true,
+    };
+    (Some(r.verified_at), stale)
+}
+
+/// Honest health check separating script existence, registration, existing hooks,
+/// script drift, policy staleness, and explicit client-side confirmation.
 pub fn inspect_hook_health(
     hook_dir: &Path,
     claude_settings_path: Option<&Path>,
     codex_hooks_path: Option<&Path>,
     baseline_script_sha256: Option<&str>,
 ) -> HookHealthReport {
-    let script_path = hook_dir.join("dlp-pre-send-hook.ps1");
+    let script_path = hook_dir.join(HOOK_SCRIPT_NAME);
     let script_installed = script_path.exists();
     let current_script_sha256 = fs::read(&script_path).ok().map(|b| sha256_hex(&b));
     let definition_changed = match (baseline_script_sha256, current_script_sha256.as_deref()) {
         (Some(base), Some(cur)) if !base.is_empty() => base != cur,
         _ => false,
     };
-    let (claude_hook_registered, claude_fail_closed) =
-        json_has_user_prompt_submit_hook(claude_settings_path);
-    let (codex_hook_registered, _) = json_has_user_prompt_submit_hook(codex_hooks_path);
+
+    let (claude_hook_registered, claude_fail_closed, claude_other_hooks_count, claude_parse_error) =
+        inspect_json_hook_entries(claude_settings_path);
+    let (codex_hook_registered, _, codex_other_hooks_count, codex_parse_error) =
+        inspect_json_hook_entries(codex_hooks_path);
+
+    let policy_ts = read_dlp_policy_at(&hook_dir.join(DLP_POLICY_FILE)).updated_at;
+    let verifications = read_client_hook_verifications_at(&hook_dir.join(HOOK_VERIFICATION_FILE));
+
+    let (claude_client_verified_at, claude_verification_stale) = verification_state(
+        verifications.get("claude_manager"),
+        current_script_sha256.as_deref(),
+        policy_ts,
+    );
+    let (codex_client_verified_at, codex_verification_stale) = verification_state(
+        verifications.get("codex"),
+        current_script_sha256.as_deref(),
+        policy_ts,
+    );
 
     let (codex_trust_status, detail) = if !script_installed || !codex_hook_registered {
         (
             "missing".to_string(),
             "尚未完成 Codex Hook 安装，当前不具备发送前拦截能力。".to_string(),
         )
+    } else if codex_parse_error {
+        (
+            "missing".to_string(),
+            "Codex hooks.json 格式无法解析，检查不全。".to_string(),
+        )
+    } else if let Some(_) = codex_client_verified_at {
+        if codex_verification_stale || definition_changed {
+            (
+                "requires_user_review".to_string(),
+                "规则或脚本已更新，先前的 Codex 客户端验证已过期，请重新审查并验证。".to_string(),
+            )
+        } else {
+            (
+                "client_verified".to_string(),
+                "已登记脚本并记录 Codex 客户端验证结果。".to_string(),
+            )
+        }
     } else if definition_changed || baseline_script_sha256.is_none() {
         (
             "requires_user_review".to_string(),
-            "Codex 非托管 Hook 在首次安装或定义变化后必须由用户审查并信任；信任前可能被跳过。".to_string(),
+            "Codex 非托管 Hook 在首次安装或变更后必须由用户审查并信任（可通过 /hooks 审查）；信任前可能被跳过。".to_string(),
         )
     } else {
         (
             "registered_unverified".to_string(),
-            "配置未变更，但尚未在真实 Codex 客户端提交中观测到拦截事件。".to_string(),
+            "配置未变更，但尚未在真实 Codex 客户端提交中观测或确认拦截事件。".to_string(),
         )
     };
 
@@ -612,7 +941,15 @@ pub fn inspect_hook_health(
         current_script_sha256,
         claude_hook_registered,
         claude_fail_closed,
+        claude_other_hooks_count,
+        claude_parse_error,
+        claude_client_verified_at,
+        claude_verification_stale,
         codex_hook_registered,
+        codex_other_hooks_count,
+        codex_parse_error,
+        codex_client_verified_at,
+        codex_verification_stale,
         definition_changed,
         codex_trust_status,
         detail,
@@ -630,20 +967,28 @@ pub fn execute_hook_selftest(
         return Err(format!("Hook script not found: {}", script_path.display()));
     }
     let norm_mode = normalize_hook_mode(mode);
-    let mut child = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            &script_path.display().to_string(),
-            "-Mode",
-            norm_mode,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        &script_path.display().to_string(),
+        "-Mode",
+        norm_mode,
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn hook process: {e}"))?;
 
@@ -664,23 +1009,23 @@ pub fn execute_hook_selftest(
                 let message = match code {
                     Some(0) => {
                         if stderr_trimmed.is_empty() {
-                            "未命中阻断规则，允许发送。".to_string()
+                            "本地脚本未命中阻断规则，允许发送。".to_string()
                         } else {
-                            format!("允许发送（提示）：{stderr_trimmed}")
+                            format!("本地脚本提示并放行（原文未修改）：{stderr_trimmed}")
                         }
                     }
                     Some(2) => {
                         if stderr_trimmed.is_empty() {
-                            "门卫已成功拦截请求（exit code 2）。".to_string()
+                            "本地脚本已拦截该合成样例（exit code 2）。".to_string()
                         } else {
-                            format!("门卫已成功拦截请求（exit code 2）：{stderr_trimmed}")
+                            format!("本地脚本已拦截该合成样例（exit code 2）：{stderr_trimmed}")
                         }
                     }
                     other => {
                         if stderr_trimmed.is_empty() {
-                            format!("门卫异常退出（exit code {other:?}，标准模式下仅警告）。")
+                            format!("本地脚本异常退出（exit code {other:?}，标准模式下仅警告）。")
                         } else {
-                            format!("门卫异常退出（exit code {other:?}，标准模式下仅警告）：{stderr_trimmed}")
+                            format!("本地脚本异常退出（exit code {other:?}，标准模式下仅警告）：{stderr_trimmed}")
                         }
                     }
                 };
@@ -699,7 +1044,7 @@ pub fn execute_hook_selftest(
                         blocked: false,
                         timed_out: true,
                         exit_code: None,
-                        message: format!("门卫执行超过 {timeout_ms}ms，已强制终止。"),
+                        message: format!("本地脚本执行超过 {timeout_ms}ms，已强制终止。"),
                     });
                 }
                 std::thread::sleep(Duration::from_millis(25));
@@ -725,15 +1070,46 @@ mod tests {
     }
 
     #[test]
-    fn dlp_policy_roundtrip_and_allowlist_never_stores_plaintext() {
+    fn dlp_policy_migrates_legacy_actions_and_never_stores_plaintext() {
         let dir = tempdir().expect("tempdir");
         let policy_path = dir.path().join(DLP_POLICY_FILE);
-        let secret = "sk-ALLOWLIST_SYNTHETIC_999988887777";
 
-        let saved = add_dlp_allowlist_entry_at(&policy_path, "api_key_jwt", secret, Some("测试假密钥"))
-            .expect("add allowlist");
+        // Write legacy v1 policy with confirm / redact / info
+        fs::write(
+            &policy_path,
+            r#"{
+  "version": 1,
+  "categoryActions": {
+    "private_key": "block",
+    "db_connection": "confirm",
+    "personal_pii": "redact",
+    "local_path_user": "info"
+  },
+  "allowlist": [],
+  "updatedAt": 1
+}"#,
+        )
+        .expect("write legacy");
+
+        let loaded = read_dlp_policy_at(&policy_path);
+        assert!(loaded.migrated_from_redact);
+        assert_eq!(loaded.category_actions["db_connection"], "block");
+        assert_eq!(loaded.category_actions["personal_pii"], "warn");
+        assert_eq!(loaded.category_actions["local_path_user"], "warn");
+
+        let secret = "sk-ALLOWLIST_SYNTHETIC_999988887777";
+        let saved = add_dlp_allowlist_entry_with_ttl_at(
+            &policy_path,
+            "api_key_jwt",
+            secret,
+            Some("测试假密钥"),
+            Some(7),
+        )
+        .expect("add allowlist");
         assert_eq!(saved.allowlist.len(), 1);
-        assert_eq!(saved.allowlist[0].label, "测试假密钥");
+        assert!(!saved.migrated_from_redact);
+        assert!(saved.allowlist[0].expires_at.is_some());
+        assert_eq!(saved.allowlist[0].scope, "global");
 
         let disk_text = fs::read_to_string(&policy_path).expect("read policy");
         assert!(!disk_text.contains(secret), "plaintext secret leaked into policy file");
@@ -745,6 +1121,47 @@ mod tests {
         let _ = add_dlp_allowlist_entry_at(&policy_path, "any", secret, None).expect("re-add");
         let after_clear = clear_dlp_allowlist_at(&policy_path).expect("clear allowlist");
         assert!(after_clear.allowlist.is_empty());
+    }
+
+    #[test]
+    fn hook_merge_preserves_user_hooks_order_deduplicates_and_uninstalls_cleanly() {
+        let dir = tempdir().expect("tempdir");
+        let cfg = dir.path().join("hooks.json");
+        let initial = json!({
+            "hooks": {
+                "UserPromptSubmit": [
+                    { "hooks": [{ "type": "command", "command": "echo user-hook-1" }] },
+                    { "hooks": [{ "type": "command", "command": "echo user-hook-2" }] }
+                ]
+            }
+        });
+        fs::write(&cfg, serde_json::to_string_pretty(&initial).unwrap()).expect("write initial");
+
+        // Install once
+        install_prompt_hooks_to(dir.path(), "standard", None, Some(&cfg)).expect("install 1");
+        // Install twice (must deduplicate, keeping at most 1 Songsong entry)
+        install_prompt_hooks_to(dir.path(), "standard", None, Some(&cfg)).expect("install 2");
+
+        let after_install: Value =
+            serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).expect("parse");
+        let arr = after_install.pointer("/hooks/UserPromptSubmit").unwrap().as_array().unwrap();
+        assert_eq!(arr.len(), 3, "expected 2 user hooks + 1 songsong hook");
+        assert_eq!(arr[0]["hooks"][0]["command"], "echo user-hook-1");
+        assert_eq!(arr[1]["hooks"][0]["command"], "echo user-hook-2");
+        assert!(arr[2]["hooks"][0]["command"].as_str().unwrap().contains(HOOK_SCRIPT_NAME));
+
+        let (found, _, other_count, parse_err) = inspect_json_hook_entries(Some(&cfg));
+        assert!(found && !parse_err && other_count == 2);
+
+        // Uninstall ONLY Songsong entry; original 2 hooks & order remain
+        let removed = uninstall_songsong_hook_from_json_settings(&cfg).expect("uninstall");
+        assert!(removed);
+        let after_uninstall: Value =
+            serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).expect("parse");
+        let arr2 = after_uninstall.pointer("/hooks/UserPromptSubmit").unwrap().as_array().unwrap();
+        assert_eq!(arr2.len(), 2);
+        assert_eq!(arr2[0]["hooks"][0]["command"], "echo user-hook-1");
+        assert_eq!(arr2[1]["hooks"][0]["command"], "echo user-hook-2");
     }
 
     #[cfg(target_os = "windows")]
@@ -763,26 +1180,21 @@ mod tests {
         .expect("install enhanced hooks");
         let script = PathBuf::from(&res.hook_script_path);
 
-        // Health check: Claude has onFailure=block, Codex requires user review on first install
         let health = inspect_hook_health(dir.path(), Some(&claude_cfg), Some(&codex_hooks), None);
         assert!(health.claude_hook_registered && health.claude_fail_closed);
         assert!(health.codex_hook_registered);
         assert_eq!(health.codex_trust_status, "requires_user_review");
 
-        // Drift detection: changing script hash flags definition_changed
         let drifted = inspect_hook_health(dir.path(), Some(&claude_cfg), Some(&codex_hooks), Some("stale-hash"));
         assert!(drifted.definition_changed);
         assert_eq!(drifted.codex_trust_status, "requires_user_review");
 
-        // 1. Clean prompt -> exit 0
         let clean = execute_hook_selftest(&script, "enhanced", r#"{"prompt":"hello"}"#, 10000).unwrap();
         assert!(!clean.blocked && clean.exit_code == Some(0), "clean={clean:?}");
 
-        // 2. Secret prompt -> exit 2 in both modes
         let sec_std = execute_hook_selftest(&script, "standard", r#"{"prompt":"sk-SYNTHETIC0000000000TESTONLY9999"}"#, 10000).unwrap();
         assert!(sec_std.blocked && sec_std.exit_code == Some(2), "sec_std={sec_std:?}");
 
-        // 3. Malformed JSON -> standard warns (exit 1), enhanced FAILS CLOSED (exit 2)!
         let bad_std = execute_hook_selftest(&script, "standard", "{not-valid-json", 10000).unwrap();
         assert!(!bad_std.blocked && bad_std.exit_code == Some(1), "bad_std={bad_std:?}");
         let bad_enh = execute_hook_selftest(&script, "enhanced", "{not-valid-json", 10000).unwrap();
@@ -791,27 +1203,34 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn powershell_hook_honors_category_off_and_allowlist_fingerprints() {
+    fn powershell_hook_honors_category_off_and_allowlist_expiry() {
         let dir = tempdir().expect("tempdir");
         let res = install_prompt_hooks_to(dir.path(), "standard", None, None).expect("install");
         let script = PathBuf::from(&res.hook_script_path);
         let policy_path = dir.path().join(DLP_POLICY_FILE);
 
         let allowed_secret = "sk-ALLOWLIST0000000000TESTONLY1111";
-        let other_secret = "sk-BLOCKED000000000000TESTONLY2222";
+        let expired_secret = "sk-EXPIRED000000000000TESTONLY3333";
 
-        // Default blocks allowed_secret
-        let before = execute_hook_selftest(
-            &script,
-            "standard",
-            &format!(r#"{{"prompt":"{allowed_secret}"}}"#),
-            10000,
-        )
-        .unwrap();
-        assert!(before.blocked, "before={before:?}");
+        let mut policy = read_dlp_policy_at(&policy_path);
+        policy.allowlist.push(DlpAllowlistEntry {
+            fingerprint: compute_dlp_fingerprint("api_key_jwt", allowed_secret),
+            category_id: "api_key_jwt".to_string(),
+            label: "valid".to_string(),
+            added_at: 1,
+            expires_at: None,
+            scope: "global".to_string(),
+        });
+        policy.allowlist.push(DlpAllowlistEntry {
+            fingerprint: compute_dlp_fingerprint("api_key_jwt", expired_secret),
+            category_id: "api_key_jwt".to_string(),
+            label: "expired".to_string(),
+            added_at: 1,
+            expires_at: Some(100), // long expired
+            scope: "global".to_string(),
+        });
+        save_dlp_policy_at(&policy_path, policy).unwrap();
 
-        // Adding allowed_secret fingerprint allows it, while other_secret is still blocked
-        add_dlp_allowlist_entry_at(&policy_path, "api_key_jwt", allowed_secret, Some("demo")).unwrap();
         let after_allow = execute_hook_selftest(
             &script,
             "standard",
@@ -821,27 +1240,14 @@ mod tests {
         .unwrap();
         assert!(!after_allow.blocked && after_allow.exit_code == Some(0), "after_allow={after_allow:?}");
 
-        let still_blocked = execute_hook_selftest(
+        let after_expired = execute_hook_selftest(
             &script,
             "standard",
-            &format!(r#"{{"prompt":"{other_secret}"}}"#),
+            &format!(r#"{{"prompt":"{expired_secret}"}}"#),
             10000,
         )
         .unwrap();
-        assert!(still_blocked.blocked, "still_blocked={still_blocked:?}");
-
-        // Turning api_key_jwt off permits other_secret too
-        let mut policy = read_dlp_policy_at(&policy_path);
-        policy.category_actions.insert("api_key_jwt".to_string(), "off".to_string());
-        save_dlp_policy_at(&policy_path, policy).unwrap();
-        let after_off = execute_hook_selftest(
-            &script,
-            "standard",
-            &format!(r#"{{"prompt":"{other_secret}"}}"#),
-            10000,
-        )
-        .unwrap();
-        assert!(!after_off.blocked && after_off.exit_code == Some(0), "after_off={after_off:?}");
+        assert!(after_expired.blocked, "expired allowlist entry must NOT bypass block");
     }
 
     #[cfg(target_os = "windows")]

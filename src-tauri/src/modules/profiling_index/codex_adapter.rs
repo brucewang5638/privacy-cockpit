@@ -15,13 +15,18 @@ use serde_json::Value;
 
 use crate::modules::{codex_session_rollout_reader as rollout_reader, codex_session_usage};
 
-use super::pricing::estimate_cost_usd;
-use super::schema::{extract_project_name, file_anchor, hash_path_64, is_ts_in_pause_window};
+use super::pricing::estimate_cost_breakdown;
+use super::schema::{
+    extract_project_name, file_anchor, hash_path_64, hash_text_64, is_subdir_of_workspace,
+    is_ts_in_pause_window, resolve_repo_root_name,
+};
 use super::state_machine::{
     apply_event, commit_chunk_atomic, is_doc_path, is_test_command_text, local_bucket_parts,
     record_parse_error, ChunkDelta, SessionParserState,
 };
-use super::types::{ConsentPauseWindow, DataFidelity, NormalizedEvent, METRIC_VERSION};
+use super::types::{
+    ConsentPauseWindow, DataFidelity, NormalizedEvent, ProjectTrust, ToolOutcome, METRIC_VERSION,
+};
 
 const MAX_LINE_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -203,6 +208,181 @@ fn parse_u64_field(obj: &Value, key: &str) -> Option<u64> {
     obj.get(key).and_then(Value::as_u64)
 }
 
+fn extract_codex_message_text(payload: &Value) -> String {
+    if let Some(msg) = payload.get("message").and_then(Value::as_str) {
+        return msg.to_string();
+    }
+    if let Some(content) = payload.get("content") {
+        if let Some(s) = content.as_str() {
+            return s.to_string();
+        }
+        if let Some(arr) = content.as_array() {
+            let mut buf = String::new();
+            for item in arr {
+                if let Some(t) = item.get("text").and_then(Value::as_str) {
+                    if !buf.is_empty() {
+                        buf.push('\n');
+                    }
+                    buf.push_str(t);
+                }
+            }
+            return buf;
+        }
+    }
+    String::new()
+}
+
+pub fn is_codex_auto_injected_user_text(text: &str) -> bool {
+    let t = text.trim_start();
+    if t.is_empty() {
+        return true;
+    }
+    const PREFIXES: &[&str] = &[
+        "# AGENTS.md",
+        "AGENTS.md instructions",
+        "<environment_context>",
+        "<INSTRUCTIONS>",
+        "<permissions",
+        "<collaboration_mode>",
+        "<turn_aborted>",
+        "<subagent_notification>",
+        "<send_user_message_question_re",
+        "<skill>",
+        "<user_instructions>",
+        "<system-reminder>",
+        "<local-command-",
+    ];
+    PREFIXES.iter().any(|p| t.starts_with(p))
+}
+
+fn extract_codex_output_text(output: &Value) -> String {
+    match output {
+        Value::String(s) => s.clone(),
+        Value::Array(arr) => {
+            let mut buf = String::new();
+            for item in arr {
+                if let Some(t) = item.get("text").and_then(Value::as_str) {
+                    if !buf.is_empty() {
+                        buf.push('\n');
+                    }
+                    buf.push_str(t);
+                } else if let Some(s) = item.as_str() {
+                    if !buf.is_empty() {
+                        buf.push('\n');
+                    }
+                    buf.push_str(s);
+                }
+            }
+            buf
+        }
+        Value::Object(map) => {
+            for k in ["output", "text", "stdout", "stderr", "error", "message"] {
+                if let Some(s) = map.get(k).and_then(Value::as_str) {
+                    return s.to_string();
+                }
+            }
+            String::new()
+        }
+        _ => String::new(),
+    }
+}
+
+fn parse_exit_code_in_text(text: &str) -> Option<i64> {
+    for needle in [
+        "Exit code:",
+        "exit code:",
+        "Process exited with code ",
+        "exited with code ",
+        "\"exit_code\":",
+        "\"exit_code\": ",
+    ] {
+        if let Some(idx) = text.find(needle) {
+            let rest = text[idx + needle.len()..].trim_start();
+            let num: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '-')
+                .collect();
+            if let Ok(code) = num.parse::<i64>() {
+                return Some(code);
+            }
+        }
+    }
+    None
+}
+
+pub fn classify_codex_tool_outcome(payload: &Value, output_text: &str) -> ToolOutcome {
+    if payload.get("is_error").and_then(Value::as_bool) == Some(true) {
+        return ToolOutcome::Failed;
+    }
+    if let Some(code) = payload.get("exit_code").and_then(Value::as_i64) {
+        return if code == 0 {
+            ToolOutcome::Succeeded
+        } else {
+            ToolOutcome::Failed
+        };
+    }
+    let trimmed = output_text.trim_start();
+    if let Some(code) = parse_exit_code_in_text(output_text) {
+        return if code == 0 {
+            ToolOutcome::Succeeded
+        } else {
+            ToolOutcome::Failed
+        };
+    }
+    if trimmed.starts_with("Script failed")
+        || trimmed.starts_with("Command failed")
+        || trimmed.starts_with("Error:")
+        || trimmed.starts_with("apply_patch failed")
+        || trimmed.contains("Internal Error ()")
+        || trimmed.contains("\"status\":\"error\"")
+        || trimmed.contains("\"status\": \"error\"")
+    {
+        return ToolOutcome::Failed;
+    }
+    if trimmed.starts_with("Script running with cell ID")
+        || trimmed.starts_with("Process running with session ID")
+    {
+        return ToolOutcome::Unknown;
+    }
+    if trimmed.starts_with("Script completed")
+        || trimmed.starts_with("Success. Updated the following files:")
+        || trimmed.starts_with("Chunk ID:")
+        || payload.get("is_error").and_then(Value::as_bool) == Some(false)
+    {
+        return ToolOutcome::Succeeded;
+    }
+    ToolOutcome::Unknown
+}
+
+fn resolve_codex_project(
+    cwd: &str,
+    state: &mut SessionParserState,
+    is_meta: bool,
+) -> Option<(String, ProjectTrust)> {
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(ref root) = state.workspace_root_path {
+        if is_subdir_of_workspace(trimmed, root) {
+            if let Some(name) = state.primary_project.clone() {
+                return Some((name, ProjectTrust::from_db(&state.project_trust)));
+            }
+        }
+    }
+    if let Some((repo_root, repo_name)) = resolve_repo_root_name(trimmed) {
+        if is_meta || state.workspace_root_path.is_none() {
+            state.workspace_root_path = Some(repo_root);
+        }
+        return Some((repo_name, ProjectTrust::RepoRoot));
+    }
+    let name = extract_project_name(trimmed)?;
+    if is_meta || state.workspace_root_path.is_none() {
+        state.workspace_root_path = Some(trimmed.to_string());
+    }
+    Some((name, ProjectTrust::Explicit))
+}
+
 fn extract_codex_events_from_line(
     line: &str,
     state: &mut SessionParserState,
@@ -230,21 +410,38 @@ fn extract_codex_events_from_line(
 
     match event_type {
         "session_meta" => {
-            let sid = payload
+            let meta_id = payload
                 .get("id")
                 .or_else(|| payload.get("thread_id"))
                 .and_then(Value::as_str)
-                .unwrap_or(default_session_id)
-                .to_string();
-            let parent_id = payload
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let mut parent_id = payload
                 .get("forked_from_id")
                 .or_else(|| payload.get("parent_thread_id"))
                 .and_then(Value::as_str)
                 .map(|s| s.to_string());
-            let project = payload
+            let has_canonical_leaf = !default_session_id.is_empty()
+                && !default_session_id.starts_with("codex:");
+            let sid = match (has_canonical_leaf, meta_id) {
+                (true, Some(mid)) if mid != default_session_id => {
+                    // Child/forked Codex rollouts often copy their parent's `session_meta.payload.id`.
+                    // Keep the canonical leaf thread UUID as `session_id` and record the inherited id as `parent_session_id`.
+                    if parent_id.is_none() {
+                        parent_id = Some(mid.to_string());
+                    }
+                    default_session_id.to_string()
+                }
+                (true, _) => default_session_id.to_string(),
+                (false, Some(mid)) => mid.to_string(),
+                (false, None) => default_session_id.to_string(),
+            };
+            let (project, project_trust) = payload
                 .get("cwd")
                 .and_then(Value::as_str)
-                .and_then(extract_project_name);
+                .and_then(|cwd| resolve_codex_project(cwd, state, true))
+                .map(|(p, t)| (Some(p), t))
+                .unwrap_or((None, ProjectTrust::Unassigned));
             let branch = payload
                 .get("git")
                 .and_then(|g| g.get("branch"))
@@ -260,6 +457,7 @@ fn extract_codex_events_from_line(
                 parent_session_id: parent_id,
                 title_hint: None,
                 project,
+                project_trust,
                 git_branch: branch,
                 model,
                 timestamp_ms: Some(ts_ms),
@@ -277,13 +475,14 @@ fn extract_codex_events_from_line(
                     timestamp_ms: Some(ts_ms),
                 });
             }
-            if let Some(proj) = payload
+            if let Some((proj, trust)) = payload
                 .get("cwd")
                 .and_then(Value::as_str)
-                .and_then(extract_project_name)
+                .and_then(|cwd| resolve_codex_project(cwd, state, false))
             {
                 out.push(NormalizedEvent::ProjectTouch {
                     project: proj,
+                    project_trust: trust,
                     timestamp_ms: Some(ts_ms),
                 });
             }
@@ -292,12 +491,18 @@ fn extract_codex_events_from_line(
             let ptype = payload.get("type").and_then(Value::as_str).unwrap_or("");
             match ptype {
                 "user_message" => {
+                    let text = extract_codex_message_text(payload);
+                    if is_codex_auto_injected_user_text(&text) {
+                        return;
+                    }
                     let dedup = value
                         .get("ordinal")
                         .and_then(Value::as_u64)
                         .map(|o| format!("up:{o}"));
                     out.push(NormalizedEvent::UserPrompt {
                         timestamp_ms: ts_ms,
+                        source: "event_msg",
+                        text_hash: Some(hash_text_64(&text)),
                         dedup_key: dedup,
                     });
                 }
@@ -423,22 +628,38 @@ fn extract_codex_events_from_line(
                 "message" => {
                     let role = payload.get("role").and_then(Value::as_str).unwrap_or("");
                     if role == "user" {
+                        let text = extract_codex_message_text(payload);
+                        if is_codex_auto_injected_user_text(&text) {
+                            return;
+                        }
                         let dedup = value
                             .get("ordinal")
                             .and_then(Value::as_u64)
                             .map(|o| format!("msg_u:{o}"));
                         out.push(NormalizedEvent::UserPrompt {
                             timestamp_ms: ts_ms,
+                            source: "response_item",
+                            text_hash: Some(hash_text_64(&text)),
                             dedup_key: dedup,
                         });
                     }
                 }
                 "function_call" | "custom_tool_call" => {
-                    let name = payload
+                    let raw_name = payload
                         .get("name")
                         .and_then(Value::as_str)
-                        .unwrap_or("tool")
-                        .to_string();
+                        .unwrap_or("tool");
+                    let ns = payload
+                        .get("namespace")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let name = if ns.to_ascii_lowercase().contains("mcp")
+                        && !raw_name.to_ascii_lowercase().starts_with("mcp")
+                    {
+                        format!("mcp__{ns}__{raw_name}")
+                    } else {
+                        raw_name.to_string()
+                    };
                     let args_str = payload
                         .get("arguments")
                         .or_else(|| payload.get("input"))
@@ -458,12 +679,14 @@ fn extract_codex_events_from_line(
                             }
                         }
                     }
-                    let dedup = payload
+                    let call_id = payload
                         .get("call_id")
                         .and_then(Value::as_str)
-                        .map(|cid| format!("tc:{cid}"));
+                        .map(|s| s.to_string());
+                    let dedup = call_id.as_ref().map(|cid| format!("tc:{cid}"));
                     out.push(NormalizedEvent::ToolCall {
                         timestamp_ms: ts_ms,
+                        call_id,
                         tool_name: name,
                         target_path_hash: target_hash,
                         target_basename: target_base,
@@ -473,30 +696,25 @@ fn extract_codex_events_from_line(
                     });
                 }
                 "function_call_output" | "custom_tool_call_output" => {
-                    let name = payload
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("exec")
-                        .to_string();
-                    let output_str = payload
+                    let output_text = payload
                         .get("output")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let is_error = payload.get("is_error").and_then(Value::as_bool) == Some(true)
-                        || payload
-                            .get("exit_code")
-                            .and_then(Value::as_i64)
-                            .is_some_and(|c| c != 0)
-                        || (output_str.contains("Exit code:")
-                            && !output_str.contains("Exit code: 0"));
-                    let dedup = payload
+                        .map(extract_codex_output_text)
+                        .unwrap_or_default();
+                    let outcome = classify_codex_tool_outcome(payload, &output_text);
+                    let call_id = payload
                         .get("call_id")
                         .and_then(Value::as_str)
-                        .map(|cid| format!("tr:{cid}"));
+                        .map(|s| s.to_string());
+                    let explicit_name = payload
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(|s| s.to_string());
+                    let dedup = call_id.as_ref().map(|cid| format!("tr:{cid}"));
                     out.push(NormalizedEvent::ToolResult {
                         timestamp_ms: ts_ms,
-                        tool_name: name,
-                        is_error,
+                        call_id,
+                        tool_name: explicit_name,
+                        outcome,
                         dedup_key: dedup,
                     });
                 }
@@ -663,7 +881,11 @@ pub fn index_codex_file(
             let is_user_msg = prefix.contains("\"response_item\"")
                 && (prefix.contains("\"type\":\"message\"") || prefix.contains("\"type\": \"message\""))
                 && (prefix.contains("\"role\":\"user\"") || prefix.contains("\"role\": \"user\""));
-            if is_user_msg {
+            let is_auto_prefix = prefix.contains("# AGENTS.md")
+                || prefix.contains("AGENTS.md instructions")
+                || prefix.contains("<environment_context>")
+                || prefix.contains("<INSTRUCTIONS>");
+            if is_user_msg && !is_auto_prefix {
                 let ts_ms = prefix
                     .find("\"timestamp\"")
                     .and_then(|pos| prefix[pos..].find(':').map(|c| &prefix[pos + c + 1..]))
@@ -681,6 +903,8 @@ pub fn index_codex_file(
                     &mut delta,
                     NormalizedEvent::UserPrompt {
                         timestamp_ms: ts_ms,
+                        source: "response_item",
+                        text_hash: None,
                         dedup_key: Some(format!("oversized_u:{line_offset}")),
                     },
                     pause_windows,
@@ -839,13 +1063,24 @@ pub fn backfill_from_codex_usage_db(
             latest_ts_ms: ts_ms,
         });
         entry.latest_ts_ms = entry.latest_ts_ms.max(ts_ms);
-        let (est_usd, save_usd) = estimate_cost_usd(&model, inp.saturating_sub(cached), out_tok, 0, cached, 0);
+        let cost = estimate_cost_breakdown(
+            &model,
+            Some(ts_ms),
+            inp.saturating_sub(cached),
+            out_tok,
+            0,
+            cached,
+            0,
+        );
         entry.state.input_tokens = entry.state.input_tokens.saturating_add(inp.saturating_sub(cached));
         entry.state.cache_read_tokens = entry.state.cache_read_tokens.saturating_add(cached);
         entry.state.output_tokens = entry.state.output_tokens.saturating_add(out_tok);
+        entry.state.priced_tokens = entry.state.priced_tokens.saturating_add(cost.priced_tokens);
+        entry.state.unpriced_tokens = entry.state.unpriced_tokens.saturating_add(cost.unpriced_tokens);
+        entry.state.free_tokens = entry.state.free_tokens.saturating_add(cost.free_tokens);
         entry.state.turns = entry.state.turns.saturating_add(1);
-        entry.state.estimated_usd += est_usd;
-        entry.state.cache_savings_usd += save_usd;
+        entry.state.estimated_usd += cost.estimated_usd;
+        entry.state.cache_savings_usd += cost.cache_savings_usd;
         entry.state.started_at_ms = Some(entry.state.started_at_ms.map_or(ts_ms, |p| p.min(ts_ms)));
         entry.state.ended_at_ms = Some(entry.state.ended_at_ms.map_or(ts_ms, |p| p.max(ts_ms)));
         entry.state.primary_model = Some(model.clone());
@@ -861,12 +1096,16 @@ pub fn backfill_from_codex_usage_db(
             model,
         };
         let b = entry.delta.buckets.entry(bk).or_default();
+        b.project_trust = ProjectTrust::Unassigned.as_str().to_string();
         b.turns = b.turns.saturating_add(1);
         b.input_tokens = b.input_tokens.saturating_add(inp.saturating_sub(cached));
         b.cache_read_tokens = b.cache_read_tokens.saturating_add(cached);
         b.output_tokens = b.output_tokens.saturating_add(out_tok);
-        b.estimated_usd += est_usd;
-        b.cache_savings_usd += save_usd;
+        b.priced_tokens = b.priced_tokens.saturating_add(cost.priced_tokens);
+        b.unpriced_tokens = b.unpriced_tokens.saturating_add(cost.unpriced_tokens);
+        b.free_tokens = b.free_tokens.saturating_add(cost.free_tokens);
+        b.estimated_usd += cost.estimated_usd;
+        b.cache_savings_usd += cost.cache_savings_usd;
     }
 
     let mut count = 0usize;

@@ -15,7 +15,7 @@ pub mod state_machine;
 pub mod types;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use chrono::Utc;
@@ -23,26 +23,35 @@ use tauri::{AppHandle, Emitter};
 
 use crate::modules::{account, codex_session_usage, privacy_vault};
 
-use self::antigravity_adapter::{discover_antigravity_transcripts, index_antigravity_file_or_record_error};
+use self::antigravity_adapter::{
+    discover_antigravity_transcripts, index_antigravity_file_with_workspace_or_record_error,
+    load_default_antigravity_workspace_map,
+};
 use self::claude_adapter::{discover_claude_files, index_claude_file_or_record_error};
 use self::codex_adapter::{
-    backfill_from_codex_usage_db, discover_codex_files, index_codex_file_or_record_error,
-    ChunkBudget, DiscoveredFile,
+    backfill_from_codex_usage_db, discover_codex_files, file_mtime_ms,
+    index_codex_file_or_record_error, ChunkBudget, DiscoveredFile,
 };
 use self::disk_adapter::{discover_disk_agent_files, index_disk_file};
 use self::query::{build_index_status, query_profiling_index};
-use self::schema::{load_pause_windows, open_db, record_consent_paused, record_consent_resumed, set_state, PROFILING_DB_FILE};
+use self::schema::{
+    get_state, load_pause_windows, open_db, record_consent_paused, record_consent_resumed,
+    set_state, PROFILING_DB_FILE,
+};
 use self::types::{
     ProfilingIndexStatus, ProfilingProgressEvent, ProfilingQueryRequest, ProfilingQueryResponse,
     ProfilingSyncRequest,
 };
 
 pub const PROFILING_PROGRESS_EVENT: &str = "profiling:index-progress";
+/// Cooldown after a clean sync during which non-forced switches only read the SQLite index.
+const SYNC_COOLDOWN_MS: i64 = 45_000;
 
 static SYNC_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
 static IS_INDEXING: AtomicBool = AtomicBool::new(false);
 static IS_PAUSED: AtomicBool = AtomicBool::new(false);
 static ABORT_REQUESTED: AtomicBool = AtomicBool::new(false);
+static LAST_CLEAN_SYNC_AT_MS: AtomicI64 = AtomicI64::new(0);
 static PRIORITY_AGENT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static LAST_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
@@ -77,6 +86,7 @@ fn check_active_auth() -> Result<(), String> {
 /// - `true`: closes the open pause window so paused-period records are NOT backfilled.
 pub fn notify_consent_changed(enabled: bool) {
     let now_ms = Utc::now().timestamp_millis();
+    LAST_CLEAN_SYNC_AT_MS.store(0, Ordering::Release);
     if !enabled {
         ABORT_REQUESTED.store(true, Ordering::Release);
         IS_PAUSED.store(true, Ordering::Release);
@@ -115,6 +125,7 @@ pub fn clear_index() -> Result<(), String> {
     }
     IS_PAUSED.store(false, Ordering::Release);
     ABORT_REQUESTED.store(false, Ordering::Release);
+    LAST_CLEAN_SYNC_AT_MS.store(0, Ordering::Release);
     if let Ok(mut e) = last_error_slot().lock() {
         *e = None;
     }
@@ -226,6 +237,20 @@ pub fn start_index_sync(
 
     let rebuild = req.rebuild;
     let status = get_index_status()?;
+    if !rebuild && !req.force {
+        let last_clean = LAST_CLEAN_SYNC_AT_MS.load(Ordering::Acquire);
+        let now_ms = Utc::now().timestamp_millis();
+        let req_days = req.range_days.unwrap_or(30);
+        if last_clean > 0
+            && now_ms.saturating_sub(last_clean) < SYNC_COOLDOWN_MS
+            && status.partial_files == 0
+            && status.deferred_files == 0
+            && status.failed_files == 0
+            && status.verified_recent_days >= req_days
+        {
+            return Ok(status);
+        }
+    }
     std::thread::Builder::new()
         .name("profiling-indexer".into())
         .spawn(move || {
@@ -262,6 +287,8 @@ pub fn run_sync_blocking(app: Option<&AppHandle>, rebuild: bool) -> Result<Profi
         files.extend(discover_antigravity_transcripts());
         files.extend(discover_disk_agent_files());
 
+        let agy_ws_map = load_default_antigravity_workspace_map();
+
         let prio = priority_slot().lock().ok().and_then(|g| g.clone());
         prioritize_and_sort(&mut files, prio.as_deref());
 
@@ -270,11 +297,26 @@ pub fn run_sync_blocking(app: Option<&AppHandle>, rebuild: bool) -> Result<Profi
         let mut hot_done = false;
         let hot_cutoff = now_ms - 7 * 86_400_000;
 
+        let _ = set_state(&conn, "discovered_total_files", &files.len().to_string());
         emit_progress(app, &db_path, "discovering", None, 0);
 
-        // Historical backfill from existing Codex token DB (never overwrites full profiling rows).
+        // Historical backfill from existing Codex token DB (skip when source DB size & mtime unchanged).
         if let Ok(codex_db) = codex_session_usage::default_codex_usage_db_path() {
-            let _ = backfill_from_codex_usage_db(&mut conn, &codex_db, &pause_windows, &check_active_auth);
+            if let Ok(meta) = std::fs::metadata(&codex_db) {
+                let src_size = meta.len().to_string();
+                let src_mtime = file_mtime_ms(&meta).to_string();
+                let prev_size = get_state(&conn, "codex_backfill_src_size").ok().flatten();
+                let prev_mtime = get_state(&conn, "codex_backfill_src_mtime_ms").ok().flatten();
+                let needs_backfill = rebuild
+                    || prev_size.as_deref() != Some(src_size.as_str())
+                    || prev_mtime.as_deref() != Some(src_mtime.as_str());
+                if needs_backfill {
+                    if backfill_from_codex_usage_db(&mut conn, &codex_db, &pause_windows, &check_active_auth).is_ok() {
+                        let _ = set_state(&conn, "codex_backfill_src_size", &src_size);
+                        let _ = set_state(&conn, "codex_backfill_src_mtime_ms", &src_mtime);
+                    }
+                }
+            }
         }
 
         for file in &files {
@@ -285,7 +327,23 @@ pub fn run_sync_blocking(app: Option<&AppHandle>, rebuild: bool) -> Result<Profi
                 let r = match file.agent_id {
                     "codex" => index_codex_file_or_record_error(&mut conn, file, budget.clone(), &pause_windows, &check_active_auth),
                     "claude_manager" => index_claude_file_or_record_error(&mut conn, file, budget.clone(), &pause_windows, &check_active_auth),
-                    "antigravity" => index_antigravity_file_or_record_error(&mut conn, file, budget.clone(), &pause_windows, &check_active_auth),
+                    "antigravity" => {
+                        let conv_id = file
+                            .file_key
+                            .strip_prefix("antigravity:")
+                            .unwrap_or(&file.file_key);
+                        let hint = agy_ws_map
+                            .get(conv_id)
+                            .map(|(p, n)| (p.as_str(), n.as_str()));
+                        index_antigravity_file_with_workspace_or_record_error(
+                            &mut conn,
+                            file,
+                            hint,
+                            budget.clone(),
+                            &pause_windows,
+                            &check_active_auth,
+                        )
+                    }
                     _ => index_disk_file(&mut conn, file, &pause_windows, &check_active_auth),
                 };
                 match r {
@@ -317,14 +375,21 @@ pub fn run_sync_blocking(app: Option<&AppHandle>, rebuild: bool) -> Result<Profi
             }
         }
 
+        let _ = set_state(&conn, "discovered_total_files", "0");
         let _ = set_state(&conn, "verified_recent_days", "90");
         let _ = set_state(&conn, "last_updated_at_ms", &Utc::now().timestamp_millis().to_string());
+        LAST_CLEAN_SYNC_AT_MS.store(Utc::now().timestamp_millis(), Ordering::Release);
         emit_progress(app, &db_path, "complete", None, processed);
         Ok(())
     })();
 
     IS_INDEXING.store(false, Ordering::Release);
     if let Err(ref e) = res {
+        if let Ok(db_path) = default_db_path() {
+            if let Ok(conn) = open_db(&db_path) {
+                let _ = set_state(&conn, "discovered_total_files", "0");
+            }
+        }
         if let Ok(mut slot) = last_error_slot().lock() {
             *slot = Some(e.clone());
         }

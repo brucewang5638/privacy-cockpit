@@ -47,6 +47,10 @@ pub struct FileProtectionVerifyReport {
     pub workspace_path: String,
     pub claude_deny_configured: bool,
     pub codex_ignore_present: bool,
+    #[serde(default)]
+    pub scanned_dir_count: usize,
+    #[serde(default)]
+    pub unreadable_entries: usize,
     /// Honest disclosure of built-in Read vs Bash/MCP tool access boundaries.
     pub tool_scope_note: String,
     pub files: Vec<SensitiveFileCoverageItem>,
@@ -187,6 +191,65 @@ pub fn apply_codex_file_protection(workspace_dir: &Path) -> Result<FileDenyApply
     })
 }
 
+fn is_skipped_scan_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | "node_modules" | "target" | "dist" | "build" | ".venv" | "__pycache__" | ".next"
+    )
+}
+
+fn collect_sensitive_files_recursive(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    scanned_dirs: &mut usize,
+    unreadable_entries: &mut usize,
+    out: &mut Vec<(String, String)>,
+) {
+    if depth > max_depth || out.len() >= 120 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        *unreadable_entries += 1;
+        return;
+    };
+    *scanned_dirs += 1;
+    for entry_res in entries {
+        let Ok(entry) = entry_res else {
+            *unreadable_entries += 1;
+            continue;
+        };
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if p.is_dir() {
+            if depth < max_depth && !is_skipped_scan_dir(&name) {
+                collect_sensitive_files_recursive(
+                    root,
+                    &p,
+                    depth + 1,
+                    max_depth,
+                    scanned_dirs,
+                    unreadable_entries,
+                    out,
+                );
+            }
+            continue;
+        }
+        if !p.is_file() || !is_sensitive_filename(&name) {
+            continue;
+        }
+        let rel = p
+            .strip_prefix(root)
+            .map(|r| r.display().to_string().replace('\\', "/"))
+            .unwrap_or_else(|_| name.clone());
+        out.push((rel, name));
+        if out.len() >= 120 {
+            break;
+        }
+    }
+}
+
 pub fn verify_sensitive_file_access_policy(
     workspace_dir: &Path,
     claude_settings_path: Option<&Path>,
@@ -200,18 +263,22 @@ pub fn verify_sensitive_file_access_policy(
     let codex_ignore_present = workspace_dir.join(".codexignore").exists();
     let codex_ignore_text = fs::read_to_string(workspace_dir.join(".codexignore")).unwrap_or_default();
 
+    let mut found_files = Vec::new();
+    let mut scanned_dir_count = 0usize;
+    let mut unreadable_entries = 0usize;
+    collect_sensitive_files_recursive(
+        workspace_dir,
+        workspace_dir,
+        0,
+        3,
+        &mut scanned_dir_count,
+        &mut unreadable_entries,
+        &mut found_files,
+    );
+    found_files.sort_by(|a, b| a.0.cmp(&b.0));
+
     let mut files = Vec::new();
-    let entries = fs::read_dir(workspace_dir)
-        .map_err(|e| format!("无法读取目录 {}：{e}", workspace_dir.display()))?;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if !p.is_file() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !is_sensitive_filename(&name) {
-            continue;
-        }
+    for (rel_path, name) in found_files {
         let in_claude_deny = covered_by_claude_deny(&name, &deny_rules);
         let in_soft_ignore = codex_ignore_present
             && (codex_ignore_text.contains(".env") || codex_ignore_text.contains("*.pem") || codex_ignore_text.contains("*.key"));
@@ -234,7 +301,7 @@ pub fn verify_sensitive_file_access_policy(
         };
 
         files.push(SensitiveFileCoverageItem {
-            relative_path: name,
+            relative_path: rel_path,
             protection_level,
             detail,
         });
@@ -244,6 +311,8 @@ pub fn verify_sensitive_file_access_policy(
         workspace_path: workspace_dir.display().to_string(),
         claude_deny_configured,
         codex_ignore_present,
+        scanned_dir_count,
+        unreadable_entries,
         tool_scope_note: "Claude Code permissions.deny 仅保证内置 Read 工具拒绝；部分 Bash 命令与 MCP 工具仍可能读取文件，高敏感项目需配合操作系统权限或沙箱。".to_string(),
         files,
     })
@@ -260,12 +329,14 @@ mod tests {
         let ws = dir.path().join("proj");
         fs::create_dir_all(&ws).expect("create ws");
         fs::write(ws.join(".env.production"), "DB_PASS=SYNTHETIC_FAKE").expect("write env");
-        fs::write(ws.join("server.key"), "FAKE KEY").expect("write key");
+        fs::create_dir_all(ws.join("nested")).expect("nested");
+        fs::write(ws.join("nested").join("server.key"), "FAKE KEY").expect("write key");
         let claude_cfg = dir.path().join("settings.json");
 
-        // Before applying deny rules -> both exposed
+        // Before applying deny rules -> both exposed (root + nested)
         let before = verify_sensitive_file_access_policy(&ws, Some(&claude_cfg)).expect("verify before");
         assert_eq!(before.files.len(), 2);
+        assert!(before.files.iter().any(|f| f.relative_path == "nested/server.key"));
         assert!(before.files.iter().all(|f| f.protection_level == "exposed"));
 
         // Apply official deny rules -> both covered

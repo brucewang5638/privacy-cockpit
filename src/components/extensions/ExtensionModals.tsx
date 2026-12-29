@@ -1,34 +1,45 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
   Bookmark,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Circle,
   ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
-  FolderSymlink,
+  Info,
   Loader2,
+  RotateCcw,
   Search,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import type { McpServerSpec } from '../../types/clientExtensions';
+import type {
+  McpServerSpec,
+  McpSnapshot,
+  SkillsSnapshot,
+} from '../../types/clientExtensions';
+import { COCKPIT_LIBRARY_SOURCE } from '../../types/clientExtensions';
 import * as api from '../../services/clientExtensionsService';
 import { renderPlatformIcon } from '../../utils/platformMeta';
 import type { PlatformId } from '../../types/platform';
 import {
-  buildPlan,
   expandImpact,
   isActive,
+  rowsFor,
   type Column,
   type Kind,
   type Row,
   type Target,
 } from '../client-extensions/matrix';
-import { targetName } from '../client-extensions/Elements';
 import {
   buildSpec,
   editValues,
@@ -37,13 +48,23 @@ import {
 } from '../client-extensions/mcpForm';
 import { repoName } from '../client-extensions/SkillImport';
 import type { Save } from '../client-extensions/useInventory';
-import { COCKPIT_LIBRARY_SOURCE } from '../../types/clientExtensions';
 import {
-  cleanDisplayPath,
-  getTargetSpecSummary,
+  buildCapabilityTransferPlan,
+  formatTargetLabel,
   isSourceOnlyPlatform,
   resolveAgentPlatformId,
+  sanitizeMcpSpecForCopy,
+  type CapabilityItem,
+  type CapabilityTransferPlan,
+  type TransferPreviewEntry,
 } from './extensionsModel';
+import {
+  detectPostSnapshotModifications,
+  fingerprintMcpSpec,
+  saveSnapshot,
+  type CapabilitySnapshot,
+  type SnapshotItemBefore,
+} from './extensionSnapshots';
 
 const SAVED_REPOS_KEY = 'cockpit.extensions.skillRepos';
 
@@ -110,6 +131,564 @@ function ModalShell({
           {children}
         </div>
         {footer && <footer className="ex-modal-foot">{footer}</footer>}
+      </div>
+    </div>
+  );
+}
+
+/* ==================== Shared 5-Bucket Summary & 4-Column Preview Table ==================== */
+
+function summarizeDestinations(targets: Target[], columns: Column[]): string {
+  if (targets.length === 0) return '目标工具';
+  if (targets.length === 1) return formatTargetLabel(targets[0], columns);
+  return `${targets.length} 个工具`;
+}
+
+function TransferPreviewTable({
+  plan,
+  selectedItemCount,
+  destSummaryLabel,
+  replaceUids,
+  onToggleReplace,
+}: {
+  plan: CapabilityTransferPlan;
+  selectedItemCount: number;
+  destSummaryLabel: string;
+  replaceUids: Set<string>;
+  onToggleReplace: (uid: string) => void;
+}) {
+  if (plan.entries.length === 0) {
+    return (
+      <div className="dt-row dt-row-note">
+        <span>请先选择至少一个条目和具体目标客户端。</span>
+      </div>
+    );
+  }
+
+  const badgeFor = (d: TransferPreviewEntry['disposition']) => {
+    switch (d) {
+      case 'will_add':
+        return { cls: 'is-safe', text: '新增' };
+      case 'will_replace':
+        return { cls: 'is-warn', text: '替换' };
+      case 'skip_shared':
+        return { cls: 'is-muted', text: '已有' };
+      case 'skip_existing':
+        return { cls: 'is-muted', text: '已有' };
+      case 'keep_target_diff':
+        return { cls: 'is-warn', text: '保留差异' };
+      case 'unsupported':
+      default:
+        return { cls: 'is-muted', text: '不支持' };
+    }
+  };
+
+  return (
+    <div className="ex-preview-wrap">
+      <div className="ex-bucket-bar">
+        <strong>已选 {selectedItemCount} 项能力</strong>
+        <span className="ex-bucket-sep">|</span>
+        <span>新增 {plan.addCount}</span>
+        <span>替换 {plan.replaceCount}</span>
+        <span>已有 {plan.skipCount}</span>
+        <span>不支持 {plan.unsupportedCount}</span>
+        <span>保留差异 {plan.keepDiffCount}</span>
+      </div>
+
+      {plan.strippedSecretSummary.length > 0 && (
+        <div className="ex-local-note">
+          <Info size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>
+            不搬运密钥与授权：已自动剥离敏感环境变量/请求头（
+            {plan.strippedSecretSummary.join('、')}），添加后请在目标工具内单独授权。
+          </span>
+        </div>
+      )}
+
+      <div className="ex-table-wrap">
+        <table className="ex-preview-table">
+          <thead>
+            <tr>
+              <th>选择的能力</th>
+              <th>{destSummaryLabel} 当前情况</th>
+              <th>本次处理</th>
+              <th>添加后还要做什么</th>
+            </tr>
+          </thead>
+          <tbody>
+            {plan.entries.map((entry) => {
+              const badge = badgeFor(entry.disposition);
+              const showReplaceToggle =
+                entry.canOptInReplace &&
+                (entry.disposition === 'keep_target_diff' ||
+                  entry.disposition === 'will_replace');
+              const followUp = entry.needsAuthHint
+                ? entry.needsAuthHint
+                : entry.disposition === 'will_add'
+                  ? entry.sharedImpactNames.length > 1
+                    ? `写入共享目录（影响 ${entry.sharedImpactNames.join('、')}）`
+                    : `在 ${entry.targetLabel} 确认已加载`
+                  : entry.disposition === 'will_replace'
+                    ? `确认替换后在 ${entry.targetLabel} 重载`
+                    : entry.disposition === 'skip_shared'
+                      ? '保持原样，不复制第二份'
+                      : entry.disposition === 'skip_existing'
+                        ? '保持原样'
+                        : entry.disposition === 'keep_target_diff'
+                          ? '默认不覆盖现有配置'
+                          : '本次不会写入';
+              return (
+                <tr key={`${entry.uid}:${entry.targetId}`}>
+                  <td>
+                    <div className="ex-table-title">
+                      <strong>{entry.title}</strong>
+                      <span className="dt-tag">{entry.kind === 'mcp' ? 'MCP' : '技能'}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <div>{entry.reason}</div>
+                    {entry.diffSummary && (
+                      <div className="ex-diff-reason">差异：{entry.diffSummary}</div>
+                    )}
+                  </td>
+                  <td>
+                    <span className={`ex-pill ${badge.cls}`}>{badge.text}</span>
+                  </td>
+                  <td>
+                    <div className="ex-followup-cell">
+                      <span>{followUp}</span>
+                      {showReplaceToggle && (
+                        <label className="ex-replace-opt">
+                          <input
+                            type="checkbox"
+                            className="ex-checkbox"
+                            checked={replaceUids.has(entry.uid)}
+                            onChange={() => onToggleReplace(entry.uid)}
+                          />
+                          <span>用来源版本替换</span>
+                        </label>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/* ==================== Shared Execution & Result View ==================== */
+
+interface TransferExecutionItem {
+  key: string;
+  entry: TransferPreviewEntry;
+  state: 'added' | 'replaced' | 'skipped' | 'failed';
+  errorMessage?: string;
+}
+
+interface TransferRunResult {
+  destSummary: string;
+  items: TransferExecutionItem[];
+  snapshot: CapabilitySnapshot | null;
+  authHints: string[];
+  reloadTargets: string[];
+  firstAddedUid: string | null;
+}
+
+async function executeTransferPlan(params: {
+  label: string;
+  destSummary: string;
+  plan: CapabilityTransferPlan;
+  allItems: CapabilityItem[];
+  columns: Column[];
+  saveKind: (kind: Kind, run: Parameters<Save>[0], inDialog?: boolean) => Promise<boolean>;
+  onRefreshBoth: () => Promise<void>;
+  onlyEntries?: TransferPreviewEntry[];
+}): Promise<TransferRunResult> {
+  const {
+    label,
+    destSummary,
+    plan,
+    allItems,
+    saveKind,
+    onRefreshBoth,
+    onlyEntries,
+  } = params;
+  const itemByUid = new Map(allItems.map((i) => [i.uid, i]));
+
+  const actionable = (onlyEntries ?? plan.entries).filter(
+    (e) => e.disposition === 'will_add' || e.disposition === 'will_replace',
+  );
+  const skipped = onlyEntries
+    ? []
+    : plan.entries.filter(
+        (e) => e.disposition !== 'will_add' && e.disposition !== 'will_replace',
+      );
+
+  const beforeItems: SnapshotItemBefore[] = actionable.map((e) => {
+    const cap = itemByUid.get(e.uid);
+    const placement = cap?.row.sites.get(e.targetId);
+    if (e.kind === 'mcp') {
+      const mcpPlacement = placement && 'spec' in placement ? placement : null;
+      return {
+        kind: 'mcp',
+        entryId: e.entryId,
+        targetId: e.targetId,
+        targetLabel: e.targetLabel,
+        existedBefore: Boolean(mcpPlacement),
+        hadEnabledBefore: mcpPlacement?.enabled,
+        sanitizedSpecBefore: mcpPlacement
+          ? sanitizeMcpSpecForCopy(mcpPlacement.spec).spec
+          : undefined,
+      };
+    }
+    const skPlacement = placement && 'contentHash' in placement ? placement : null;
+    return {
+      kind: 'skills',
+      entryId: e.entryId,
+      targetId: e.targetId,
+      targetLabel: e.targetLabel,
+      existedBefore: Boolean(skPlacement),
+      contentHashBefore: skPlacement?.contentHash,
+    };
+  });
+
+  const results: TransferExecutionItem[] = skipped.map((entry) => ({
+    key: `${entry.uid}:${entry.targetId}`,
+    entry,
+    state: 'skipped',
+  }));
+  const authHints = new Set<string>();
+  const reloadTargetSet = new Set<string>();
+  const postMcpMap = new Map<string, McpSnapshot>();
+  const postSkillMap = new Map<string, SkillsSnapshot>();
+  let firstAddedUid: string | null = null;
+
+  for (const entry of actionable) {
+    const key = `${entry.uid}:${entry.targetId}`;
+    const cap = itemByUid.get(entry.uid);
+    if (!cap) {
+      results.push({ key, entry, state: 'failed', errorMessage: '未找到源条目信息' });
+      continue;
+    }
+
+    if (entry.kind === 'mcp') {
+      const req = plan.mcpRequests.find(
+        (r) =>
+          r.serverId === entry.entryId &&
+          r.targetIds.includes(entry.targetId) &&
+          r.enableOnly === (entry.disposition === 'will_add'),
+      );
+      if (!req) {
+        results.push({ key, entry, state: 'failed', errorMessage: '缺少写入请求' });
+        continue;
+      }
+      let snapOut: McpSnapshot | null = null;
+      const ok = await saveKind(
+        'mcp',
+        async () => {
+          const res = await api.syncMcp([{ ...req, targetIds: [entry.targetId] }]);
+          snapOut = res;
+          return res;
+        },
+        true,
+      );
+      if (!ok) {
+        const s = snapOut as McpSnapshot | null;
+        const syncErr = s?.syncErrors?.find((x) => x.targetId === entry.targetId);
+        results.push({
+          key,
+          entry,
+          state: 'failed',
+          errorMessage: syncErr?.message || '写入目标配置失败',
+        });
+      } else {
+        if (snapOut) postMcpMap.set(entry.targetId, snapOut);
+        if (!firstAddedUid) firstAddedUid = entry.uid;
+        reloadTargetSet.add(entry.targetLabel);
+        if (entry.needsAuthHint) authHints.add(entry.needsAuthHint);
+        results.push({
+          key,
+          entry,
+          state: entry.disposition === 'will_replace' ? 'replaced' : 'added',
+        });
+      }
+    } else {
+      const req = plan.skillRequests.find(
+        (r) => r.skillId === entry.entryId && r.targetIds.includes(entry.targetId),
+      );
+      if (!req) {
+        results.push({ key, entry, state: 'failed', errorMessage: '缺少技能写入请求' });
+        continue;
+      }
+      let snapOut: SkillsSnapshot | null = null;
+      const ok = await saveKind(
+        'skills',
+        async () => {
+          const res = await api.syncSkill([{ ...req, targetIds: [entry.targetId] }]);
+          snapOut = res;
+          return res;
+        },
+        true,
+      );
+      if (!ok) {
+        const s = snapOut as SkillsSnapshot | null;
+        const syncErr = s?.syncErrors?.find((x) => x.targetId === entry.targetId);
+        results.push({
+          key,
+          entry,
+          state: 'failed',
+          errorMessage: syncErr?.message || '写入技能目录失败',
+        });
+      } else {
+        if (snapOut) postSkillMap.set(entry.targetId, snapOut);
+        if (!firstAddedUid) firstAddedUid = entry.uid;
+        reloadTargetSet.add(entry.targetLabel);
+        results.push({ key, entry, state: 'added' });
+      }
+    }
+  }
+
+  const enrichedBefore = beforeItems.map((b) => {
+    if (b.kind === 'mcp') {
+      const snap = postMcpMap.get(b.targetId);
+      const row = snap ? rowsFor(snap).find((r) => r.id === b.entryId) : null;
+      const p = row?.sites.get(b.targetId);
+      return {
+        ...b,
+        postWriteFingerprint:
+          p && 'spec' in p ? fingerprintMcpSpec(p.spec, p.enabled) : undefined,
+      };
+    }
+    const snap = postSkillMap.get(b.targetId);
+    const row = snap ? rowsFor(snap).find((r) => r.id === b.entryId) : null;
+    const p = row?.sites.get(b.targetId);
+    return {
+      ...b,
+      postWriteFingerprint:
+        p && 'contentHash' in p ? p.contentHash : undefined,
+    };
+  });
+
+  const succeededCount = results.filter(
+    (r) => r.state === 'added' || r.state === 'replaced',
+  ).length;
+  let savedSnap: CapabilitySnapshot | null = null;
+  if (succeededCount > 0) {
+    savedSnap = {
+      id: `snap-${Date.now()}`,
+      createdAt: new Date().toISOString(),
+      label: label || `跨工具添加（${succeededCount} 项）`,
+      items: enrichedBefore.filter((b) =>
+        results.some(
+          (r) =>
+            (r.state === 'added' || r.state === 'replaced') &&
+            r.entry.entryId === b.entryId &&
+            r.entry.targetId === b.targetId &&
+            r.entry.kind === b.kind,
+        ),
+      ),
+    };
+    saveSnapshot(savedSnap);
+  }
+
+  await onRefreshBoth();
+  return {
+    destSummary,
+    items: results,
+    snapshot: savedSnap,
+    authHints: [...authHints],
+    reloadTargets: [...reloadTargetSet],
+    firstAddedUid,
+  };
+}
+
+function TransferResultView({
+  result,
+  allMcpRows,
+  allSkillRows,
+  busy,
+  onRetryFailed,
+  onRestoreSnapshot,
+  onOpenUsage,
+  onClose,
+}: {
+  result: TransferRunResult;
+  allMcpRows: Row[];
+  allSkillRows: Row[];
+  busy: boolean;
+  onRetryFailed: (entry: TransferPreviewEntry) => void;
+  onRestoreSnapshot: (snapshot: CapabilitySnapshot) => void;
+  onOpenUsage?: (uid: string) => void;
+  onClose: () => void;
+}) {
+  const [restoreConfirm, setRestoreConfirm] = useState(false);
+
+  const added = result.items.filter((i) => i.state === 'added' || i.state === 'replaced');
+  const failed = result.items.filter((i) => i.state === 'failed');
+  const skipped = result.items.filter((i) => i.state === 'skipped');
+
+  const postMods = useMemo(
+    () =>
+      result.snapshot
+        ? detectPostSnapshotModifications(result.snapshot, allMcpRows, allSkillRows)
+        : [],
+    [result.snapshot, allMcpRows, allSkillRows],
+  );
+
+  return (
+    <div className="ex-form-stack">
+      <div
+        className={`ex-alert-card ${
+          failed.length > 0 ? 'is-warn' : added.length > 0 ? 'is-safe' : 'is-info'
+        }`}
+      >
+        {failed.length > 0 ? (
+          <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+        ) : (
+          <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+        )}
+        <div className="ex-alert-body">
+          <strong>
+            {failed.length > 0
+              ? `部分完成：成功 ${added.length} 项，失败 ${failed.length} 项，跳过 ${skipped.length} 项`
+              : `已向 ${result.destSummary} 添加 ${added.length} 项能力`}
+          </strong>
+          {result.reloadTargets.length > 0 && (
+            <p>
+              请在 {result.reloadTargets.join('、')} 内确认已加载新能力（未支持热刷新的工具需重启）。
+            </p>
+          )}
+        </div>
+      </div>
+
+      <div className="dt-group ex-preview-list">
+        {result.items.map((item) => {
+          const Icon =
+            item.state === 'failed'
+              ? XCircle
+              : item.state === 'skipped'
+                ? Check
+                : CheckCircle2;
+          const color =
+            item.state === 'failed'
+              ? 'var(--dt-err)'
+              : item.state === 'skipped'
+                ? 'var(--dt-fg-3)'
+                : 'var(--dt-ok)';
+          return (
+            <div key={item.key} className="dt-row ex-preview-row">
+              <div className="ex-inline-actions" style={{ alignItems: 'flex-start', flex: 1, minWidth: 0 }}>
+                <Icon size={15} style={{ color, marginTop: 2, flexShrink: 0 }} />
+                <div className="dt-row-info">
+                  <span className="dt-row-label">
+                    {item.entry.title}
+                    {item.state === 'added'
+                      ? ` 已写入 ${item.entry.targetLabel} 并回读确认`
+                      : item.state === 'replaced'
+                        ? ` 已按来源版本替换并回读确认`
+                        : item.state === 'failed'
+                          ? ` 写入 ${item.entry.targetLabel} 失败`
+                          : ` 原已存在或无需重复写入`}
+                  </span>
+                  {item.errorMessage && (
+                    <span className="ex-error-text">{item.errorMessage}</span>
+                  )}
+                </div>
+              </div>
+              {item.state === 'failed' && (
+                <button
+                  type="button"
+                  className="dt-btn ex-mini-btn"
+                  disabled={busy}
+                  onClick={() => onRetryFailed(item.entry)}
+                >
+                  只重试失败项
+                </button>
+              )}
+            </div>
+          );
+        })}
+
+        {result.authHints.map((hint) => (
+          <div key={hint} className="dt-row ex-preview-row">
+            <div className="ex-inline-actions" style={{ alignItems: 'flex-start' }}>
+              <Circle size={14} style={{ color: '#3b82f6', marginTop: 2, flexShrink: 0 }} />
+              <span className="dt-row-desc">{hint}</span>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {result.snapshot && added.length > 0 && restoreConfirm && (
+        <div className="dm-warn-box" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <AlertTriangle size={14} />
+            <strong>
+              {postMods.length > 0
+                ? `检测到 ${postMods.length} 处配置在变更后又被修改过，确认仍要恢复？`
+                : '确认撤回本次新增/替换的配置？'}
+            </strong>
+          </div>
+          {postMods.length > 0 && (
+            <div className="ex-evidence-text">
+              {postMods.map((m) => `${m.targetLabel} · ${m.entryId}（${m.reason}）`).join('；')}
+            </div>
+          )}
+          <div className="ex-inline-actions" style={{ justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              className="dt-btn ex-mini-btn"
+              onClick={() => setRestoreConfirm(false)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="dt-btn-primary ex-mini-btn"
+              disabled={busy}
+              onClick={() => onRestoreSnapshot(result.snapshot!)}
+            >
+              确认恢复
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="ex-result-footer">
+        <div>
+          {result.snapshot && added.length > 0 && !restoreConfirm && (
+            <button
+              type="button"
+              className="dt-btn ex-mini-btn"
+              disabled={busy}
+              onClick={() => setRestoreConfirm(true)}
+            >
+              <RotateCcw size={12} />
+              <span>恢复到变更前</span>
+            </button>
+          )}
+        </div>
+        <div className="ex-inline-actions">
+          {result.firstAddedUid && onOpenUsage && (
+            <button
+              type="button"
+              className="dt-btn"
+              onClick={() => {
+                onOpenUsage(result.firstAddedUid!);
+                onClose();
+              }}
+            >
+              查看使用方法
+            </button>
+          )}
+          <button type="button" className="dt-btn-primary" onClick={onClose}>
+            完成
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -228,10 +807,10 @@ export function NativeMcpEditorModal({
   };
 
   const title = editor.targetId
-    ? `编辑 ${editingTarget ? targetName(editingTarget, columns) : ''} · ${editor.name}`
+    ? `编辑 ${editingTarget ? formatTargetLabel(editingTarget, columns) : ''} · ${editor.name}`
     : editor.name
       ? `编辑 MCP 服务 · ${editor.name}`
-      : '添加 MCP 服务';
+      : '连接 MCP 服务';
 
   return (
     <ModalShell
@@ -258,8 +837,8 @@ export function NativeMcpEditorModal({
                 : editor.targetId
                   ? '保存配置'
                   : targetIds.length > 0
-                    ? `保存并启用到 ${targetIds.length} 个 Agent`
-                    : '保存到本地库'}
+                    ? `保存并添加到 ${targetIds.length} 个工具`
+                    : '仅保存到本机库'}
           </button>
         </>
       }
@@ -301,7 +880,7 @@ export function NativeMcpEditorModal({
             rows={10}
             spellCheck={false}
             value={jsonText}
-            placeholder={'{\n  "mcpServers": {\n    "context7": { "url": "https://mcp.context7.com/mcp" }\n  }\n}'}
+            placeholder={'{\n  "mcpServers": {\n    "github": { "url": "https://api.githubcopilot.com/mcp" }\n  }\n}'}
             onChange={(e) => {
               setLocalError('');
               setJsonText(e.target.value);
@@ -318,7 +897,7 @@ export function NativeMcpEditorModal({
                 className="ex-input"
                 disabled={Boolean(editor.name || created)}
                 value={name}
-                placeholder="例如 github / filesystem"
+                placeholder="例如 github / blender"
                 onChange={(e) => {
                   setLocalError('');
                   setName(e.target.value);
@@ -327,7 +906,7 @@ export function NativeMcpEditorModal({
             </label>
 
             <div className="ex-field">
-              <span>传输协议</span>
+              <span>连接方式</span>
               <div className="dt-segmented">
                 {(['stdio', 'http', 'sse'] as const).map((tr) => (
                   <button
@@ -336,7 +915,7 @@ export function NativeMcpEditorModal({
                     className={`dt-seg-btn${fields.transport === tr ? ' is-active' : ''}`}
                     onClick={() => patch({ transport: tr })}
                   >
-                    {tr.toUpperCase()}
+                    {tr === 'stdio' ? '本机程序' : tr.toUpperCase()}
                   </button>
                 ))}
               </div>
@@ -344,7 +923,7 @@ export function NativeMcpEditorModal({
           </div>
 
           <div className="ex-form-subhead">
-            <span>{isLocal ? '本地进程参数（STDIO）' : '远程服务参数（HTTP/SSE）'}</span>
+            <span>{isLocal ? '本机启动参数（STDIO）' : '服务地址与认证（HTTP/SSE）'}</span>
             <button
               type="button"
               className="dt-btn-ghost ex-mini-btn"
@@ -439,7 +1018,7 @@ export function NativeMcpEditorModal({
 
           {!editor.targetId && !editor.name && writableTargets.length > 0 && (
             <div className="ex-field">
-              <span>保存后同时启用到以下 Agent（可选）</span>
+              <span>同时添加到以下工具（不选则仅收录到本机库）</span>
               <div className="ex-check-grid">
                 {writableTargets.map((site) => {
                   const checked = targetIds.includes(site.targetId);
@@ -447,15 +1026,21 @@ export function NativeMcpEditorModal({
                     <label key={site.targetId} className="ex-check-chip">
                       <input
                         type="checkbox"
+                        className="ex-checkbox"
                         checked={checked}
                         onChange={() => toggleTarget(site.targetId)}
                       />
                       {renderPlatformIcon(resolveAgentPlatformId(site.platformKey) as PlatformId, 14)}
-                      <span>{targetName(site, columns)}</span>
+                      <span className="ex-chip-label">{formatTargetLabel(site, columns)}</span>
                     </label>
                   );
                 })}
               </div>
+              {targetIds.length === 0 && (
+                <span className="ex-evidence-text">
+                  未选择目标工具：将仅保存到本机库，尚未添加到任何 AI 工具。
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -467,20 +1052,24 @@ export function NativeMcpEditorModal({
 /* ==================== 2. Native Skill Import Modal ==================== */
 
 export function NativeSkillImportModal({
+  initialTab = 'local',
+  initialQuery = '',
   busy,
   error,
   clearError,
   save,
   onClose,
 }: {
+  initialTab?: 'local' | 'market' | 'repos';
+  initialQuery?: string;
   busy: boolean;
   error: string;
   clearError: () => void;
   save: Save;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<'local' | 'market' | 'repos'>('local');
-  const [query, setQuery] = useState('');
+  const [tab, setTab] = useState<'local' | 'market' | 'repos'>(initialTab);
+  const [query, setQuery] = useState(initialQuery);
   const [repos, setRepos] = useState<string[]>(readFavoriteRepos);
   const [results, setResults] = useState<api.RemoteSkill[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -553,7 +1142,7 @@ export function NativeSkillImportModal({
 
   return (
     <ModalShell
-      title="添加 Skills 技能"
+      title="导入技能"
       wide
       busy={busy || loading}
       error={localMsg || error}
@@ -588,7 +1177,7 @@ export function NativeSkillImportModal({
       {tab === 'local' ? (
         <div className="ex-local-import">
           <p className="dt-row-desc">
-            从本机目录或 ZIP 压缩包导入包含 <code>SKILL.md</code> 的技能到公共库，再按需同步到其他工具。
+            从本机目录或 ZIP 压缩包导入包含 <code>SKILL.md</code> 的技能到本机库，再按需添加到指定 AI 工具。
           </p>
           <div className="ex-inline-actions">
             <button
@@ -613,6 +1202,15 @@ export function NativeSkillImportModal({
         </div>
       ) : (
         <div className="ex-form-stack">
+          {!isRepo && query.trim() && (
+            <div className="ex-local-note">
+              <Info size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+              <span>
+                点击「搜索」后，才会向外部技能市场（skills.sh）发送关键词：「{query.trim()}」。
+              </span>
+            </div>
+          )}
+
           <form
             className="ex-search-form"
             onSubmit={(e) => {
@@ -624,7 +1222,7 @@ export function NativeSkillImportModal({
               type="search"
               className="ex-input"
               value={query}
-              placeholder={isRepo ? '例如 anthropics/skills' : '搜索 skills.sh 关键词…'}
+              placeholder={isRepo ? '例如 anthropics/skills' : '输入关键词后点击搜索…'}
               onChange={(e) => {
                 clearResults();
                 setQuery(e.target.value);
@@ -690,7 +1288,10 @@ export function NativeSkillImportModal({
                   >
                     <div className="dt-row-info">
                       <span className="dt-row-label">{sk.name}</span>
-                      <span className="dt-row-mono">{sk.source}{sk.folder ? ` / ${sk.folder}` : ''}</span>
+                      <span className="dt-row-mono">
+                        {sk.source}
+                        {sk.folder ? ` / ${sk.folder}` : ''}
+                      </span>
                     </div>
                     <div className="dt-row-control">
                       <button
@@ -713,7 +1314,7 @@ export function NativeSkillImportModal({
                           });
                         }}
                       >
-                        导入
+                        导入到本机库
                       </button>
                     </div>
                   </div>
@@ -727,242 +1328,823 @@ export function NativeSkillImportModal({
   );
 }
 
-/* ==================== 3. Native Deploy Modal ==================== */
+/* ==================== 3. Import From Another Tool Modal (首版 B) ==================== */
 
-export function NativeDeployModal({
-  kind,
-  rows,
-  initialTargetIds = [],
-  replace = false,
-  sourceTargetId,
-  targets,
+export function ImportFromAgentModal({
+  destAgentId,
+  destAgentLabel,
+  allItems,
+  allMcpTargets,
+  allSkillTargets,
+  allMcpRows,
+  allSkillRows,
   columns,
   busy,
   error,
-  save,
+  saveKind,
+  onRefreshBoth,
+  onOpenUsage,
   onClose,
-  onApplied,
 }: {
-  kind: Kind;
-  rows: Row[];
-  initialTargetIds?: string[];
-  replace?: boolean;
-  sourceTargetId?: string;
-  targets: Target[];
+  destAgentId: string;
+  destAgentLabel: string;
+  allItems: CapabilityItem[];
+  allMcpTargets: Target[];
+  allSkillTargets: Target[];
+  allMcpRows: Row[];
+  allSkillRows: Row[];
   columns: Column[];
   busy: boolean;
   error: string;
-  save: Save;
+  saveKind: (kind: Kind, run: Parameters<Save>[0], inDialog?: boolean) => Promise<boolean>;
+  onRefreshBoth: () => Promise<void>;
+  onOpenUsage?: (uid: string) => void;
   onClose: () => void;
-  onApplied?: () => void;
 }) {
-  const isMcp = kind === 'mcp';
-  const writableTargets = targets.filter(
-    (t) =>
-      (isMcp ? t.supportsMcp && !t.mcpReadOnly : t.supportsSkills && !t.skillsReadOnly) &&
-      !isSourceOnlyPlatform(t.platformKey) &&
-      (t.detected || Boolean(t.readError)),
-  );
-  const alreadyInstalledIds = new Set<string>();
-  const alreadyCounts = new Map<string, number>();
-  for (const site of writableTargets) {
-    const count = rows.filter((r) => isActive(r.sites.get(site.targetId))).length;
-    alreadyCounts.set(site.targetId, count);
-    if (!replace && rows.length > 0 && count === rows.length) {
-      alreadyInstalledIds.add(site.targetId);
+  const normalizedDest = resolveAgentPlatformId(destAgentId);
+  const targetLabel = (t: Target) => formatTargetLabel(t, columns);
+
+  const sourceOptions = useMemo(() => {
+    const map = new Map<string, { id: string; label: string; count: number }>();
+    for (const item of allItems) {
+      if (item.origin !== 'user') continue;
+      for (const chip of item.coveredAgents) {
+        if (chip.platformId === normalizedDest) continue;
+        const prev = map.get(chip.platformId);
+        if (prev) prev.count++;
+        else map.set(chip.platformId, { id: chip.platformId, label: chip.displayName, count: 1 });
+      }
+      if (item.row.entry.inLibrary && item.coveredAgents.length === 0) {
+        const prev = map.get(COCKPIT_LIBRARY_SOURCE);
+        if (prev) prev.count++;
+        else map.set(COCKPIT_LIBRARY_SOURCE, { id: COCKPIT_LIBRARY_SOURCE, label: '本机库', count: 1 });
+      }
     }
-  }
-  const selectableTargets = writableTargets.filter(
-    (t) => !alreadyInstalledIds.has(t.targetId),
+    return [...map.values()].sort((a, b) => b.count - a.count);
+  }, [allItems, normalizedDest]);
+
+  const allDestCandidates = useMemo(() => {
+    const map = new Map<string, Target>();
+    for (const t of [...allMcpTargets, ...allSkillTargets]) {
+      if (isSourceOnlyPlatform(t.platformKey)) continue;
+      if (resolveAgentPlatformId(t.platformKey) !== normalizedDest) continue;
+      if (!t.detected && !t.readError) continue;
+      map.set(t.targetId, t);
+    }
+    return [...map.values()].sort((a, b) => Number(b.isDefaultInstance) - Number(a.isDefaultInstance));
+  }, [allMcpTargets, allSkillTargets, normalizedDest]);
+
+  const [sourceId, setSourceId] = useState<string>(() => sourceOptions[0]?.id ?? '');
+  const [selectedDestIds, setSelectedDestIds] = useState<string[]>(() =>
+    allDestCandidates.length > 0 ? [allDestCandidates[0].targetId] : [],
+  );
+  const [showDestPicker, setShowDestPicker] = useState(false);
+  const [search, setSearch] = useState('');
+  const [onlyMissing, setOnlyMissing] = useState(true);
+  const [selectedUids, setSelectedUids] = useState<string[]>([]);
+  const [replaceUids, setReplaceUids] = useState<Set<string>>(() => new Set());
+  const [runResult, setRunResult] = useState<TransferRunResult | null>(null);
+  const [running, setRunning] = useState(false);
+
+  const destTargets = allDestCandidates.filter((t) => selectedDestIds.includes(t.targetId));
+  const destSummary = summarizeDestinations(destTargets, columns) || destAgentLabel;
+
+  const candidateItems = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return allItems.filter((item) => {
+      if (item.origin !== 'user') return false;
+      const inSource =
+        sourceId === COCKPIT_LIBRARY_SOURCE
+          ? Boolean(item.row.entry.inLibrary)
+          : item.coveredAgents.some((c) => c.platformId === sourceId);
+      if (!inSource) return false;
+      if (onlyMissing && destTargets.length > 0) {
+        const alreadyOnAllSelected = destTargets.every((t) => isActive(item.row.sites.get(t.targetId)));
+        if (alreadyOnAllSelected) return false;
+      }
+      if (needle) {
+        const hay = `${item.displayTitle} ${item.rawName} ${item.summary}`.toLowerCase();
+        if (!hay.includes(needle)) return false;
+      }
+      return true;
+    });
+  }, [allItems, sourceId, onlyMissing, destTargets, search]);
+
+  const selectedItems = useMemo(() => {
+    const set = new Set(selectedUids);
+    return allItems.filter((i) => set.has(i.uid));
+  }, [allItems, selectedUids]);
+
+  const sourceByUid = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of selectedItems) {
+      if (sourceId === COCKPIT_LIBRARY_SOURCE) {
+        map.set(item.uid, COCKPIT_LIBRARY_SOURCE);
+      } else {
+        const chip = item.coveredAgents.find((c) => c.platformId === sourceId);
+        if (chip?.targetIds[0]) map.set(item.uid, chip.targetIds[0]);
+      }
+    }
+    return map;
+  }, [selectedItems, sourceId]);
+
+  const plan = useMemo(
+    () =>
+      buildCapabilityTransferPlan({
+        items: selectedItems,
+        destinationTargets: destTargets,
+        sourceByUid,
+        replaceUids,
+        allMcpTargets,
+        allSkillTargets,
+        targetLabelFn: targetLabel,
+      }),
+    [selectedItems, destTargets, sourceByUid, replaceUids, allMcpTargets, allSkillTargets],
   );
 
-  const singleRow = rows.length === 1 ? rows[0] : null;
-  const sourceCandidates =
-    replace && isMcp && singleRow
-      ? [
-          ...(singleRow.entry.inLibrary
-            ? [{ id: COCKPIT_LIBRARY_SOURCE, label: '公共库标准配置', summary: '' }]
-            : []),
-          ...singleRow.entry.placements.map((p) => {
-            const site = targets.find((x) => x.targetId === p.targetId);
-            return {
-              id: p.targetId,
-              label: site ? targetName(site, columns) : p.targetId,
-              summary: cleanDisplayPath(getTargetSpecSummary(singleRow, p.targetId)),
-            };
-          }),
-        ]
-      : [];
-  const [selectedSource, setSelectedSource] = useState<string>(
-    () => sourceTargetId || sourceCandidates[0]?.id || '',
-  );
-  const [selected, setSelected] = useState<string[]>(() => {
-    const base =
-      initialTargetIds.length > 0
-        ? initialTargetIds
-        : replace && singleRow
-          ? singleRow.entry.placements
-              .map((p) => p.targetId)
-              .filter((id) => id !== (sourceTargetId || sourceCandidates[0]?.id))
-          : [];
-    return base.filter((id) => !alreadyInstalledIds.has(id));
-  });
-
-  const destTargets = selectableTargets.filter((t) => selected.includes(t.targetId));
-  const choices = new Map<string, string>();
-  if (singleRow && selectedSource) choices.set(singleRow.id, selectedSource);
-  const plan = buildPlan(rows, destTargets, choices, replace);
-
-  const toggle = (id: string) => {
-    if (alreadyInstalledIds.has(id)) return;
-    setSelected((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+  const toggleDest = (id: string) => {
+    setSelectedDestIds((prev) =>
+      prev.includes(id)
+        ? prev.length > 1
+          ? prev.filter((x) => x !== id)
+          : prev
+        : [...prev, id],
     );
   };
 
-  const apply = async () => {
-    if (plan.changes === 0) return;
-    const ok = await save(async () => {
-      if (isMcp) return api.syncMcp(plan.mcp);
-      return api.syncSkill(plan.skills);
-    }, true);
-    if (ok) {
-      onApplied?.();
+  const toggleUid = (uid: string) => {
+    setSelectedUids((prev) =>
+      prev.includes(uid) ? prev.filter((x) => x !== uid) : [...prev, uid],
+    );
+  };
+
+  const toggleReplace = (uid: string) => {
+    setReplaceUids((prev) => {
+      const next = new Set(prev);
+      if (next.has(uid)) next.delete(uid);
+      else next.add(uid);
+      return next;
+    });
+  };
+
+  const runApply = async () => {
+    if (plan.actionableCount === 0) return;
+    setRunning(true);
+    try {
+      const srcName = sourceOptions.find((s) => s.id === sourceId)?.label ?? '其他工具';
+      const res = await executeTransferPlan({
+        label: `从 ${srcName} 添加到 ${destSummary}`,
+        destSummary,
+        plan,
+        allItems,
+        columns,
+        saveKind,
+        onRefreshBoth,
+      });
+      setRunResult(res);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const handleRetry = async (entry: TransferPreviewEntry) => {
+    setRunning(true);
+    try {
+      const retryRes = await executeTransferPlan({
+        label: `重试：${entry.title} → ${entry.targetLabel}`,
+        destSummary,
+        plan,
+        allItems,
+        columns,
+        saveKind,
+        onRefreshBoth,
+        onlyEntries: [entry],
+      });
+      setRunResult((prev) => {
+        if (!prev) return retryRes;
+        const updated = retryRes.items[0];
+        if (!updated) return prev;
+        return {
+          ...prev,
+          items: prev.items.map((it) => (it.key === updated.key ? updated : it)),
+        };
+      });
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const handleRestore = async (snapshot: CapabilitySnapshot) => {
+    setRunning(true);
+    try {
+      for (const b of snapshot.items) {
+        if (b.kind === 'mcp') {
+          if (b.existedBefore && b.sanitizedSpecBefore) {
+            await saveKind('mcp', () =>
+              api.syncMcp([
+                {
+                  serverId: b.entryId,
+                  spec: { ...b.sanitizedSpecBefore!, disabled: !b.hadEnabledBefore },
+                  targetIds: [b.targetId],
+                },
+              ]),
+            );
+          } else {
+            await saveKind('mcp', () =>
+              api.removeMcp({ serverId: b.entryId, targetIds: [b.targetId] }),
+            );
+          }
+        } else if (!b.existedBefore) {
+          await saveKind('skills', () =>
+            api.removeSkill({ skillId: b.entryId, targetIds: [b.targetId] }),
+          );
+        }
+      }
+      await onRefreshBoth();
       onClose();
+    } finally {
+      setRunning(false);
     }
   };
 
   return (
     <ModalShell
-      title={`${replace ? '统一同步' : '同步'} ${rows.length} 项${isMcp ? ' MCP 服务' : '技能'}到其他工具`}
+      title={`从其他工具添加到 ${destSummary}`}
       wide
-      busy={busy}
+      busy={busy || running}
       error={error}
       onClose={onClose}
       footer={
-        <>
-          <button type="button" className="dt-btn" disabled={busy} onClick={onClose}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="dt-btn-primary"
-            disabled={busy || selected.length === 0 || plan.changes === 0}
-            onClick={() => void apply()}
-          >
-            {busy ? '正在同步…' : `同步到 ${selected.length} 个工具`}
-          </button>
-        </>
+        !runResult ? (
+          <div className="ex-modal-foot-split">
+            <span className="ex-evidence-text">
+              仅本次添加。保留目标已有设置，来源账号授权和密钥不随配置复制。
+            </span>
+            <div className="ex-inline-actions">
+              <button type="button" className="dt-btn" disabled={busy || running} onClick={onClose}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="dt-btn-primary"
+                disabled={busy || running || plan.actionableCount === 0}
+                onClick={() => void runApply()}
+              >
+                {running
+                  ? '正在添加…'
+                  : plan.replaceCount > 0
+                    ? `向 ${destSummary} 写入 ${plan.actionableCount} 项`
+                    : `向 ${destSummary} 添加 ${plan.actionableCount} 项`}
+              </button>
+            </div>
+          </div>
+        ) : undefined
       }
     >
-      {sourceCandidates.length > 1 && (
-        <div className="ex-field">
-          <span>以哪个配置为准（将覆盖下方勾选的工具）</span>
-          <div className="ex-source-list">
-            {sourceCandidates.map((cand) => (
-              <label key={cand.id} className="ex-source-opt">
-                <input
-                  type="radio"
-                  name="deploySource"
-                  checked={selectedSource === cand.id}
-                  onChange={() => setSelectedSource(cand.id)}
-                />
-                <div className="dt-row-info">
-                  <span className="dt-row-label">{cand.label}</span>
-                  {cand.summary && <span className="dt-row-mono">{cand.summary}</span>}
-                </div>
-              </label>
-            ))}
+      {runResult ? (
+        <TransferResultView
+          result={runResult}
+          allMcpRows={allMcpRows}
+          allSkillRows={allSkillRows}
+          busy={busy || running}
+          onRetryFailed={(entry) => void handleRetry(entry)}
+          onRestoreSnapshot={(snap) => void handleRestore(snap)}
+          onOpenUsage={onOpenUsage}
+          onClose={onClose}
+        />
+      ) : sourceOptions.length === 0 ? (
+        <div className="dt-row dt-row-note">
+          <span>其他 AI 工具或本机库中暂无可复用的能力。</span>
+        </div>
+      ) : (
+        <div className="ex-form-stack">
+          {/* Explicit Target Client Row */}
+          <div className="ex-route-bar">
+            <div className="ex-inline-actions">
+              <span className="dt-tag">来源</span>
+              <strong>{sourceOptions.find((s) => s.id === sourceId)?.label ?? '—'}</strong>
+              <span className="dt-row-desc">→</span>
+              <span className="dt-tag">目标客户端</span>
+              <strong>{destTargets.map((t) => targetLabel(t)).join('、')}</strong>
+            </div>
+            {allDestCandidates.length > 1 && (
+              <button
+                type="button"
+                className="dt-btn-ghost ex-mini-btn"
+                onClick={() => setShowDestPicker((v) => !v)}
+              >
+                {showDestPicker ? '收起目标' : '更换目标'}
+              </button>
+            )}
           </div>
-        </div>
-      )}
 
-      <div className="ex-form-subhead">
-        <span>选择目标 AI 工具（仅列出本机已安装且可写入）</span>
-        <div className="ex-inline-actions">
-          <button
-            type="button"
-            className="dt-btn-ghost ex-mini-btn"
-            disabled={selectableTargets.length === 0}
-            onClick={() => setSelected(selectableTargets.map((t) => t.targetId))}
-          >
-            全选
-          </button>
-          <button
-            type="button"
-            className="dt-btn-ghost ex-mini-btn"
-            disabled={selected.length === 0}
-            onClick={() => setSelected([])}
-          >
-            清空
-          </button>
-        </div>
-      </div>
+          {showDestPicker && allDestCandidates.length > 1 && (
+            <div className="ex-check-grid">
+              {allDestCandidates.map((site) => {
+                const checked = selectedDestIds.includes(site.targetId);
+                return (
+                  <label key={site.targetId} className="ex-check-chip">
+                    <input
+                      type="checkbox"
+                      className="ex-checkbox"
+                      checked={checked}
+                      onChange={() => toggleDest(site.targetId)}
+                    />
+                    <span className="ex-chip-label">{targetLabel(site)}</span>
+                    {!site.supportsSkills && <span className="dt-tag">仅 MCP</span>}
+                  </label>
+                );
+              })}
+            </div>
+          )}
 
-      <div className="ex-check-grid">
-        {writableTargets.map((site) => {
-          const allAlreadyInstalled = alreadyInstalledIds.has(site.targetId);
-          const alreadyCount = alreadyCounts.get(site.targetId) ?? 0;
-          const partiallyInstalled =
-            !replace &&
-            rows.length > 1 &&
-            alreadyCount > 0 &&
-            alreadyCount < rows.length;
-          const checked = allAlreadyInstalled || selected.includes(site.targetId);
-          return (
-            <label
-              key={site.targetId}
-              className={`ex-check-chip${allAlreadyInstalled ? ' is-already' : ''}`}
-            >
+          <div className="ex-form-subhead">
+            <span>选择来源工具</span>
+            <label className="ex-inline-actions" style={{ fontWeight: 400, cursor: 'pointer' }}>
               <input
                 type="checkbox"
-                checked={checked}
-                disabled={allAlreadyInstalled}
-                onChange={() => toggle(site.targetId)}
+                className="ex-checkbox"
+                checked={onlyMissing}
+                onChange={(e) => setOnlyMissing(e.currentTarget.checked)}
               />
-              {renderPlatformIcon(resolveAgentPlatformId(site.platformKey) as PlatformId, 14)}
-              <span>{targetName(site, columns)}</span>
-              {allAlreadyInstalled && (
-                <span className="dt-tag">{isMcp ? '已启用' : '已安装'}</span>
-              )}
-              {partiallyInstalled && (
-                <span className="dt-tag">
-                  已装 {alreadyCount}/{rows.length}
-                </span>
-              )}
+              <span>仅看 {destSummary} 缺少的</span>
             </label>
-          );
-        })}
-      </div>
+          </div>
 
-      {writableTargets.length === 0 && (
-        <div className="dt-row dt-row-note">
-          <span>未检测到可写入的目标客户端。</span>
-        </div>
-      )}
+          <div className="ex-check-grid">
+            {sourceOptions.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`ex-check-chip${sourceId === opt.id ? ' is-selected-src' : ''}`}
+                onClick={() => {
+                  setSourceId(opt.id);
+                  setSelectedUids([]);
+                }}
+              >
+                {opt.id !== COCKPIT_LIBRARY_SOURCE &&
+                  renderPlatformIcon(opt.id as PlatformId, 14)}
+                <span className="ex-chip-label">{opt.label}</span>
+                <span className="dt-tag">{opt.count}</span>
+              </button>
+            ))}
+          </div>
 
-      {writableTargets.length > 0 && selectableTargets.length === 0 && (
-        <div className="dt-row dt-row-note">
-          <span>
-            所有可写入的 AI 工具均已{isMcp ? '启用' : '安装'}该{isMcp ? '服务' : '技能'}。
-          </span>
-        </div>
-      )}
+          <div className="ex-search-form">
+            <input
+              type="search"
+              className="ex-input"
+              value={search}
+              placeholder="筛选技能或 MCP 服务…"
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <button
+              type="button"
+              className="dt-btn ex-mini-btn"
+              onClick={() => setSelectedUids(candidateItems.map((i) => i.uid))}
+            >
+              全选当前
+            </button>
+            <button
+              type="button"
+              className="dt-btn-ghost ex-mini-btn"
+              onClick={() => setSelectedUids([])}
+            >
+              清空
+            </button>
+          </div>
 
-      {plan.shared.length > 0 && (
-        <div className="dm-warn-box">
-          <FolderSymlink size={14} />
-          <span>
-            共享目录提示：此操作会同步影响{' '}
-            {plan.shared.map((t) => targetName(t, columns)).join('、')}。
-          </span>
+          <div className="dt-group ex-remote-list">
+            {candidateItems.length === 0 ? (
+              <div className="dt-row dt-row-note">
+                <span>当前筛选下没有可添加条目。</span>
+              </div>
+            ) : (
+              candidateItems.map((item) => {
+                const checked = selectedUids.includes(item.uid);
+                return (
+                  <label key={item.uid} className="ex-pick-row">
+                    <input
+                      type="checkbox"
+                      className="ex-checkbox"
+                      checked={checked}
+                      onChange={() => toggleUid(item.uid)}
+                    />
+                    <div className="dt-row-info">
+                      <div className="ex-title-line">
+                        <span className="dt-row-label">{item.displayTitle}</span>
+                        {item.zhTitle && item.zhTitle !== item.rawName && (
+                          <span className="ex-raw-name">{item.rawName}</span>
+                        )}
+                        <span className="dt-tag">{item.kind === 'mcp' ? 'MCP' : '技能'}</span>
+                      </div>
+                      <span className="dt-row-desc">{item.summary}</span>
+                    </div>
+                  </label>
+                );
+              })
+            )}
+          </div>
+
+          {selectedItems.length > 0 && (
+            <TransferPreviewTable
+              plan={plan}
+              selectedItemCount={selectedItems.length}
+              destSummaryLabel={destSummary}
+              replaceUids={replaceUids}
+              onToggleReplace={toggleReplace}
+            />
+          )}
         </div>
       )}
     </ModalShell>
   );
 }
 
-/* ==================== 4. Native Remove Confirm Modal ==================== */
+/* ==================== 4. Native Deploy / Add-to-Other-Tools Modal ==================== */
+
+export function NativeDeployModal({
+  items,
+  allItems,
+  initialTargetIds = [],
+  replace = false,
+  sourceTargetId,
+  allMcpTargets,
+  allSkillTargets,
+  allMcpRows,
+  allSkillRows,
+  columns,
+  busy,
+  error,
+  saveKind,
+  onRefreshBoth,
+  onOpenUsage,
+  onClose,
+  onApplied,
+}: {
+  items: CapabilityItem[];
+  allItems: CapabilityItem[];
+  initialTargetIds?: string[];
+  replace?: boolean;
+  sourceTargetId?: string;
+  allMcpTargets: Target[];
+  allSkillTargets: Target[];
+  allMcpRows: Row[];
+  allSkillRows: Row[];
+  columns: Column[];
+  busy: boolean;
+  error: string;
+  saveKind: (kind: Kind, run: Parameters<Save>[0], inDialog?: boolean) => Promise<boolean>;
+  onRefreshBoth: () => Promise<void>;
+  onOpenUsage?: (uid: string) => void;
+  onClose: () => void;
+  onApplied?: () => void;
+}) {
+  const targetLabel = (t: Target) => formatTargetLabel(t, columns);
+  const allTargetsMerged = useMemo(() => {
+    const map = new Map<string, Target>();
+    for (const t of [...allMcpTargets, ...allSkillTargets]) {
+      if (isSourceOnlyPlatform(t.platformKey)) continue;
+      if (!t.detected && !t.readError) continue;
+      map.set(t.targetId, t);
+    }
+    return [...map.values()];
+  }, [allMcpTargets, allSkillTargets]);
+
+  const writableTargets = useMemo(
+    () =>
+      allTargetsMerged.filter((t) =>
+        items.some((i) =>
+          i.kind === 'mcp'
+            ? t.supportsMcp && !t.mcpReadOnly
+            : t.supportsSkills && !t.skillsReadOnly,
+        ),
+      ),
+    [allTargetsMerged, items],
+  );
+
+  const alreadyTargets = useMemo(() => {
+    if (replace) return [];
+    return writableTargets.filter(
+      (site) =>
+        items.length > 0 &&
+        items.every((it) => isActive(it.row.sites.get(site.targetId))),
+    );
+  }, [writableTargets, items, replace]);
+
+  const alreadyIdSet = useMemo(() => new Set(alreadyTargets.map((t) => t.targetId)), [alreadyTargets]);
+  const selectableTargets = writableTargets.filter((t) => !alreadyIdSet.has(t.targetId));
+
+  const singleItem = items.length === 1 ? items[0] : null;
+  const [selectedSource, setSelectedSource] = useState<string>(() => sourceTargetId || '');
+  const [selectedIds, setSelectedIds] = useState<string[]>(() =>
+    initialTargetIds.filter((id) => !alreadyIdSet.has(id)),
+  );
+  const [showAlready, setShowAlready] = useState(false);
+  const [replaceUids, setReplaceUids] = useState<Set<string>>(() =>
+    replace ? new Set(items.map((i) => i.uid)) : new Set(),
+  );
+  const [runResult, setRunResult] = useState<TransferRunResult | null>(null);
+  const [running, setRunning] = useState(false);
+
+  const destTargets = selectableTargets.filter((t) => selectedIds.includes(t.targetId));
+  const destSummary = summarizeDestinations(destTargets, columns);
+
+  const sourceByUid = useMemo(() => {
+    const map = new Map<string, string>();
+    if (singleItem && selectedSource) map.set(singleItem.uid, selectedSource);
+    return map;
+  }, [singleItem, selectedSource]);
+
+  const plan = useMemo(
+    () =>
+      buildCapabilityTransferPlan({
+        items,
+        destinationTargets: destTargets,
+        sourceByUid,
+        replaceUids,
+        allMcpTargets,
+        allSkillTargets,
+        targetLabelFn: targetLabel,
+      }),
+    [items, destTargets, sourceByUid, replaceUids, allMcpTargets, allSkillTargets],
+  );
+
+  const sourceCandidates =
+    replace && singleItem && singleItem.kind === 'mcp' && 'serverId' in singleItem.row.entry
+      ? [
+          ...(singleItem.row.entry.inLibrary
+            ? [{ id: COCKPIT_LIBRARY_SOURCE, label: '本机库标准配置' }]
+            : []),
+          ...singleItem.row.entry.placements.map((p) => {
+            const site = allMcpTargets.find((x) => x.targetId === p.targetId);
+            return { id: p.targetId, label: site ? targetLabel(site) : p.targetId };
+          }),
+        ]
+      : [];
+
+  const toggleTarget = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const toggleReplace = (uid: string) => {
+    setReplaceUids((prev) => {
+      const next = new Set(prev);
+      if (next.has(uid)) next.delete(uid);
+      else next.add(uid);
+      return next;
+    });
+  };
+
+  const apply = async () => {
+    if (plan.actionableCount === 0) return;
+    setRunning(true);
+    try {
+      const res = await executeTransferPlan({
+        label: `添加到 ${destSummary}（${items.length} 项）`,
+        destSummary,
+        plan,
+        allItems,
+        columns,
+        saveKind,
+        onRefreshBoth,
+      });
+      setRunResult(res);
+      onApplied?.();
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const handleRetry = async (entry: TransferPreviewEntry) => {
+    setRunning(true);
+    try {
+      const retryRes = await executeTransferPlan({
+        label: `重试：${entry.title} → ${entry.targetLabel}`,
+        destSummary,
+        plan,
+        allItems,
+        columns,
+        saveKind,
+        onRefreshBoth,
+        onlyEntries: [entry],
+      });
+      setRunResult((prev) => {
+        if (!prev) return retryRes;
+        const updated = retryRes.items[0];
+        if (!updated) return prev;
+        return {
+          ...prev,
+          items: prev.items.map((it) => (it.key === updated.key ? updated : it)),
+        };
+      });
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const handleRestore = async (snapshot: CapabilitySnapshot) => {
+    setRunning(true);
+    try {
+      for (const b of snapshot.items) {
+        if (b.kind === 'mcp') {
+          if (b.existedBefore && b.sanitizedSpecBefore) {
+            await saveKind('mcp', () =>
+              api.syncMcp([
+                {
+                  serverId: b.entryId,
+                  spec: { ...b.sanitizedSpecBefore!, disabled: !b.hadEnabledBefore },
+                  targetIds: [b.targetId],
+                },
+              ]),
+            );
+          } else {
+            await saveKind('mcp', () =>
+              api.removeMcp({ serverId: b.entryId, targetIds: [b.targetId] }),
+            );
+          }
+        } else if (!b.existedBefore) {
+          await saveKind('skills', () =>
+            api.removeSkill({ skillId: b.entryId, targetIds: [b.targetId] }),
+          );
+        }
+      }
+      await onRefreshBoth();
+      onClose();
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <ModalShell
+      title={`${replace ? '查看差异并同步' : '添加到其他工具'}（${items.length} 项）`}
+      wide
+      busy={busy || running}
+      error={error}
+      onClose={onClose}
+      footer={
+        !runResult ? (
+          <div className="ex-modal-foot-split">
+            <span className="ex-evidence-text">
+              仅本次添加。保留目标已有设置，密钥不随配置复制。
+            </span>
+            <div className="ex-inline-actions">
+              <button type="button" className="dt-btn" disabled={busy || running} onClick={onClose}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="dt-btn-primary"
+                disabled={busy || running || plan.actionableCount === 0}
+                onClick={() => void apply()}
+              >
+                {running
+                  ? '正在添加…'
+                  : plan.actionableCount === 0
+                    ? '选择目标后添加'
+                    : `向 ${destSummary} 添加 ${plan.actionableCount} 项`}
+              </button>
+            </div>
+          </div>
+        ) : undefined
+      }
+    >
+      {runResult ? (
+        <TransferResultView
+          result={runResult}
+          allMcpRows={allMcpRows}
+          allSkillRows={allSkillRows}
+          busy={busy || running}
+          onRetryFailed={(entry) => void handleRetry(entry)}
+          onRestoreSnapshot={(snap) => void handleRestore(snap)}
+          onOpenUsage={onOpenUsage}
+          onClose={onClose}
+        />
+      ) : (
+        <div className="ex-form-stack">
+          {sourceCandidates.length > 1 && (
+            <div className="ex-field">
+              <span>选择基准版本（默认保留目标现有配置，勾选开关才替换）</span>
+              <div className="ex-source-list">
+                {sourceCandidates.map((cand) => (
+                  <label key={cand.id} className="ex-source-opt">
+                    <input
+                      type="radio"
+                      name="deploySource"
+                      checked={(selectedSource || sourceCandidates[0].id) === cand.id}
+                      onChange={() => setSelectedSource(cand.id)}
+                    />
+                    <span className="dt-row-label">{cand.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Collapsed strip for already-installed tools (reduces disabled checkbox clutter) */}
+          {alreadyTargets.length > 0 && (
+            <div className="ex-already-summary">
+              <button
+                type="button"
+                className="ex-already-toggle"
+                onClick={() => setShowAlready((v) => !v)}
+              >
+                <span className="ex-inline-actions">
+                  <CheckCircle2 size={13} style={{ color: 'var(--dt-ok)' }} />
+                  <strong>已添加到 {alreadyTargets.length} 个工具</strong>
+                  {!showAlready && (
+                    <span className="dt-row-desc">
+                      {alreadyTargets.map((t) => targetLabel(t)).join('、')}
+                    </span>
+                  )}
+                </span>
+                {showAlready ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>
+              {showAlready && (
+                <div className="ex-already-list">
+                  {alreadyTargets.map((t) => (
+                    <span key={t.targetId} className="dt-tag">
+                      {targetLabel(t)}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="ex-form-subhead">
+            <span>选择要新增的目标工具</span>
+            {selectableTargets.length > 1 && (
+              <div className="ex-inline-actions">
+                <button
+                  type="button"
+                  className="dt-btn-ghost ex-mini-btn"
+                  onClick={() => setSelectedIds(selectableTargets.map((t) => t.targetId))}
+                >
+                  全选
+                </button>
+                <button
+                  type="button"
+                  className="dt-btn-ghost ex-mini-btn"
+                  disabled={selectedIds.length === 0}
+                  onClick={() => setSelectedIds([])}
+                >
+                  清空
+                </button>
+              </div>
+            )}
+          </div>
+
+          {selectableTargets.length === 0 ? (
+            <div className="dt-row dt-row-note">
+              <span>所有可写 AI 工具都已包含所选内容。</span>
+            </div>
+          ) : (
+            <div className="ex-check-grid">
+              {selectableTargets.map((site) => {
+                const count = items.filter((it) => isActive(it.row.sites.get(site.targetId))).length;
+                const partially = !replace && items.length > 1 && count > 0 && count < items.length;
+                const checked = selectedIds.includes(site.targetId);
+                return (
+                  <label key={site.targetId} className="ex-check-chip">
+                    <input
+                      type="checkbox"
+                      className="ex-checkbox"
+                      checked={checked}
+                      onChange={() => toggleTarget(site.targetId)}
+                    />
+                    {renderPlatformIcon(resolveAgentPlatformId(site.platformKey) as PlatformId, 14)}
+                    <span className="ex-chip-label">{targetLabel(site)}</span>
+                    {partially && (
+                      <span className="dt-tag">
+                        已有 {count}/{items.length}
+                      </span>
+                    )}
+                  </label>
+                );
+              })}
+            </div>
+          )}
+
+          {destTargets.length > 0 && (
+            <TransferPreviewTable
+              plan={plan}
+              selectedItemCount={items.length}
+              destSummaryLabel={destSummary}
+              replaceUids={replaceUids}
+              onToggleReplace={toggleReplace}
+            />
+          )}
+        </div>
+      )}
+    </ModalShell>
+  );
+}
+
+/* ==================== 5. Native Remove Confirm Modal ==================== */
 
 export function NativeRemoveConfirmModal({
   kind,
@@ -987,7 +2169,7 @@ export function NativeRemoveConfirmModal({
 }) {
   const isMcp = kind === 'mcp';
   const impacted = site ? expandImpact(site, targets, kind) : [];
-  const label = site ? targetName(site, columns) : '本地统一库';
+  const label = site ? formatTargetLabel(site, columns) : '本机库';
 
   const confirm = async () => {
     const ok = await save(async () => {
@@ -1006,7 +2188,7 @@ export function NativeRemoveConfirmModal({
 
   return (
     <ModalShell
-      title={site ? `从 ${label} 移除「${row.title}」` : `从本地库删除「${row.title}」`}
+      title={site ? `从 ${label} 移除「${row.title}」` : `从本机库删除「${row.title}」`}
       busy={busy}
       error={error}
       onClose={onClose}
@@ -1029,15 +2211,15 @@ export function NativeRemoveConfirmModal({
     >
       <p className="ex-desc-text">
         {site
-          ? `将从 ${label} 移除该${isMcp ? ' MCP 服务配置' : '技能目录'}；本地统一库和其他 Agent 的配置不受影响。`
-          : `将从本地统一库删除该${isMcp ? ' MCP 服务定义' : '技能副本'}，已同步到各个 AI 工具的现有配置不会被自动删除。`}
+          ? `将从 ${label} 移除该${isMcp ? ' MCP 服务配置' : '技能目录'}；本机库和其他 AI 工具的独立副本不受影响。`
+          : `将从本机库删除该${isMcp ? ' MCP 服务定义' : '技能副本'}，已添加到各个 AI 工具的现有配置不会被自动删除。`}
       </p>
       {impacted.length > 1 && (
         <div className="dm-warn-box">
           <AlertTriangle size={14} />
           <span>
-            共享目录提示：移除后会同步影响{' '}
-            {impacted.map((t) => targetName(t, columns)).join('、')}。
+            共享目录提示：此操作会联动影响{' '}
+            {impacted.map((t) => formatTargetLabel(t, columns)).join('、')}。
           </span>
         </div>
       )}

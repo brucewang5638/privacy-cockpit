@@ -39,6 +39,7 @@ export interface TelemetrySwitchStatus {
 }
 
 export interface WorkspaceAudit {
+  workspaceSelected?: boolean;
   workspacePath: string;
   osUsername: string;
   exposesUsernameInPath: boolean;
@@ -377,10 +378,93 @@ export interface HookHealthReport {
   currentScriptSha256?: string | null;
   claudeHookRegistered: boolean;
   claudeFailClosed: boolean;
+  claudeOtherHooksCount?: number;
+  claudeParseError?: boolean;
+  claudeClientVerifiedAt?: number | null;
+  claudeVerificationStale?: boolean;
   codexHookRegistered: boolean;
+  codexOtherHooksCount?: number;
+  codexParseError?: boolean;
+  codexClientVerifiedAt?: number | null;
+  codexVerificationStale?: boolean;
   definitionChanged: boolean;
-  codexTrustStatus: 'missing' | 'requires_user_review' | 'registered_unverified' | string;
+  codexTrustStatus: 'missing' | 'requires_user_review' | 'registered_unverified' | 'client_verified' | string;
   detail: string;
+}
+
+export interface ClientHookVerificationRecord {
+  client: string;
+  verifiedAt: number;
+  scriptSha256: string;
+  policyUpdatedAt: number;
+  note: string;
+}
+
+export interface PlannedTargetChange {
+  targetId: string;
+  client: string;
+  scopeNote: string;
+  title: string;
+  filePath: string;
+  actionKind: 'create' | 'merge_update' | 'no_change' | 'blocked' | string;
+  existedBefore: boolean;
+  beforeSha256?: string | null;
+  summary: string;
+  diffPreview: string[];
+  preservedItems: string[];
+  postVerifyHint: string;
+  blockedReason?: string | null;
+  selectedDefault: boolean;
+}
+
+export interface PrivacyChangePlan {
+  planId: string;
+  createdAt: number;
+  scope: string;
+  workspacePath?: string | null;
+  hookMode: string;
+  requestedActions: string[];
+  headline: string;
+  scopeWarning: string;
+  unchangedNote: string;
+  targets: PlannedTargetChange[];
+}
+
+export interface OperationTargetRecord {
+  targetId: string;
+  client: string;
+  title: string;
+  filePath: string;
+  existedBefore: boolean;
+  beforeSha256?: string | null;
+  afterSha256?: string | null;
+  backupPath?: string | null;
+  backupSha256?: string | null;
+  backupExpiresAt?: number | null;
+  applyStatus: 'applied' | 'skipped' | 'failed' | string;
+  error?: string | null;
+  restoreStatus?: 'restored' | 'removed_created' | 'conflict_preserved' | 'backup_missing' | 'failed' | string | null;
+  restoredAt?: number | null;
+  conflictDiff?: string | null;
+}
+
+export interface PrivacyOperationRecord {
+  opId: string;
+  timestamp: number;
+  kind: 'apply' | 'restore' | 'readonly_check' | string;
+  scope: string;
+  title: string;
+  summary: string;
+  status: 'applied' | 'partial_applied' | 'restored' | 'partial_restored' | 'failed' | 'readonly' | string;
+  sourceOpId?: string | null;
+  items: OperationTargetRecord[];
+}
+
+export interface BackupRetentionSummary {
+  retentionDays: number;
+  backupCount: number;
+  totalBytes: number;
+  expiredCount: number;
 }
 
 export interface HookSelfTestResult {
@@ -406,6 +490,8 @@ export interface FileProtectionVerifyReport {
   workspacePath: string;
   claudeDenyConfigured: boolean;
   codexIgnorePresent: boolean;
+  scannedDirCount?: number;
+  unreadableEntries?: number;
   toolScopeNote: string;
   files: SensitiveFileCoverageItem[];
 }
@@ -434,11 +520,103 @@ export async function syncConsentToBackend(
   });
 }
 
-export async function installPromptHooks(mode: 'standard' | 'enhanced' = 'standard'): Promise<HookInstallResult> {
+export async function installPromptHooks(
+  mode: 'standard' | 'enhanced' = 'standard',
+  targetPlatform?: string,
+): Promise<HookInstallResult> {
   if (!isTauriRuntime()) {
     throw new Error('当前为浏览器预览模式，请在桌面端安装官方 Hook。');
   }
-  return invoke<HookInstallResult>('privacy_install_prompt_hooks', { mode });
+  return invoke<HookInstallResult>('privacy_install_prompt_hooks', {
+    mode,
+    targetPlatform: targetPlatform ?? null,
+  });
+}
+
+export async function uninstallPromptHook(targetPlatform: string): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端卸载 Hook。');
+  }
+  return invoke<boolean>('privacy_uninstall_prompt_hook', { targetPlatform });
+}
+
+export async function recordClientHookVerification(
+  client: string,
+  note?: string,
+): Promise<ClientHookVerificationRecord> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端记录验证结果。');
+  }
+  return invoke<ClientHookVerificationRecord>('privacy_record_client_hook_verification', {
+    client,
+    note: note ?? null,
+  });
+}
+
+export async function buildChangePlan(params: {
+  scope: string;
+  actions: string[];
+  workspacePath?: string;
+  mode?: 'standard' | 'enhanced';
+}): Promise<PrivacyChangePlan> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端生成改动预览计划。');
+  }
+  return invoke<PrivacyChangePlan>('privacy_build_change_plan', {
+    scope: params.scope,
+    actions: params.actions,
+    workspacePath: params.workspacePath?.trim() || null,
+    mode: params.mode ?? 'standard',
+  });
+}
+
+export async function applyChangePlan(params: {
+  planId: string;
+  expectedScope: string;
+  selectedTargetIds: string[];
+  retentionDays?: number;
+}): Promise<PrivacyOperationRecord> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端应用配置改动。');
+  }
+  return invoke<PrivacyOperationRecord>('privacy_apply_change_plan', {
+    planId: params.planId,
+    expectedScope: params.expectedScope,
+    selectedTargetIds: params.selectedTargetIds,
+    retentionDays: params.retentionDays ?? 30,
+  });
+}
+
+export async function listPrivacyOperations(): Promise<PrivacyOperationRecord[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PrivacyOperationRecord[]>('privacy_list_operations');
+}
+
+export async function restorePrivacyOperation(params: {
+  opId: string;
+  targetIds?: string[];
+  forceOverwrite?: boolean;
+}): Promise<PrivacyOperationRecord> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端执行恢复操作。');
+  }
+  return invoke<PrivacyOperationRecord>('privacy_restore_operation', {
+    opId: params.opId,
+    targetIds: params.targetIds ?? null,
+    forceOverwrite: params.forceOverwrite ?? false,
+  });
+}
+
+export async function getBackupSummary(retentionDays = 30): Promise<BackupRetentionSummary> {
+  if (!isTauriRuntime()) {
+    return { retentionDays, backupCount: 0, totalBytes: 0, expiredCount: 0 };
+  }
+  return invoke<BackupRetentionSummary>('privacy_get_backup_summary', { retentionDays });
+}
+
+export async function cleanupBackups(expiredOnly = true): Promise<number> {
+  if (!isTauriRuntime()) return 0;
+  return invoke<number>('privacy_cleanup_backups', { expiredOnly });
 }
 
 export async function inspectHookHealth(baselineScriptSha256?: string): Promise<HookHealthReport | null> {
@@ -485,16 +663,20 @@ export interface DlpAllowlistEntry {
   categoryId: string;
   label: string;
   addedAt: number;
+  expiresAt?: number | null;
+  scope?: string;
 }
 
 export interface DlpPolicyConfig {
   version: number;
-  categoryActions: Record<string, 'block' | 'confirm' | 'redact' | 'info' | 'off'>;
+  categoryActions: Record<string, 'block' | 'warn' | 'off' | 'confirm' | 'redact' | 'info'>;
   allowlist: DlpAllowlistEntry[];
   updatedAt: number;
+  migratedFromRedact?: boolean;
 }
 
 export interface HostProxyConflictReport {
+  backendConnected?: boolean;
   clashProcesses: string[];
   tunAdapters: string[];
   tunActive: boolean;
@@ -503,7 +685,7 @@ export interface HostProxyConflictReport {
   systemProxyServer?: string | null;
   physicalInterfaces: string[];
   recommendedPhysicalInterface?: string | null;
-  riskLevel: 'none' | 'info' | 'tun_conflict' | string;
+  riskLevel: 'disconnected' | 'none' | 'info' | 'tun_conflict' | string;
   summary: string;
   bypassClashRules: string;
   managedEnginePathHint: string;
@@ -522,19 +704,20 @@ export interface LocalClashProfileCandidate {
 }
 
 const DEFAULT_PREVIEW_DLP_POLICY: DlpPolicyConfig = {
-  version: 1,
+  version: 2,
   categoryActions: {
     private_key: 'block',
     api_key_jwt: 'block',
-    db_connection: 'confirm',
-    env_secret: 'confirm',
-    git_auth_url: 'confirm',
-    personal_pii: 'redact',
-    internal_net: 'redact',
-    local_path_user: 'info',
+    db_connection: 'block',
+    env_secret: 'block',
+    git_auth_url: 'block',
+    personal_pii: 'warn',
+    internal_net: 'warn',
+    local_path_user: 'warn',
   },
   allowlist: [],
   updatedAt: 0,
+  migratedFromRedact: false,
 };
 
 export async function getDlpPolicy(): Promise<DlpPolicyConfig> {
@@ -551,6 +734,7 @@ export async function addDlpAllowlist(
   categoryId: string,
   sampleSnippet: string,
   note?: string,
+  ttlDays?: number | null,
 ): Promise<DlpPolicyConfig> {
   if (!isTauriRuntime()) {
     throw new Error('当前为浏览器预览模式，请在桌面端写入防泄密白名单。');
@@ -559,6 +743,7 @@ export async function addDlpAllowlist(
     categoryId,
     sampleSnippet,
     note: note?.trim() || null,
+    ttlDays: ttlDays ?? null,
   });
 }
 
@@ -579,6 +764,7 @@ export async function clearDlpAllowlist(): Promise<DlpPolicyConfig> {
 export async function inspectHostProxyEnv(): Promise<HostProxyConflictReport> {
   if (!isTauriRuntime()) {
     return {
+      backendConnected: false,
       clashProcesses: [],
       tunAdapters: [],
       tunActive: false,
@@ -587,8 +773,8 @@ export async function inspectHostProxyEnv(): Promise<HostProxyConflictReport> {
       systemProxyServer: null,
       physicalInterfaces: [],
       recommendedPhysicalInterface: null,
-      riskLevel: 'none',
-      summary: '当前为浏览器预览模式，打开桌面端后可自动检测宿主机 Clash / TUN 状态。',
+      riskLevel: 'disconnected',
+      summary: '未连接桌面端，无法读取本机网络状态。',
       bypassClashRules: [
         '# 粘贴到宿主机 Clash / Mihomo 覆写规则（rules）最顶部：',
         '# 仅放行松松内置的 Mihomo 进程，不影响你日常走宿主机 TUN',
@@ -598,7 +784,8 @@ export async function inspectHostProxyEnv(): Promise<HostProxyConflictReport> {
       managedEnginePathHint: 'proxy-engine/mihomo',
     };
   }
-  return invoke<HostProxyConflictReport>('privacy_inspect_host_proxy_env');
+  const raw = await invoke<Omit<HostProxyConflictReport, 'backendConnected'>>('privacy_inspect_host_proxy_env');
+  return { ...raw, backendConnected: true };
 }
 
 export async function getTunBypassConfig(): Promise<TunBypassConfig> {
@@ -754,9 +941,17 @@ export interface McpServerAuditItem {
   risks: McpRiskFlag[];
 }
 
+export interface McpUnreadableConfig {
+  client: string;
+  path: string;
+  reason: string;
+}
+
 export interface McpAuditReport {
   scannedAt: number;
   scannedConfigs: string[];
+  unreadableConfigs?: McpUnreadableConfig[];
+  incomplete?: boolean;
   totalServers: number;
   highRiskCount: number;
   mediumRiskCount: number;

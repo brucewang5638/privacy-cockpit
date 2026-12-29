@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeft,
   Globe,
@@ -9,7 +9,6 @@ import {
   X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { PlatformId } from '../types/platform';
 import { getPlatformLabel, renderPlatformIcon } from '../utils/platformMeta';
 import { useVaultAccounts } from '../services/songsongVaultService';
 import { useAgentTreeStore } from '../stores/useAgentTreeStore';
@@ -18,63 +17,57 @@ import {
   makeAccountPrivacyKey,
   useAccountPrivacyStore,
 } from '../stores/useAccountPrivacyStore';
-import { usePrivacyAuditStore } from '../stores/usePrivacyAuditStore';
+import { useSelfPrivacyStore } from '../stores/useSelfPrivacyStore';
 import {
-  computePrivacyPillStatus,
+  CAPABILITY_STATUS_META,
+  evaluatePrivacyOverview,
   isSocksProxyUrl,
   platformSupportsSocks5,
+  type PrivacyOverviewConclusion,
 } from '../services/privacyStatusModel';
 import {
-  applyAccountFingerprint,
-  applyFileDenyRules,
-  applyTelemetryHardening,
+  applyChangePlan,
   auditMcpPermissions,
+  buildChangePlan,
   checkRunningClientProcesses,
-  createCleanWorkspace,
-  deployAntiprobeRules,
-  exportWindowsSandboxWsb,
-  generateAccountFingerprint,
+  cleanupBackups,
+  getBackupSummary,
   getPrivacyCapabilities,
   inspectHookHealth,
-  installPromptHooks,
   isTauriRuntime,
-  listAccountFingerprints,
-  previewHardening,
+  listPrivacyOperations,
+  recordClientHookVerification,
+  restorePrivacyOperation,
   scanPrivacyAudit,
   testPromptHook,
+  uninstallPromptHook,
   verifyFileProtection,
-  type ExportSandboxResult,
+  type BackupRetentionSummary,
   type FileProtectionVerifyReport,
-  type FingerprintProfileView,
-  type HardeningPreviewResult,
   type HookHealthReport,
   type HookSelfTestResult,
   type McpAuditReport,
   type PlatformCapabilityProfile,
   type PrivacyAuditReport,
-  type RunningClientWarning,
+  type PrivacyChangePlan,
+  type PrivacyOperationRecord,
+  type ProcessEgressObserveReport,
 } from '../services/privacyShieldService';
 import {
-  PrivacyChecklistTab,
-  type FingerprintAccountOption,
-  type PriorityRiskItem,
+  PrivacyOverviewTab,
   type PrivacyTabId,
-} from '../components/privacy/PrivacyChecklistTab';
+} from '../components/privacy/PrivacyOverviewTab';
+import { PrivacyChangePreview } from '../components/privacy/PrivacyChangePreview';
 import { DlpGuardTab } from '../components/privacy/DlpGuardTab';
 import { NetworkEgressTab } from '../components/privacy/NetworkEgressTab';
-import { PrivacyAdvancedTab } from '../components/privacy/PrivacyAdvancedTab';
-import { Eli5Tip } from '../components/common/Eli5Tip';
-import {
-  AgentUnverifiedBanner,
-  AgentVerificationBadge,
-} from '../components/common/AgentVerificationBadge';
+import { PrivacyHistoryTab } from '../components/privacy/PrivacyHistoryTab';
 import './PrivacyShieldPage.css';
 
 const PRIVACY_TABS: Array<{ id: PrivacyTabId; label: string; icon: ReactNode }> = [
-  { id: 'checklist', label: '防护清单', icon: <ShieldCheck size={13} /> },
-  { id: 'redact', label: '防泄密规则', icon: <SlidersHorizontal size={13} /> },
-  { id: 'network', label: '上网出口', icon: <Globe size={13} /> },
-  { id: 'advanced', label: '操作记录', icon: <History size={13} /> },
+  { id: 'overview', label: '防护概览', icon: <ShieldCheck size={14} /> },
+  { id: 'redact', label: '防泄密规则', icon: <SlidersHorizontal size={14} /> },
+  { id: 'network', label: '网络出站', icon: <Globe size={14} /> },
+  { id: 'history', label: '操作与恢复', icon: <History size={14} /> },
 ];
 
 export function PrivacyShieldPage() {
@@ -82,77 +75,116 @@ export function PrivacyShieldPage() {
   const selectedAgent = useAgentTreeStore((s) => s.selectedAgent);
   const selectedAccountId = useAgentTreeStore((s) => s.selectedAccountId);
   const setSelectedAgent = useAgentTreeStore((s) => s.setSelectedAgent);
+  const retentionDays = useSelfPrivacyStore((s) => s.retentionDays);
 
   const privacyProfiles = useAccountPrivacyStore((s) => s.profiles);
   const hydrateEgressFromBackend = useAccountPrivacyStore((s) => s.hydrateFromBackend);
-  const addEvent = usePrivacyAuditStore((s) => s.addEvent);
 
   const vaultAll = useVaultAccounts('all');
-  const allAccounts = useMemo(() => {
-    const out: Array<{ platformId: PlatformId; id: string; label: string }> = [];
-    vaultAll.items.forEach((a) => out.push({ platformId: a.platformId, id: a.id, label: a.label }));
-    return out;
-  }, [vaultAll.items]);
+  const allAccounts = useMemo(
+    () => vaultAll.items.map((a) => ({ platformId: a.platformId, id: a.id, label: a.label })),
+    [vaultAll.items],
+  );
 
-  const [activeTab, setActiveTab] = useState<PrivacyTabId>('checklist');
+  const [activeTab, setActiveTab] = useState<PrivacyTabId>('overview');
   const [report, setReport] = useState<PrivacyAuditReport | null>(null);
   const [capabilities, setCapabilities] = useState<PlatformCapabilityProfile[]>([]);
   const [hookHealth, setHookHealth] = useState<HookHealthReport | null>(null);
   const [fileVerify, setFileVerify] = useState<FileProtectionVerifyReport | null>(null);
   const [mcpAudit, setMcpAudit] = useState<McpAuditReport | null>(null);
-  const [fingerprints, setFingerprints] = useState<FingerprintProfileView[]>([]);
-  const [lastSandboxExport, setLastSandboxExport] = useState<ExportSandboxResult | null>(null);
-  const [runningClients, setRunningClients] = useState<RunningClientWarning[]>([]);
-  const [preview, setPreview] = useState<HardeningPreviewResult | null>(null);
+  const [operations, setOperations] = useState<PrivacyOperationRecord[]>([]);
+  const [backupSummary, setBackupSummary] = useState<BackupRetentionSummary | null>(null);
+  const [runningClients, setRunningClients] = useState<Awaited<ReturnType<typeof checkRunningClientProcesses>>>([]);
+  const [lastObserve, setLastObserve] = useState<ProcessEgressObserveReport | null>(null);
   const [hookTestResult, setHookTestResult] = useState<HookSelfTestResult | null>(null);
+  const [workspaceInput, setWorkspaceInput] = useState('');
+  const [activeWorkspace, setActiveWorkspace] = useState('');
+
+  // Unified Change Preview step (replaces direct writes!)
+  const [pendingPlan, setPendingPlan] = useState<PrivacyChangePlan | null>(null);
+  const [planStale, setPlanStale] = useState(false);
+
+  // Support Scope / Boundaries drawer
+  const [supportScopeOpen, setSupportScopeOpen] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
 
+  const refreshSeqRef = useRef(0);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const showNotice = useCallback((text: string, error = false) => setNotice({ text, error }), []);
 
-  // When drilling into a specific account from 账号库, land directly on 上网出口
+  // Listen to sidebar "支持范围" shortcut
+  useEffect(() => {
+    const onOpen = () => setSupportScopeOpen(true);
+    window.addEventListener('privacy-open-support-scope', onOpen);
+    return () => window.removeEventListener('privacy-open-support-scope', onOpen);
+  }, []);
+
+  // When drilling into a specific account from 账号库, land directly on 网络出站
   useEffect(() => {
     if (selectedAgent !== 'all' && selectedAccountId) {
       setActiveTab('network');
     }
   }, [selectedAccountId, selectedAgent]);
 
-  const refreshAll = useCallback(async (ws?: string) => {
-    setLoading(true);
-    try {
-      const [audit, caps, health, running, fps] = await Promise.all([
-        scanPrivacyAudit(ws),
-        getPrivacyCapabilities(),
-        inspectHookHealth().catch(() => null),
-        checkRunningClientProcesses().catch(() => []),
-        listAccountFingerprints().catch(() => []),
-        hydrateEgressFromBackend(),
-      ]);
-      setReport(audit);
-      setCapabilities(caps);
-      setHookHealth(health);
-      setRunningClients(running);
-      setFingerprints(fps);
-
-      if (audit.backendConnected) {
-        const wsPath = audit.workspace.workspacePath || undefined;
-        const [verified, mcp] = await Promise.all([
-          wsPath ? verifyFileProtection(wsPath).catch(() => null) : Promise.resolve(null),
-          auditMcpPermissions(wsPath).catch(() => null),
-        ]);
-        setFileVerify(verified);
-        setMcpAudit(mcp);
-      } else {
-        setFileVerify(null);
-        setMcpAudit(null);
-      }
-    } catch (err) {
-      showNotice(`检查失败：${String(err)}`, true);
-    } finally {
-      setLoading(false);
+  // Switching scope while a Change Plan is open MUST mark it stale (Acceptance Case 02!)
+  useEffect(() => {
+    if (pendingPlan && pendingPlan.scope !== selectedAgent) {
+      setPlanStale(true);
     }
-  }, [hydrateEgressFromBackend, showNotice]);
+  }, [pendingPlan, selectedAgent]);
+
+  const refreshAll = useCallback(
+    async (explicitWs?: string) => {
+      const seq = (refreshSeqRef.current += 1);
+      const ws = (explicitWs ?? activeWorkspace).trim() || undefined;
+      setLoading(true);
+      try {
+        const [audit, caps, health, running, ops, bSum] = await Promise.all([
+          scanPrivacyAudit(ws),
+          getPrivacyCapabilities(),
+          inspectHookHealth().catch(() => null),
+          checkRunningClientProcesses().catch(() => []),
+          listPrivacyOperations().catch(() => []),
+          getBackupSummary(retentionDays).catch(() => null),
+          hydrateEgressFromBackend(),
+        ]);
+        if (seq !== refreshSeqRef.current) return;
+
+        setReport(audit);
+        setCapabilities(caps);
+        setHookHealth(health);
+        setRunningClients(running);
+        setOperations(ops);
+        setBackupSummary(bSum);
+
+        if (audit.backendConnected) {
+          const validWs = audit.workspace.workspaceSelected ? audit.workspace.workspacePath : undefined;
+          const [verified, mcp] = await Promise.all([
+            validWs ? verifyFileProtection(validWs).catch(() => null) : Promise.resolve(null),
+            auditMcpPermissions(validWs).catch(() => null),
+          ]);
+          if (seq !== refreshSeqRef.current) return;
+          setFileVerify(verified);
+          setMcpAudit(mcp);
+        } else {
+          setFileVerify(null);
+          setMcpAudit(null);
+        }
+      } catch (err) {
+        if (seq === refreshSeqRef.current) {
+          showNotice(`检查失败：${String(err)}`, true);
+        }
+      } finally {
+        if (seq === refreshSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [activeWorkspace, hydrateEgressFromBackend, retentionDays, showNotice],
+  );
 
   useEffect(() => {
     void refreshAll();
@@ -162,202 +194,165 @@ export function PrivacyShieldPage() {
     () =>
       auditAccountEgressConsistency(
         privacyProfiles,
-        allAccounts.map((a) => ({
-          key: makeAccountPrivacyKey(a.platformId, a.id),
-          label: a.label,
-        })),
+        allAccounts.map((a) => ({ key: makeAccountPrivacyKey(a.platformId, a.id), label: a.label })),
       ),
     [allAccounts, privacyProfiles],
   );
 
-  const unsupportedProxies = useMemo(() => {
-    return Object.values(privacyProfiles).filter(
-      (p) =>
-        p.useCustomProxy &&
-        p.proxyUrl.trim() &&
-        !platformSupportsSocks5(p.platformId) &&
-        isSocksProxyUrl(p.proxyUrl),
-    );
-  }, [privacyProfiles]);
-
-  // Honest priority risk list (zero fake risks)
-  const risks = useMemo<PriorityRiskItem[]>(() => {
-    const out: PriorityRiskItem[] = [];
-    unsupportedProxies.forEach((p) => {
-      out.push({
-        id: `socks-${p.accountKey}`,
-        severity: 'risk',
-        title: `Claude Code 账号「${p.accountLabel}」填了不支持的 SOCKS5 代理`,
-        summary: 'Claude Code 官方只支持 http:// 和 https:// 代理，改一下就能正常用。',
-        targetTab: 'network',
-        actionLabel: '去修改代理',
-      });
-    });
-    if (egressAudit.policyConflictCount > 0) {
-      out.push({
-        id: 'egress-conflict',
-        severity: 'risk',
-        title: `有 ${egressAudit.policyConflictCount} 个设为「独立出口」的账号撞 IP 了`,
-        summary: '这些账号实测出来的出口 IP 跟别的账号相同，建议换一个节点。',
-        targetTab: 'network',
-        actionLabel: '去查看出口',
-      });
-    }
-    if (report?.backendConnected) {
-      if (report.workspace.gitRemoteHasRisk) {
-        out.push({
-          id: 'git-remote',
-          severity: 'risk',
-          title: 'Git 远程地址里可能带着账号密码或令牌',
-          summary: '报错或贴日志时容易一并泄露，建议改用 SSH 或系统凭据管理器。',
-          targetTab: 'advanced',
-          actionLabel: '查看详情',
-        });
-      }
-      const exposedCount =
-        fileVerify?.files.filter((f) => f.protectionLevel === 'exposed').length ?? 0;
-      if (exposedCount > 0) {
-        out.push({
-          id: 'exposed-files',
-          severity: 'risk',
-          title: `当前目录有 ${exposedCount} 个私密文件（.env / 私钥）还没上锁`,
-          summary: '点「锁住 .env 与私钥」就能禁止 Claude Code 直接读取它们。',
-          targetTab: 'checklist',
-          actionLabel: '去上锁',
-        });
-      }
-      if (mcpAudit && mcpAudit.highRiskCount > 0) {
-        out.push({
-          id: 'mcp-high-risk',
-          severity: 'risk',
-          title: `发现 ${mcpAudit.highRiskCount} 个高风险 MCP 插件`,
-          summary: '存在明文密钥写进环境变量或过宽目录权限，建议在「组件 4/5」排查。',
-          targetTab: 'checklist',
-          actionLabel: '去查看',
-        });
-      }
-    }
-    return out;
-  }, [egressAudit.policyConflictCount, fileVerify, mcpAudit, report, unsupportedProxies]);
-
-  const highRiskCount = risks.filter((r) => r.severity === 'risk').length;
-
-  // Compute honest 5-piece shield completion state
-  const hookInstalled = Boolean(
-    hookHealth?.scriptInstalled && (hookHealth.claudeHookRegistered || hookHealth.codexHookRegistered),
+  const unsupportedSocksCount = useMemo(
+    () =>
+      Object.values(privacyProfiles).filter(
+        (p) =>
+          p.useCustomProxy &&
+          p.proxyUrl.trim() &&
+          !platformSupportsSocks5(p.platformId) &&
+          isSocksProxyUrl(p.proxyUrl),
+      ).length,
+    [privacyProfiles],
   );
-  const exposedFilesCount =
-    fileVerify?.files.filter((f) => f.protectionLevel === 'exposed').length ?? 0;
-  const telemetryHardened =
-    Boolean(report?.backendConnected) &&
-    Boolean(report?.telemetrySwitches.length) &&
-    Boolean(report?.telemetrySwitches.every((s) => s.hardened));
-  const filesLocked =
-    Boolean(report?.backendConnected) &&
-    Boolean(fileVerify?.claudeDenyConfigured) &&
-    Boolean(report?.environment.antiprobeRulesInstalled);
 
-  const piece1Done = Boolean(report?.backendConnected && hookInstalled && !hookHealth?.definitionChanged);
-  const piece2Done = Boolean(filesLocked && exposedFilesCount === 0);
-  const piece3Done = telemetryHardened;
-  const piece4Done = Boolean(report?.backendConnected && mcpAudit !== null && mcpAudit.highRiskCount === 0);
-  const piece5Done = Boolean(report?.backendConnected && fingerprints.some((f) => Boolean(f.lastAppliedAt)));
-  const pieceDone: [boolean, boolean, boolean, boolean, boolean] = [
-    piece1Done,
-    piece2Done,
-    piece3Done,
-    piece4Done,
-    piece5Done,
-  ];
-  const doneCount = pieceDone.filter(Boolean).length;
+  const latestPartialRestore = useMemo(
+    () => operations.find((op) => op.kind === 'restore' && op.status === 'partial_restored') ?? null,
+    [operations],
+  );
 
-  const unconfiguredDefenses = report?.backendConnected ? 5 - doneCount : 0;
+  // Scoped overview evaluation — SINGLE source of truth for topbar pill, banner & 5 rows
+  const overviewInput = useMemo(() => {
+    const scope = selectedAgent;
+    const isCodex = scope === 'codex';
+    const isClaude = scope === 'claude_manager';
+    const hookSupported = scope === 'all' || isCodex || isClaude;
 
-  const fingerprintAccountOptions = useMemo<FingerprintAccountOption[]>(() => {
-    const targetAgent = selectedAgent === 'antigravity_ide' ? 'antigravity' : selectedAgent;
-    const seen = new Set<string>();
-    const out: FingerprintAccountOption[] = [];
-    allAccounts.forEach((a) => {
-      const normalized = a.platformId === 'antigravity_ide' ? 'antigravity' : a.platformId;
-      if (targetAgent !== 'all' && normalized !== targetAgent) return;
-      const key = `${normalized}:${a.id}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      out.push({
-        platformId: normalized,
-        accountId: a.id,
-        label: a.label,
-      });
+    const hookInstalled = isCodex
+      ? Boolean(hookHealth?.scriptInstalled && hookHealth.codexHookRegistered)
+      : isClaude
+        ? Boolean(hookHealth?.scriptInstalled && hookHealth.claudeHookRegistered)
+        : Boolean(
+            hookHealth?.scriptInstalled &&
+              (hookHealth.claudeHookRegistered || hookHealth.codexHookRegistered),
+          );
+    const hookOtherCount = isCodex
+      ? (hookHealth?.codexOtherHooksCount ?? 0)
+      : isClaude
+        ? (hookHealth?.claudeOtherHooksCount ?? 0)
+        : (hookHealth?.codexOtherHooksCount ?? 0) + (hookHealth?.claudeOtherHooksCount ?? 0);
+    const hookParseError = isCodex
+      ? Boolean(hookHealth?.codexParseError)
+      : isClaude
+        ? Boolean(hookHealth?.claudeParseError)
+        : Boolean(hookHealth?.codexParseError || hookHealth?.claudeParseError);
+    const hookClientVerified = isCodex
+      ? Boolean(hookHealth?.codexClientVerifiedAt && !hookHealth.codexVerificationStale)
+      : isClaude
+        ? Boolean(hookHealth?.claudeClientVerifiedAt && !hookHealth.claudeVerificationStale)
+        : Boolean(
+            (!hookHealth?.codexHookRegistered || (hookHealth.codexClientVerifiedAt && !hookHealth.codexVerificationStale)) &&
+              (!hookHealth?.claudeHookRegistered || (hookHealth.claudeClientVerifiedAt && !hookHealth.claudeVerificationStale)) &&
+              (hookHealth?.codexClientVerifiedAt || hookHealth?.claudeClientVerifiedAt),
+          );
+    const hookVerificationStale = isCodex
+      ? Boolean(hookHealth?.codexVerificationStale)
+      : isClaude
+        ? Boolean(hookHealth?.claudeVerificationStale)
+        : Boolean(hookHealth?.codexVerificationStale || hookHealth?.claudeVerificationStale);
+
+    const visibleTelemetry = (report?.telemetrySwitches ?? []).filter((sw) => {
+      if (isCodex) return sw.agent === 'Codex';
+      if (isClaude) return sw.agent === 'Claude Code';
+      return true;
     });
-    return out;
-  }, [allAccounts, selectedAgent]);
 
-  const pillState = computePrivacyPillStatus({
-    scanned: Boolean(report?.backendConnected) || highRiskCount > 0,
-    backendConnected: Boolean(report?.backendConnected),
-    highRiskCount,
-    pendingCount: unconfiguredDefenses,
-    partialCount: report?.backendConnected ? 1 : 0,
-    unverifiedCount: report?.backendConnected ? 3 : 4,
-    allRequiredVerified: false,
-  });
+    const exposedFilesCount =
+      fileVerify?.files.filter((f) => f.protectionLevel === 'exposed').length ?? 0;
 
-  const handlePreviewHardening = async () => {
-    try {
-      const res = await previewHardening();
-      setPreview(res);
-      setActiveTab('checklist');
-      showNotice('已展开要修改的文件清单（尚未改动你的电脑）。');
-    } catch (err) {
-      showNotice(String(err), true);
-    }
-  };
+    return {
+      backendConnected: Boolean(report?.backendConnected),
+      scanned: Boolean(report?.backendConnected && report.scannedAt > 0),
+      selectedAgent: scope,
+      hookInstalled,
+      hookOtherCount,
+      hookParseError,
+      hookSelfTestPassed: Boolean(hookTestResult?.blocked),
+      hookClientVerified,
+      hookVerificationStale,
+      hookSupported,
+      workspaceSelected: Boolean(report?.workspace.workspaceSelected),
+      exposedFilesCount,
+      claudeDenyConfigured: Boolean(fileVerify?.claudeDenyConfigured),
+      codexIgnorePresent: Boolean(fileVerify?.codexIgnorePresent),
+      telemetryTotal: visibleTelemetry.length,
+      telemetryHardened: visibleTelemetry.filter((s) => s.hardened).length,
+      mcpScanned: Boolean(mcpAudit),
+      mcpConfigCount: mcpAudit?.scannedConfigs.length ?? 0,
+      mcpUnreadableCount: mcpAudit?.unreadableConfigs?.length ?? 0,
+      mcpHighRiskCount: mcpAudit?.highRiskCount ?? 0,
+      mcpMediumRiskCount: mcpAudit?.mediumRiskCount ?? 0,
+      networkObserved: Boolean(lastObserve),
+      networkObservedConnections: lastObserve?.totalConnections ?? 0,
+      networkPolicyConflictCount: egressAudit.policyConflictCount,
+      networkUnsupportedSocksCount: unsupportedSocksCount,
+      hasPartialRestoreConflict: Boolean(latestPartialRestore),
+      conflictSummary: latestPartialRestore?.summary,
+    };
+  }, [
+    egressAudit.policyConflictCount,
+    fileVerify,
+    hookHealth,
+    hookTestResult,
+    lastObserve,
+    latestPartialRestore,
+    mcpAudit,
+    report,
+    selectedAgent,
+    unsupportedSocksCount,
+  ]);
 
-  const handleApplyHardening = async () => {
+  const conclusion = useMemo(
+    () => evaluatePrivacyOverview(overviewInput),
+    [overviewInput],
+  );
+
+  const handleRequestPlan = async (actions: string[]) => {
     if (!isTauriRuntime()) {
-      showNotice('未连接桌面端，没有修改任何本机文件。', true);
+      showNotice('未连接桌面端，无法生成本机改动预览。', true);
       return;
     }
-    setBusyKey('telemetry');
+    setBusyKey('build-plan');
     try {
-      const res = await applyTelemetryHardening();
-      addEvent({
-        module: 'telemetry',
-        action: '关闭 AI 软件默认数据上报',
-        resultStatus: 'configured',
-        summary: res.message,
-        backupPath: res.backupsCreated[0],
-        targetPath: res.updatedFiles[0],
+      const plan = await buildChangePlan({
+        scope: selectedAgent,
+        actions,
+        workspacePath: activeWorkspace || undefined,
+        mode: 'standard',
       });
-      showNotice(res.message);
-      await refreshAll();
+      setPendingPlan(plan);
+      setPlanStale(false);
     } catch (err) {
-      showNotice(String(err), true);
+      showNotice(`生成改动预览失败：${String(err)}`, true);
     } finally {
       setBusyKey(null);
     }
   };
 
-  const handleInstallHooks = async () => {
-    if (!isTauriRuntime()) {
-      showNotice('未连接桌面端，无法安装自动门卫。', true);
+  const handleConfirmApplyPlan = async (selectedTargetIds: string[]) => {
+    if (!pendingPlan || planStale) {
+      showNotice('预览计划已过期，请重新生成预览后再应用。', true);
       return;
     }
-    setBusyKey('install-hooks');
+    setBusyKey('apply-plan');
     try {
-      const res = await installPromptHooks('standard');
-      addEvent({
-        module: 'dlp',
-        action: '安装发前防泄密门卫',
-        resultStatus: 'configured',
-        summary: `已更新 ${res.updatedConfigs.length} 个客户端配置（已自动备份，可一键撤销）。`,
-        backupPath: res.backupsCreated[0],
-        targetPath: res.updatedConfigs[0],
+      const op = await applyChangePlan({
+        planId: pendingPlan.planId,
+        expectedScope: selectedAgent,
+        selectedTargetIds,
+        retentionDays,
       });
-      showNotice('自动门卫装好了！可点「演练测试」验证效果；Codex 首次使用请点一次「信任」。');
+      setPendingPlan(null);
+      setPlanStale(false);
+      showNotice(op.summary, op.status === 'failed' || op.status === 'partial_applied');
       await refreshAll();
     } catch (err) {
-      showNotice(`安装门卫失败：${String(err)}`, true);
+      showNotice(`应用改动失败：${String(err)}`, true);
     } finally {
       setBusyKey(null);
     }
@@ -365,326 +360,127 @@ export function PrivacyShieldPage() {
 
   const handleTestHook = async () => {
     if (!isTauriRuntime()) {
-      showNotice('未连接桌面端，无法运行演练测试。', true);
+      showNotice('未连接桌面端，无法运行本地脚本演练。', true);
       return;
     }
     setBusyKey('test-hook');
     try {
-      const res = await testPromptHook(
-        'OPENAI_API_KEY=sk-SYNTHETIC0000000000TESTONLY9999',
-        'standard',
+      const [secretRes, cleanRes] = await Promise.all([
+        testPromptHook('OPENAI_API_KEY=sk-SYNTHETIC0000000000TESTONLY9999', 'standard'),
+        testPromptHook('请帮我解释一段冒泡排序代码', 'standard'),
+      ]);
+      setHookTestResult(secretRes);
+      const okBoth = secretRes.blocked && !cleanRes.blocked;
+      showNotice(
+        okBoth
+          ? '正反演练通过：合成密钥被本地脚本拦截，普通输入正常放行（仍需在客户端实测）。'
+          : `演练结果：合成密钥${secretRes.blocked ? '已拦截' : '未拦截'}，普通输入${cleanRes.blocked ? '被误拦' : '已放行'}。`,
+        !okBoth,
       );
-      setHookTestResult(res);
-      addEvent({
-        module: 'dlp',
-        action: '演练测试发前门卫',
-        resultStatus: res.blocked ? 'verified' : 'risk',
-        summary: res.message,
-      });
-      showNotice(res.message, !res.blocked);
     } catch (err) {
-      showNotice(`测试失败：${String(err)}`, true);
+      showNotice(`演练失败：${String(err)}`, true);
     } finally {
       setBusyKey(null);
     }
   };
 
-  const handleLockSensitiveFiles = async () => {
-    if (!isTauriRuntime()) {
-      showNotice('未连接桌面端，无法修改本机文件规则。', true);
-      return;
-    }
-    setBusyKey('lock-files');
+  const handleRecordClientVerified = async (client: 'codex' | 'claude_manager') => {
+    setBusyKey(`verify-${client}`);
     try {
-      const ws = report?.workspace.workspacePath ?? '';
-      const denyRes = await applyFileDenyRules();
-      const ruleRes = await deployAntiprobeRules(ws);
-      const verified = ws ? await verifyFileProtection(ws).catch(() => null) : null;
-      if (verified) setFileVerify(verified);
-      addEvent({
-        module: 'file',
-        action: '锁住 .env 与私钥文件',
-        resultStatus: 'configured',
-        summary: `已写入 Claude 拒绝读取规则并部署防探测与忽略规则（共更新 ${denyRes.updatedFiles.length + ruleRes.updatedFiles.length} 个文件）。`,
-        backupPath: denyRes.backupsCreated[0],
-        targetPath: denyRes.updatedFiles[0],
-      });
-      showNotice('已锁住 .env 和私钥文件（提示：终端命令或外部插件仍建议配合系统沙箱）。');
+      await recordClientHookVerification(client, '用户已在对应客户端用合成样例确认拦截效果');
+      showNotice(`已记录 ${client === 'codex' ? 'Codex' : 'Claude Code'} 的客户端验证结果。`);
       await refreshAll();
     } catch (err) {
-      showNotice(`上锁失败：${String(err)}`, true);
+      showNotice(`记录验证失败：${String(err)}`, true);
     } finally {
       setBusyKey(null);
     }
   };
 
-  const handleVerifyFiles = async () => {
-    const ws = report?.workspace.workspacePath ?? '';
-    if (!isTauriRuntime() || !ws) {
-      showNotice('未连接桌面端或没有可检查的工作区目录。', true);
-      return;
-    }
-    setBusyKey('verify-files');
+  const handleUninstallHook = async (client: 'codex' | 'claude_manager') => {
+    setBusyKey(`uninstall-${client}`);
     try {
-      const verified = await verifyFileProtection(ws);
-      setFileVerify(verified);
-      const exposed = verified?.files.filter((f) => f.protectionLevel === 'exposed').length ?? 0;
+      const removed = await uninstallPromptHook(client);
       showNotice(
-        exposed > 0
-          ? `检查完成：发现 ${exposed} 个敏感文件还没上锁。`
-          : '检查完成：当前目录顶层没有未保护的 .env 或私钥文件。',
-        exposed > 0,
+        removed
+          ? `已仅移除松松在 ${client === 'codex' ? 'Codex' : 'Claude Code'} 中的检查条目，原有其他检查均保留。`
+          : '未发现可移除的松松检查条目。',
       );
-    } catch (err) {
-      showNotice(`检查目录失败：${String(err)}`, true);
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleCreateCleanWorkspace = async (projectName: string) => {
-    if (!isTauriRuntime()) {
-      showNotice('未连接桌面端，无法创建本地文件夹。', true);
-      return;
-    }
-    setBusyKey('clean-ws');
-    try {
-      const res = await createCleanWorkspace(projectName);
-      addEvent({
-        module: 'file',
-        action: '创建不含真名的干净目录',
-        resultStatus: 'configured',
-        summary: `已创建目录：${res.path}`,
-        targetPath: res.path,
-      });
-      showNotice(`已创建干净目录：${res.path}`);
-      await refreshAll(res.path);
-    } catch (err) {
-      showNotice(String(err), true);
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleRecheckProcesses = async () => {
-    setBusyKey('processes');
-    try {
-      const list = await checkRunningClientProcesses().catch(() => []);
-      setRunningClients(list);
-      showNotice(
-        list.length > 0
-          ? '仍有 AI 软件在运行，彻底退出再重开后新保护才会生效。'
-          : '当前没有检测到正在运行的受监控 AI 软件。',
-      );
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleAuditMcp = async () => {
-    if (!isTauriRuntime()) {
-      showNotice('未连接桌面端，无法扫描本机 MCP 配置。', true);
-      return;
-    }
-    setBusyKey('mcp-audit');
-    try {
-      const res = await auditMcpPermissions(report?.workspace.workspacePath || undefined);
-      setMcpAudit(res);
-      if (res) {
-        addEvent({
-          module: 'mcp',
-          action: 'MCP 插件权限审计',
-          resultStatus: res.highRiskCount > 0 ? 'risk' : res.mediumRiskCount > 0 ? 'partial' : 'verified',
-          summary: res.summary,
-        });
-        showNotice(res.summary, res.highRiskCount > 0);
-      }
-    } catch (err) {
-      showNotice(`MCP 审计失败：${String(err)}`, true);
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleGenerateFingerprint = async (account: FingerprintAccountOption) => {
-    if (!isTauriRuntime()) {
-      showNotice('未连接桌面端，无法生成模拟设备指纹。', true);
-      return;
-    }
-    setBusyKey('fp-gen');
-    try {
-      const profile = await generateAccountFingerprint(
-        account.platformId,
-        account.accountId,
-        account.label,
-      );
-      setFingerprints((prev) => {
-        const idx = prev.findIndex((p) => p.accountKey === profile.accountKey);
-        if (idx >= 0) {
-          const next = [...prev];
-          next[idx] = profile;
-          return next;
-        }
-        return [...prev, profile];
-      });
-      addEvent({
-        module: 'fingerprint',
-        action: `生成模拟设备指纹（${account.label}）`,
-        resultStatus: 'configured',
-        summary: `已生成随机软件级 ID（installation_id ${profile.installationIdMasked}），尚未写入客户端。`,
-      });
-      showNotice(`已为「${account.label}」生成新的模拟设备指纹，点击「应用到当前客户端」即可生效。`);
-    } catch (err) {
-      showNotice(`生成失败：${String(err)}`, true);
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleApplyFingerprint = async (account: FingerprintAccountOption) => {
-    if (!isTauriRuntime()) {
-      showNotice('未连接桌面端，无法应用模拟设备指纹。', true);
-      return;
-    }
-    setBusyKey('fp-apply');
-    try {
-      const res = await applyAccountFingerprint(account.platformId, account.accountId);
-      addEvent({
-        module: 'fingerprint',
-        action: `应用模拟设备指纹（${account.label}）`,
-        resultStatus: res.updatedFiles.length > 0 ? 'configured' : 'unverified',
-        summary: res.message,
-        backupPath: res.backupsCreated[0],
-        targetPath: res.updatedFiles[0],
-      });
-      showNotice(res.message, res.updatedFiles.length === 0);
-      const nextFps = await listAccountFingerprints().catch(() => fingerprints);
-      setFingerprints(nextFps);
-    } catch (err) {
-      showNotice(`应用失败：${String(err)}`, true);
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleExportSandbox = async () => {
-    if (!isTauriRuntime()) {
-      showNotice('未连接桌面端，无法导出 Windows Sandbox 配置。', true);
-      return;
-    }
-    setBusyKey('fp-wsb');
-    try {
-      const res = await exportWindowsSandboxWsb(report?.workspace.workspacePath || undefined);
-      setLastSandboxExport(res);
-      addEvent({
-        module: 'fingerprint',
-        action: '导出 Windows Sandbox 隔离配置 (.wsb)',
-        resultStatus: 'configured',
-        summary: `已导出至 ${res.wsbPath}`,
-        targetPath: res.wsbPath,
-      });
-      showNotice(res.message);
-    } catch (err) {
-      showNotice(`导出失败：${String(err)}`, true);
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleOneClickProtect = async () => {
-    if (!isTauriRuntime() || !report?.backendConnected) {
-      showNotice('未连接桌面端，无法一键开启本机保护。', true);
-      return;
-    }
-    setBusyKey('one-click');
-    const done: string[] = [];
-    const errors: string[] = [];
-    try {
-      // 1. Telemetry hardening if any switch is unhardened
-      if (report.telemetrySwitches.some((s) => !s.hardened)) {
-        try {
-          const res = await applyTelemetryHardening();
-          done.push('已关闭默认数据上报');
-          addEvent({
-            module: 'telemetry',
-            action: '一键保护：关闭数据上报',
-            resultStatus: 'configured',
-            summary: res.message,
-            backupPath: res.backupsCreated[0],
-            targetPath: res.updatedFiles[0],
-          });
-        } catch (err) {
-          errors.push(`关闭上报失败：${String(err)}`);
-        }
-      }
-
-      // 2. Prompt hook install if missing or drifted
-      if (!hookInstalled || hookHealth?.definitionChanged) {
-        try {
-          const res = await installPromptHooks('standard');
-          done.push('已安装发前防泄密门卫');
-          addEvent({
-            module: 'dlp',
-            action: '一键保护：安装发前门卫',
-            resultStatus: 'configured',
-            summary: `已更新 ${res.updatedConfigs.length} 个客户端配置。`,
-            backupPath: res.backupsCreated[0],
-            targetPath: res.updatedConfigs[0],
-          });
-        } catch (err) {
-          errors.push(`安装门卫失败：${String(err)}`);
-        }
-      }
-
-      // 3. Claude file deny + antiprobe rules if not yet configured
-      if (!filesLocked) {
-        try {
-          const ws = report.workspace.workspacePath ?? '';
-          const denyRes = await applyFileDenyRules();
-          await deployAntiprobeRules(ws);
-          done.push('已锁住 .env 与私钥');
-          addEvent({
-            module: 'file',
-            action: '一键保护：锁住私密文件',
-            resultStatus: 'configured',
-            summary: '已写入读取拒绝规则并部署防探测与忽略规则。',
-            backupPath: denyRes.backupsCreated[0],
-            targetPath: denyRes.updatedFiles[0],
-          });
-        } catch (err) {
-          errors.push(`锁住私密文件失败：${String(err)}`);
-        }
-      }
-
-      // 4. Refresh read-only MCP audit (never silently modifies IDE fingerprints without explicit click)
-      try {
-        const mcp = await auditMcpPermissions(report.workspace.workspacePath || undefined);
-        setMcpAudit(mcp);
-        if (mcp) {
-          done.push(mcp.highRiskCount > 0 ? `MCP 审计发现 ${mcp.highRiskCount} 个高风险` : '已完成 MCP 权限审计');
-        }
-      } catch (err) {
-        errors.push(`MCP 审计失败：${String(err)}`);
-      }
-
       await refreshAll();
-
-      if (errors.length > 0) {
-        showNotice([...done, ...errors].join('；'), true);
-      } else if (done.length > 0) {
-        showNotice(`${done.join('，')}。所有修改前都已自动备份，随时可撤销。`);
-      } else {
-        showNotice('常用防线都已开启，无需重复操作。');
-      }
+    } catch (err) {
+      showNotice(`卸载失败：${String(err)}`, true);
     } finally {
       setBusyKey(null);
+    }
+  };
+
+  const handleRestoreOperation = async (
+    opId: string,
+    targetIds?: string[],
+    forceOverwrite = false,
+  ) => {
+    setBusyKey(`restore-${opId}`);
+    try {
+      const res = await restorePrivacyOperation({ opId, targetIds, forceOverwrite });
+      showNotice(res.summary, res.status === 'partial_restored' || res.status === 'failed');
+      await refreshAll();
+    } catch (err) {
+      showNotice(`恢复失败：${String(err)}`, true);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleCleanupBackups = async (expiredOnly: boolean) => {
+    setBusyKey('cleanup-backups');
+    try {
+      const count = await cleanupBackups(expiredOnly);
+      showNotice(`已清理 ${count} 份过期备份。`);
+      await refreshAll();
+    } catch (err) {
+      showNotice(`清理备份失败：${String(err)}`, true);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleApplyWorkspace = () => {
+    const trimmed = workspaceInput.trim();
+    setActiveWorkspace(trimmed);
+    void refreshAll(trimmed);
+  };
+
+  const handlePrimaryOverviewAction = (action: PrivacyOverviewConclusion['primaryAction']) => {
+    if (action === 'connect_info') {
+      setSupportScopeOpen(true);
+    } else if (action === 'open_history') {
+      setActiveTab('history');
+    } else if (action === 'preview_fixes') {
+      void handleRequestPlan(['hooks', 'telemetry', ...(activeWorkspace ? ['file_deny'] : [])]);
+    } else {
+      void refreshAll();
+    }
+  };
+
+  // W3C ARIA Tabs keyboard navigation (ArrowLeft / ArrowRight / Home / End)
+  const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % PRIVACY_TABS.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + PRIVACY_TABS.length) % PRIVACY_TABS.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = PRIVACY_TABS.length - 1;
+    if (nextIdx !== null) {
+      e.preventDefault();
+      setActiveTab(PRIVACY_TABS[nextIdx].id);
+      setPendingPlan(null);
+      tabRefs.current[nextIdx]?.focus();
     }
   };
 
   const scopeTitle =
     selectedAgent === 'all'
-      ? '隐私防护'
-      : `${getPlatformLabel(selectedAgent, t)} · 隐私防护`;
+      ? '全局默认'
+      : getPlatformLabel(selectedAgent, t);
 
   return (
     <div className="dt-page">
@@ -694,21 +490,18 @@ export function PrivacyShieldPage() {
             <button
               type="button"
               className="dt-btn dt-btn-icon"
-              title="返回全局"
-              aria-label="返回全局"
+              title="返回全局默认"
+              aria-label="返回全局默认"
               onClick={() => setSelectedAgent('all')}
             >
               <ArrowLeft size={14} />
             </button>
           )}
           {selectedAgent !== 'all' && renderPlatformIcon(selectedAgent, 16)}
-          <h1 className="dt-toolbar-title">{scopeTitle}</h1>
-          {selectedAgent !== 'all' && (
-            <AgentVerificationBadge platformId={selectedAgent} variant="pill" />
-          )}
-          <span className={`ps-badge is-${pillState.tone}`}>{pillState.label}</span>
-          <Eli5Tip text="用大白话帮你管好 4 件事：防手滑发密码、锁住私密文件、关掉偷偷上报、管好上网出口。所有修改都会自动备份，随时能撤销。" />
-          {!isTauriRuntime() && <span className="dt-tag">未连桌面端</span>}
+          <h1 className="dt-toolbar-title">隐私防护</h1>
+          <span className="ps-scope-sep" aria-hidden="true">|</span>
+          <span className="ps-scope-label">{scopeTitle}</span>
+          <span className={`ps-badge is-${conclusion.pillTone}`}>{conclusion.pillLabel}</span>
         </div>
 
         <div className="dt-toolbar-right">
@@ -721,38 +514,35 @@ export function PrivacyShieldPage() {
             <RefreshCw size={13} className={loading ? 'spin' : undefined} />
             <span>重新检查</span>
           </button>
-          <button
-            type="button"
-            className="dt-btn-primary"
-            disabled={!report?.backendConnected || busyKey !== null || doneCount === 5}
-            onClick={() => void handleOneClickProtect()}
-          >
-            <ShieldCheck size={13} />
-            <span>
-              {busyKey === 'one-click'
-                ? '正在拼装…'
-                : report?.backendConnected && doneCount === 5
-                  ? '盾牌已完整'
-                  : '一键拼齐盾牌'}
-            </span>
-          </button>
         </div>
       </header>
 
-      {/* 4-Tab ELI5 Sub-Nav */}
-      <nav className="oc-subnav" aria-label="隐私防护模块">
-        {PRIVACY_TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            className={`oc-subnav-btn${activeTab === tab.id ? ' is-active' : ''}`}
-            aria-current={activeTab === tab.id ? 'page' : undefined}
-            onClick={() => setActiveTab(tab.id)}
-          >
-            <span className="oc-subnav-icon">{tab.icon}</span>
-            <span>{tab.label}</span>
-          </button>
-        ))}
+      {/* W3C ARIA Underline Tablist */}
+      <nav className="ps-tablist" role="tablist" aria-label="隐私防护模块">
+        {PRIVACY_TABS.map((tab, idx) => {
+          const active = activeTab === tab.id && !pendingPlan;
+          return (
+            <button
+              key={tab.id}
+              ref={(el) => {
+                tabRefs.current[idx] = el;
+              }}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              tabIndex={active ? 0 : -1}
+              className={`ps-tab-btn${active ? ' is-active' : ''}`}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
+              onClick={() => {
+                setPendingPlan(null);
+                setActiveTab(tab.id);
+              }}
+            >
+              <span className="ps-tab-icon">{tab.icon}</span>
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
       </nav>
 
       <main className="dt-body">
@@ -770,69 +560,153 @@ export function PrivacyShieldPage() {
           </div>
         )}
 
-        {selectedAgent !== 'all' && <AgentUnverifiedBanner platformId={selectedAgent} />}
-
-        {activeTab === 'checklist' && (
-          <PrivacyChecklistTab
+        {/* Unified Change Preview step overlays current tab cleanly (PDF Page 4) */}
+        {pendingPlan ? (
+          <PrivacyChangePreview
+            plan={pendingPlan}
+            stale={planStale}
+            applying={busyKey === 'apply-plan'}
+            onCancel={() => {
+              setPendingPlan(null);
+              setPlanStale(false);
+            }}
+            onRegenerate={() => void handleRequestPlan(pendingPlan.requestedActions)}
+            onConfirmApply={(ids) => void handleConfirmApplyPlan(ids)}
+          />
+        ) : activeTab === 'overview' ? (
+          <PrivacyOverviewTab
+            selectedAgent={selectedAgent}
+            conclusion={conclusion}
+            overviewInput={overviewInput}
             report={report}
             hookHealth={hookHealth}
             fileVerify={fileVerify}
             mcpAudit={mcpAudit}
-            fingerprints={fingerprints}
-            accountOptions={fingerprintAccountOptions}
-            lastSandboxExport={lastSandboxExport}
-            runningClients={runningClients}
-            highRiskCount={highRiskCount}
-            pieceDone={pieceDone}
-            risks={risks}
-            preview={preview}
-            busyKey={busyKey}
             hookTestResult={hookTestResult}
-            onOneClickProtect={() => void handleOneClickProtect()}
-            onPreviewHardening={() => void handlePreviewHardening()}
-            onApplyHardening={() => void handleApplyHardening()}
-            onInstallHooks={() => void handleInstallHooks()}
+            workspaceInput={workspaceInput}
+            busyKey={busyKey}
+            onWorkspaceInputChange={setWorkspaceInput}
+            onApplyWorkspacePath={handleApplyWorkspace}
+            onPrimaryAction={handlePrimaryOverviewAction}
+            onRescan={() => void refreshAll()}
+            onRequestPlan={(actions) => void handleRequestPlan(actions)}
             onTestHook={() => void handleTestHook()}
-            onLockSensitiveFiles={() => void handleLockSensitiveFiles()}
-            onVerifyFiles={() => void handleVerifyFiles()}
-            onAuditMcp={() => void handleAuditMcp()}
-            onGenerateFingerprint={(acc) => void handleGenerateFingerprint(acc)}
-            onApplyFingerprint={(acc) => void handleApplyFingerprint(acc)}
-            onExportSandbox={() => void handleExportSandbox()}
-            onCreateCleanWorkspace={handleCreateCleanWorkspace}
-            onRecheckProcesses={() => void handleRecheckProcesses()}
-            onSelectTab={setActiveTab}
-            onNotice={showNotice}
+            onRecordClientVerified={(client) => void handleRecordClientVerified(client)}
+            onUninstallHook={(client) => void handleUninstallHook(client)}
+            onOpenTab={setActiveTab}
+            onOpenSupportScope={() => setSupportScopeOpen(true)}
           />
-        )}
-
-        {activeTab === 'redact' && (
+        ) : activeTab === 'redact' ? (
           <DlpGuardTab
             hookHealth={hookHealth}
             hookTestResult={hookTestResult}
             busyKey={busyKey}
-            onInstallHooks={() => void handleInstallHooks()}
+            onRequestHookPlan={() => void handleRequestPlan(['hooks'])}
             onTestHook={() => void handleTestHook()}
             onNotice={showNotice}
           />
-        )}
-
-        {activeTab === 'network' && (
+        ) : activeTab === 'network' ? (
           <NetworkEgressTab
             selectedAgent={selectedAgent}
             runningClients={runningClients}
+            onObserveUpdated={setLastObserve}
             onNotice={showNotice}
           />
-        )}
-
-        {activeTab === 'advanced' && (
-          <PrivacyAdvancedTab
-            report={report}
-            capabilities={capabilities}
-            onNotice={showNotice}
+        ) : (
+          <PrivacyHistoryTab
+            backendConnected={Boolean(report?.backendConnected)}
+            operations={operations}
+            backupSummary={backupSummary}
+            busyKey={busyKey}
+            onRestoreOperation={(opId, targetIds, force) =>
+              void handleRestoreOperation(opId, targetIds, force)
+            }
+            onCleanupBackups={(expiredOnly) => void handleCleanupBackups(expiredOnly)}
+            onCheckNow={() => {
+              setActiveTab('overview');
+              void refreshAll();
+            }}
           />
         )}
       </main>
+
+      {/* Support Scope & Honest Boundaries Drawer Modal */}
+      {supportScopeOpen && (
+        <div
+          className="ss-palette-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="支持范围与能力边界"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setSupportScopeOpen(false);
+          }}
+        >
+          <div className="dt-group ps-scope-modal">
+            <div className="ps-card-head ps-pad-head">
+              <span className="ps-card-title">支持范围与能力边界</span>
+              <button
+                type="button"
+                className="dt-btn-ghost dt-btn-icon"
+                aria-label="关闭"
+                onClick={() => setSupportScopeOpen(false)}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div className="ps-scope-modal-body">
+              <div className="ps-detail-card">
+                <strong>运行环境说明</strong>
+                <p className="ps-muted-text">
+                  {report?.backendConnected
+                    ? '已连接 Tauri 桌面后端，可执行本地只读检查、预览合并写入与逐文件恢复。'
+                    : '当前为纯浏览器预览模式，未连接桌面端后端。请启动松松桌面应用以读取本机配置并执行防护。'}
+                </p>
+              </div>
+
+              <div className="ps-detail-card">
+                <strong>安全红线与设备标识</strong>
+                <p className="ps-muted-text">
+                  永不修改 Windows 注册表 <code>MachineGuid</code> 或物理网卡 MAC，也不再提供模拟设备标识写入/自动轮换。如需完全独立的操作系统环境，请自行使用 Windows Sandbox 或虚拟机。
+                </p>
+                {report?.backendConnected && report.localIds.length > 0 && (
+                  <div className="ps-file-list">
+                    {report.localIds.map((item) => (
+                      <div key={item.id} className="ps-file-row">
+                        <span className="ps-card-meta">{item.agent} · {item.label}</span>
+                        <code className="dt-row-mono">{item.maskedValue || '存在'}</code>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="ps-detail-card">
+                <strong>各平台支持程度（不代表本机已通过）</strong>
+                {capabilities.map((pf) => (
+                  <div key={pf.platformId} className="ps-cap-block">
+                    <div className="ps-cap-head">
+                      <strong>{pf.displayName}</strong>
+                      <span className="dt-row-mono">{pf.configPath}</span>
+                    </div>
+                    <div className="ps-cap-items">
+                      {pf.capabilities.map((cap) => {
+                        const meta = CAPABILITY_STATUS_META[cap.status];
+                        return (
+                          <div key={cap.key} className="ps-cap-row">
+                            <span className="ps-cap-label">{cap.label}</span>
+                            <span className="ps-cap-detail">{cap.detail}</span>
+                            <span className={`ps-badge is-${meta.tone}`}>{meta.label}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

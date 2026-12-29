@@ -1,8 +1,13 @@
-//! Fast SQLite query engine over `profiling_index.sqlite`.
+//! Fast, strictly consistent SQLite query engine over `profiling_index.sqlite` (v2).
 //!
-//! Supports `agent_id` (`"all"` or single platform, pairing `antigravity`/`antigravity_ide`),
-//! `range_days` (`7 | 30 | 90`, with equal-length previous window up to 180 days back),
-//! `project`, and `model` filters with exact re-aggregation and explicit credibility/state tags.
+//! Guarantees:
+//! - ALL four filters (`day`, `agent_id`, `project`, `model`) apply uniformly across
+//!   `file_activity_buckets`, `file_tool_rollups`, `file_active_spans`, and `file_diagnostics`.
+//! - Window metrics, `short_sessions + long_sessions == sessions`, session-level medians,
+//!   `by_agent` (`mcp`, `plan`, `subagent`), and `top_sessions` window totals are ALL computed
+//!   directly from in-window rows so cross-view numbers always reconcile.
+//! - Unknown pricing is NEVER reported as `$0.00` free; unknown tool outcomes NEVER dilute error rates.
+//! - Backend preserves raw `f64` precision on computed metrics (single-round on frontend display).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -11,13 +16,15 @@ use std::time::Instant;
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, TimeZone};
 use rusqlite::{params, Connection};
 
-use super::schema::{get_state, index_file_size_bytes};
+use super::pricing::resolve_model_pricing;
+use super::schema::{get_state, index_file_size_bytes, load_pause_windows};
 use super::types::{
     AgentCoverageStatus, AgentSlice, AnnotatedMetric, DailyPoint, DataFidelity, DiagnosticRow,
     GrowthComparison, HourWeekdayCell, MetricCredibility, MetricValueState, ModelSlice,
-    PeriodDelta, ProfilingIndexStatus, ProfilingQueryRequest, ProfilingQueryResponse,
-    ProjectAgentCell, ProjectSlice, SessionSummaryRow, ToolCategorySlice, WindowAggregates,
-    INDEX_SCHEMA_VERSION, METRIC_VERSION,
+    PeriodDelta, PricingStatus, ProfilingIndexStatus, ProfilingQueryRequest,
+    ProfilingQueryResponse, ProjectAgentCell, ProjectSlice, ProjectTrust, SessionSummaryRow,
+    ToolCategorySlice, WindowAggregates, INDEX_SCHEMA_VERSION, METRIC_VERSION,
+    UNASSIGNED_PROJECT_KEY,
 };
 
 fn normalize_agent_filter(agent_id: &str) -> Option<String> {
@@ -28,6 +35,43 @@ fn normalize_agent_filter(agent_id: &str) -> Option<String> {
         Some("antigravity".to_string())
     } else {
         Some(trimmed.to_string())
+    }
+}
+
+fn normalize_project_filter(project: Option<&str>) -> Option<String> {
+    let trimmed = project?.trim();
+    if trimmed.is_empty() || trimmed == "all" {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn push_project_filter_sql(
+    sql: &mut String,
+    params: &mut Vec<rusqlite::types::Value>,
+    project_filter: Option<&str>,
+    col: &str,
+) {
+    if let Some(p) = project_filter {
+        if p == UNASSIGNED_PROJECT_KEY {
+            sql.push_str(&format!(" AND {col} = ''"));
+        } else {
+            params.push(p.to_string().into());
+            sql.push_str(&format!(" AND {col} = ?{}", params.len()));
+        }
+    }
+}
+
+fn push_model_filter_sql(
+    sql: &mut String,
+    params: &mut Vec<rusqlite::types::Value>,
+    model_filter: Option<&str>,
+    col: &str,
+) {
+    if let Some(m) = model_filter {
+        params.push(m.to_string().into());
+        sql.push_str(&format!(" AND {col} = ?{}", params.len()));
     }
 }
 
@@ -59,6 +103,19 @@ fn day_end_ms(d: NaiveDate) -> i64 {
         .unwrap_or(i64::MAX)
 }
 
+fn compute_median(vals: &mut [f64]) -> Option<f64> {
+    if vals.is_empty() {
+        return None;
+    }
+    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = vals.len();
+    if n % 2 == 1 {
+        Some(vals[n / 2])
+    } else {
+        Some((vals[n / 2 - 1] + vals[n / 2]) / 2.0)
+    }
+}
+
 fn compute_delta(
     current: Option<f64>,
     previous: Option<f64>,
@@ -77,14 +134,14 @@ fn compute_delta(
         (Some(c), Some(p)) => {
             let abs = c - p;
             let pct = if p.abs() > f64::EPSILON {
-                Some(((abs / p) * 1000.0).round() / 10.0)
+                Some((abs / p) * 100.0)
             } else {
                 None
             };
             PeriodDelta {
                 current: Some(c),
                 previous: Some(p),
-                delta_abs: Some((abs * 100.0).round() / 100.0),
+                delta_abs: Some(abs),
                 delta_pct: pct,
                 state: if c == 0.0 && p == 0.0 {
                     MetricValueState::Zero
@@ -209,6 +266,14 @@ pub fn build_index_status(
     let last_updated_at_ms = get_state(conn, "last_updated_at_ms")?
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0);
+    if is_indexing {
+        let discovered_total = get_state(conn, "discovered_total_files")?
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
+        if discovered_total > total_files {
+            total_files = discovered_total;
+        }
+    }
 
     Ok(ProfilingIndexStatus {
         schema_version: INDEX_SCHEMA_VERSION,
@@ -241,13 +306,20 @@ struct WindowSums {
     thinking_tokens: u64,
     cache_read_tokens: u64,
     cache_write_tokens: u64,
+    priced_tokens: u64,
+    unpriced_tokens: u64,
+    free_tokens: u64,
     estimated_usd: f64,
     cache_savings_usd: f64,
     tool_calls: u64,
+    tool_succeeded: u64,
     tool_errors: u64,
+    tool_unknown: u64,
     user_aborts: u64,
     active_duration_ms: u64,
     distinct_projects: u64,
+    unassigned_project_tokens: u64,
+    unassigned_project_sessions: u64,
     subagent_calls: u64,
     mcp_calls: u64,
     plan_mode_uses: u64,
@@ -259,6 +331,11 @@ struct WindowSums {
     compaction_count: u64,
     short_sessions: u64,
     long_sessions: u64,
+    median_turns: Option<f64>,
+    median_prompts: Option<f64>,
+    median_tools: Option<f64>,
+    median_tokens: Option<f64>,
+    median_active_duration_ms: Option<f64>,
     project_switches: u64,
     max_concurrent_agents: u64,
     concurrent_agent_minutes: f64,
@@ -286,13 +363,23 @@ fn query_window_sums(
                 COALESCE(SUM(thinking_tokens), 0),
                 COALESCE(SUM(cache_read_tokens), 0),
                 COALESCE(SUM(cache_write_tokens), 0),
+                COALESCE(SUM(priced_tokens), 0),
+                COALESCE(SUM(unpriced_tokens), 0),
+                COALESCE(SUM(free_tokens), 0),
                 COALESCE(SUM(estimated_usd), 0.0),
                 COALESCE(SUM(cache_savings_usd), 0.0),
                 COALESCE(SUM(tool_calls), 0),
+                COALESCE(SUM(tool_succeeded), 0),
                 COALESCE(SUM(tool_errors), 0),
+                COALESCE(SUM(tool_unknown), 0),
+                COALESCE(SUM(tests_run), 0),
+                COALESCE(SUM(docs_written), 0),
+                COALESCE(SUM(compaction_count), 0),
                 COALESCE(SUM(user_aborts), 0),
                 COALESCE(SUM(active_duration_ms), 0),
-                COUNT(DISTINCT CASE WHEN project != '' THEN project END)
+                COUNT(DISTINCT CASE WHEN project != '' THEN project END),
+                COALESCE(SUM(CASE WHEN project = '' THEN input_tokens + output_tokens + thinking_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0),
+                COUNT(DISTINCT CASE WHEN project = '' THEN file_key END)
          FROM file_activity_buckets
          WHERE day >= ?1 AND day <= ?2",
     );
@@ -304,14 +391,8 @@ fn query_window_sums(
         params_vec.push(a.to_string().into());
         sql.push_str(&format!(" AND agent_id = ?{}", params_vec.len()));
     }
-    if let Some(p) = project_filter {
-        params_vec.push(p.to_string().into());
-        sql.push_str(&format!(" AND project = ?{}", params_vec.len()));
-    }
-    if let Some(m) = model_filter {
-        params_vec.push(m.to_string().into());
-        sql.push_str(&format!(" AND model = ?{}", params_vec.len()));
-    }
+    push_project_filter_sql(&mut sql, &mut params_vec, project_filter, "project");
+    push_model_filter_sql(&mut sql, &mut params_vec, model_filter, "model");
 
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let row = stmt
@@ -326,13 +407,23 @@ fn query_window_sums(
                 r.get::<_, i64>(6)? as u64,
                 r.get::<_, i64>(7)? as u64,
                 r.get::<_, i64>(8)? as u64,
-                r.get::<_, f64>(9)?,
-                r.get::<_, f64>(10)?,
+                r.get::<_, i64>(9)? as u64,
+                r.get::<_, i64>(10)? as u64,
                 r.get::<_, i64>(11)? as u64,
-                r.get::<_, i64>(12)? as u64,
-                r.get::<_, i64>(13)? as u64,
+                r.get::<_, f64>(12)?,
+                r.get::<_, f64>(13)?,
                 r.get::<_, i64>(14)? as u64,
                 r.get::<_, i64>(15)? as u64,
+                r.get::<_, i64>(16)? as u64,
+                r.get::<_, i64>(17)? as u64,
+                r.get::<_, i64>(18)? as u64,
+                r.get::<_, i64>(19)? as u64,
+                r.get::<_, i64>(20)? as u64,
+                r.get::<_, i64>(21)? as u64,
+                r.get::<_, i64>(22)? as u64,
+                r.get::<_, i64>(23)? as u64,
+                r.get::<_, i64>(24)? as u64,
+                r.get::<_, i64>(25)? as u64,
             ))
         })
         .map_err(|e| e.to_string())?;
@@ -346,15 +437,25 @@ fn query_window_sums(
     sums.thinking_tokens = row.6;
     sums.cache_read_tokens = row.7;
     sums.cache_write_tokens = row.8;
-    sums.estimated_usd = row.9;
-    sums.cache_savings_usd = row.10;
-    sums.tool_calls = row.11;
-    sums.tool_errors = row.12;
-    sums.user_aborts = row.13;
-    sums.active_duration_ms = row.14;
-    sums.distinct_projects = row.15;
+    sums.priced_tokens = row.9;
+    sums.unpriced_tokens = row.10;
+    sums.free_tokens = row.11;
+    sums.estimated_usd = row.12;
+    sums.cache_savings_usd = row.13;
+    sums.tool_calls = row.14;
+    sums.tool_succeeded = row.15;
+    sums.tool_errors = row.16;
+    sums.tool_unknown = row.17;
+    sums.tests_run = row.18;
+    sums.docs_written = row.19;
+    sums.compaction_count = row.20;
+    sums.user_aborts = row.21;
+    sums.active_duration_ms = row.22;
+    sums.distinct_projects = row.23;
+    sums.unassigned_project_tokens = row.24;
+    sums.unassigned_project_sessions = row.25;
 
-    // Tool category sums (subagent/mcp/plan/read/edit/command)
+    // Tool category sums (now strictly filtered by day, agent, project, AND model!)
     let mut tsql = String::from(
         "SELECT tool_category, COALESCE(SUM(calls), 0)
          FROM file_tool_rollups
@@ -368,10 +469,8 @@ fn query_window_sums(
         tp.push(a.to_string().into());
         tsql.push_str(&format!(" AND agent_id = ?{}", tp.len()));
     }
-    if let Some(p) = project_filter {
-        tp.push(p.to_string().into());
-        tsql.push_str(&format!(" AND project = ?{}", tp.len()));
-    }
+    push_project_filter_sql(&mut tsql, &mut tp, project_filter, "project");
+    push_model_filter_sql(&mut tsql, &mut tp, model_filter, "model");
     tsql.push_str(" GROUP BY tool_category");
     let mut tstmt = conn.prepare(&tsql).map_err(|e| e.to_string())?;
     let trows = tstmt
@@ -392,46 +491,71 @@ fn query_window_sums(
         }
     }
 
-    // Session-level test/doc/compaction & short/long session counts
-    let mut ssql = String::from(
-        "SELECT COALESCE(SUM(tests_run), 0),
-                COALESCE(SUM(docs_written), 0),
-                COALESCE(SUM(compaction_count), 0),
-                SUM(CASE WHEN turns <= 14 THEN 1 ELSE 0 END),
-                SUM(CASE WHEN turns > 14 THEN 1 ELSE 0 END)
-         FROM profile_sessions
-         WHERE ended_at_ms >= ?1 AND started_at_ms <= ?2",
-    );
-    let mut sp: Vec<rusqlite::types::Value> = vec![start_ms.into(), end_ms.into()];
-    if let Some(a) = agent_filter {
-        sp.push(a.to_string().into());
-        ssql.push_str(&format!(" AND agent_id = ?{}", sp.len()));
-    }
-    if let Some(p) = project_filter {
-        sp.push(p.to_string().into());
-        ssql.push_str(&format!(" AND primary_project = ?{}", sp.len()));
-    }
-    if let Some(m) = model_filter {
-        sp.push(m.to_string().into());
-        ssql.push_str(&format!(" AND primary_model = ?{}", sp.len()));
-    }
-    if let Ok(sr) = conn.query_row(&ssql, rusqlite::params_from_iter(sp.iter()), |r| {
-        Ok((
-            r.get::<_, i64>(0)? as u64,
-            r.get::<_, i64>(1)? as u64,
-            r.get::<_, i64>(2)? as u64,
-            r.get::<_, Option<i64>>(3)?.unwrap_or(0) as u64,
-            r.get::<_, Option<i64>>(4)?.unwrap_or(0) as u64,
-        ))
-    }) {
-        sums.tests_run = sr.0;
-        sums.docs_written = sr.1;
-        sums.compaction_count = sr.2;
-        sums.short_sessions = sr.3;
-        sums.long_sessions = sr.4;
+    // Per-session in-window aggregation -> GUARANTEES `short_sessions + long_sessions == sessions`
+    // AND exact in-window session-level medians!
+    {
+        let mut ssql = String::from(
+            "SELECT file_key,
+                    COALESCE(SUM(turns), 0),
+                    COALESCE(SUM(prompts), 0),
+                    COALESCE(SUM(tool_calls), 0),
+                    COALESCE(SUM(input_tokens + output_tokens + thinking_tokens + cache_read_tokens + cache_write_tokens), 0),
+                    COALESCE(SUM(active_duration_ms), 0)
+             FROM file_activity_buckets
+             WHERE day >= ?1 AND day <= ?2",
+        );
+        let mut sp: Vec<rusqlite::types::Value> = vec![
+            start_day.to_string().into(),
+            end_day.to_string().into(),
+        ];
+        if let Some(a) = agent_filter {
+            sp.push(a.to_string().into());
+            ssql.push_str(&format!(" AND agent_id = ?{}", sp.len()));
+        }
+        push_project_filter_sql(&mut ssql, &mut sp, project_filter, "project");
+        push_model_filter_sql(&mut ssql, &mut sp, model_filter, "model");
+        ssql.push_str(" GROUP BY file_key");
+
+        let mut sstmt = conn.prepare(&ssql).map_err(|e| e.to_string())?;
+        let mut turns_vec = Vec::new();
+        let mut prompts_vec = Vec::new();
+        let mut tools_vec = Vec::new();
+        let mut tokens_vec = Vec::new();
+        let mut dur_vec = Vec::new();
+
+        for r in sstmt
+            .query_map(rusqlite::params_from_iter(sp.iter()), |row| {
+                Ok((
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, i64>(2)? as u64,
+                    row.get::<_, i64>(3)? as u64,
+                    row.get::<_, i64>(4)? as u64,
+                    row.get::<_, i64>(5)? as u64,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+        {
+            let (tu, pr, tc, tok, dur) = r.map_err(|e| e.to_string())?;
+            if tu <= 14 {
+                sums.short_sessions += 1;
+            } else {
+                sums.long_sessions += 1;
+            }
+            turns_vec.push(tu as f64);
+            prompts_vec.push(pr as f64);
+            tools_vec.push(tc as f64);
+            tokens_vec.push(tok as f64);
+            dur_vec.push(dur as f64);
+        }
+        sums.median_turns = compute_median(&mut turns_vec);
+        sums.median_prompts = compute_median(&mut prompts_vec);
+        sums.median_tools = compute_median(&mut tools_vec);
+        sums.median_tokens = compute_median(&mut tokens_vec);
+        sums.median_active_duration_ms = compute_median(&mut dur_vec);
     }
 
     // Active spans -> TRUE project switch count (A->B->A->B->A = 4) & sweep-line concurrent agents.
+    // Now strictly filtered by `agent_id`, `project`, AND `model`!
     let mut spans_sql = String::from(
         "SELECT agent_id, start_ms, end_ms, project
          FROM file_active_spans
@@ -442,10 +566,8 @@ fn query_window_sums(
         spp.push(a.to_string().into());
         spans_sql.push_str(&format!(" AND agent_id = ?{}", spp.len()));
     }
-    if let Some(p) = project_filter {
-        spp.push(p.to_string().into());
-        spans_sql.push_str(&format!(" AND project = ?{}", spp.len()));
-    }
+    push_project_filter_sql(&mut spans_sql, &mut spp, project_filter, "project");
+    push_model_filter_sql(&mut spans_sql, &mut spp, model_filter, "model");
     spans_sql.push_str(" ORDER BY start_ms ASC, end_ms ASC");
 
     let mut sp_stmt = conn.prepare(&spans_sql).map_err(|e| e.to_string())?;
@@ -461,14 +583,12 @@ fn query_window_sums(
         .map_err(|e| e.to_string())?;
 
     let mut last_project: Option<String> = None;
-    let mut span_projects: HashSet<String> = HashSet::new();
     let mut sweep_events: Vec<(i64, i32, String)> = Vec::new();
     for row in span_rows {
         let (agent, s_ms, e_ms, proj) = row.map_err(|e| e.to_string())?;
         let cs = s_ms.max(start_ms);
         let ce = e_ms.min(end_ms).max(cs);
         if !proj.is_empty() {
-            span_projects.insert(proj.clone());
             if let Some(ref prev) = last_project {
                 if prev != &proj {
                     sums.project_switches = sums.project_switches.saturating_add(1);
@@ -481,7 +601,6 @@ fn query_window_sums(
             sweep_events.push((ce, -1, agent));
         }
     }
-    sums.distinct_projects = sums.distinct_projects.max(span_projects.len() as u64);
     sweep_events.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let mut active_by_agent: HashMap<String, i32> = HashMap::new();
     let mut prev_ts: Option<i64> = None;
@@ -501,7 +620,7 @@ fn query_window_sums(
         }
         prev_ts = Some(ts);
     }
-    sums.concurrent_agent_minutes = ((overlap_ms as f64 / 60_000.0) * 10.0).round() / 10.0;
+    sums.concurrent_agent_minutes = overlap_ms as f64 / 60_000.0;
     Ok(sums)
 }
 
@@ -517,6 +636,7 @@ fn m_u64(val: u64, cred: MetricCredibility, has_data: bool, supported: bool) -> 
     }
 }
 
+/// Preserves raw `f64` precision so rounding happens exactly once at display time.
 fn m_f64(val: f64, cred: MetricCredibility, has_data: bool, supported: bool) -> AnnotatedMetric<f64> {
     if !has_data {
         AnnotatedMetric::missing(cred, "当前范围暂无已索引记录")
@@ -525,8 +645,34 @@ fn m_f64(val: f64, cred: MetricCredibility, has_data: bool, supported: bool) -> 
     } else if val == 0.0 {
         AnnotatedMetric::zero(0.0, cred)
     } else {
-        AnnotatedMetric::ok((val * 100.0).round() / 100.0, cred)
+        AnnotatedMetric::ok(val, cred)
     }
+}
+
+fn m_opt_f64(val: Option<f64>, cred: MetricCredibility, has_data: bool) -> AnnotatedMetric<f64> {
+    match val {
+        _ if !has_data => AnnotatedMetric::missing(cred, "当前范围暂无已索引记录"),
+        None => AnnotatedMetric::missing(cred, "样本不足"),
+        Some(v) if v == 0.0 => AnnotatedMetric::zero(0.0, cred),
+        Some(v) => AnnotatedMetric::ok(v, cred),
+    }
+}
+
+fn normalize_tool_outcomes(calls: u64, succeeded: u64, errors: u64) -> (u64, u64, u64, f64, Option<f64>) {
+    let known = succeeded.saturating_add(errors);
+    let eff_known = known.min(calls);
+    let eff_unknown = calls.saturating_sub(eff_known);
+    let cov_pct = if calls > 0 {
+        (eff_known as f64 / calls as f64) * 100.0
+    } else {
+        0.0
+    };
+    let err_rate = if known > 0 {
+        Some((errors as f64 / known as f64) * 100.0)
+    } else {
+        None
+    };
+    (succeeded, eff_unknown, known, cov_pct, err_rate)
 }
 
 pub fn query_profiling_index(
@@ -542,12 +688,7 @@ pub fn query_profiling_index(
     let started = Instant::now();
     let range_days = normalize_range_days(req.range_days);
     let agent_filter = normalize_agent_filter(&req.agent_id);
-    let project_filter = req
-        .project
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "all")
-        .map(str::to_string);
+    let project_filter = normalize_project_filter(req.project.as_deref());
     let model_filter = req
         .model
         .as_deref()
@@ -596,6 +737,62 @@ pub fn query_profiling_index(
         last_error,
     )?;
 
+    // By Model (with explicit pricing status, source, and vendor-specific cache multipliers)
+    let mut unpriced_models: Vec<String> = Vec::new();
+    let by_model: Vec<ModelSlice> = {
+        let mut sql = String::from(
+            "SELECT model,
+                    COALESCE(SUM(input_tokens + output_tokens + thinking_tokens + cache_read_tokens + cache_write_tokens), 0),
+                    COALESCE(SUM(estimated_usd), 0.0),
+                    COALESCE(SUM(turns), 0)
+             FROM file_activity_buckets
+             WHERE day >= ?1 AND day <= ?2 AND model != '' AND model != 'unknown'",
+        );
+        let mut p: Vec<rusqlite::types::Value> = vec![start_day.clone().into(), end_day.clone().into()];
+        if let Some(ref a) = agent_filter {
+            p.push(a.clone().into());
+            sql.push_str(&format!(" AND agent_id = ?{}", p.len()));
+        }
+        push_project_filter_sql(&mut sql, &mut p, project_filter.as_deref(), "project");
+        push_model_filter_sql(&mut sql, &mut p, model_filter.as_deref(), "model");
+        sql.push_str(" GROUP BY model ORDER BY 2 DESC, 4 DESC");
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let mut raw = Vec::new();
+        for r in stmt
+            .query_map(rusqlite::params_from_iter(p.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, i64>(3)? as u64,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+        {
+            raw.push(r.map_err(|e| e.to_string())?);
+        }
+        let denom = raw.iter().map(|x| x.1).sum::<u64>().max(1) as f64;
+        raw.into_iter()
+            .map(|(model, tokens, estimated_usd, turns)| {
+                let pr = resolve_model_pricing(&model, None);
+                if pr.status == PricingStatus::Unpriced && tokens > 0 {
+                    unpriced_models.push(model.clone());
+                }
+                ModelSlice {
+                    model,
+                    tokens,
+                    estimated_usd,
+                    turns,
+                    share_pct: (tokens as f64 / denom) * 100.0,
+                    pricing_status: pr.status,
+                    pricing_source: pr.source.map(str::to_string),
+                    cache_read_multiplier: pr.cache_read_multiplier,
+                    cache_write_multiplier: pr.cache_write_multiplier,
+                }
+            })
+            .collect()
+    };
+
     let has_data = cur_sums.sessions > 0;
     let total_tokens = cur_sums
         .input_tokens
@@ -624,11 +821,8 @@ pub fn query_profiling_index(
     } else {
         0.0
     };
-    let tool_err_rate = if cur_sums.tool_calls > 0 {
-        (cur_sums.tool_errors as f64 / cur_sums.tool_calls as f64) * 100.0
-    } else {
-        0.0
-    };
+    let (tool_succ, tool_unk, tool_known, tool_outcome_cov_pct, tool_err_rate_opt) =
+        normalize_tool_outcomes(cur_sums.tool_calls, cur_sums.tool_succeeded, cur_sums.tool_errors);
     let avg_tools_per_prompt = if cur_sums.prompts > 0 {
         cur_sums.tool_calls as f64 / cur_sums.prompts as f64
     } else {
@@ -636,6 +830,84 @@ pub fn query_profiling_index(
     };
     let avg_prompts_per_session = if cur_sums.sessions > 0 {
         cur_sums.prompts as f64 / cur_sums.sessions as f64
+    } else {
+        0.0
+    };
+
+    // Pricing coverage (always surface coverage note whenever ANY unpriced tokens exist — no 20% cutoff!)
+    let covered_tokens = cur_sums.priced_tokens.saturating_add(cur_sums.free_tokens);
+    let pricing_coverage_pct = if total_tokens > 0 {
+        (covered_tokens as f64 / total_tokens as f64) * 100.0
+    } else {
+        0.0
+    };
+    let estimated_usd_metric = if !has_data {
+        AnnotatedMetric::missing(MetricCredibility::Estimated, "当前范围暂无已索引记录")
+    } else if !has_tokens {
+        AnnotatedMetric::unsupported("该平台日志未包含 Token 用量")
+    } else if covered_tokens == 0 && cur_sums.unpriced_tokens > 0 {
+        AnnotatedMetric::missing(
+            MetricCredibility::Estimated,
+            format!("所选范围 {} 个模型均暂无参考定价", unpriced_models.len().max(1)),
+        )
+    } else if cur_sums.unpriced_tokens > 0 {
+        let note = format!(
+            "已计价部分参考金额（覆盖 {:.1}% 用量；{} 个模型暂无定价）",
+            pricing_coverage_pct,
+            unpriced_models.len()
+        );
+        if cur_sums.estimated_usd == 0.0 {
+            AnnotatedMetric::zero_with_note(0.0, MetricCredibility::Estimated, note)
+        } else {
+            AnnotatedMetric::ok_with_note(cur_sums.estimated_usd, MetricCredibility::Estimated, note)
+        }
+    } else if cur_sums.estimated_usd == 0.0 {
+        AnnotatedMetric::zero(0.0, MetricCredibility::Estimated)
+    } else {
+        AnnotatedMetric::ok(cur_sums.estimated_usd, MetricCredibility::Estimated)
+    };
+
+    let cache_savings_metric = if !has_data {
+        AnnotatedMetric::missing(MetricCredibility::Estimated, "当前范围暂无已索引记录")
+    } else if !has_tokens {
+        AnnotatedMetric::unsupported("该平台日志未包含 Token 用量")
+    } else if covered_tokens == 0 && cur_sums.unpriced_tokens > 0 {
+        AnnotatedMetric::missing(MetricCredibility::Estimated, "当前范围模型暂无参考定价，无法估算缓存差额")
+    } else if cur_sums.unpriced_tokens > 0 {
+        AnnotatedMetric::ok_with_note(
+            cur_sums.cache_savings_usd,
+            MetricCredibility::Estimated,
+            format!("仅含已计价部分（覆盖 {:.1}% 用量）", pricing_coverage_pct),
+        )
+    } else if cur_sums.cache_savings_usd == 0.0 {
+        AnnotatedMetric::zero(0.0, MetricCredibility::Estimated)
+    } else {
+        AnnotatedMetric::ok(cur_sums.cache_savings_usd, MetricCredibility::Estimated)
+    };
+
+    let tool_err_rate_metric = if !has_data {
+        AnnotatedMetric::missing(MetricCredibility::Computed, "当前范围暂无已索引记录")
+    } else if cur_sums.tool_calls == 0 {
+        AnnotatedMetric::unsupported("当前范围无工具调用记录")
+    } else if tool_known == 0 {
+        AnnotatedMetric::unsupported("该平台日志未记录工具返回状态")
+    } else {
+        let rate = tool_err_rate_opt.unwrap_or(0.0);
+        if rate == 0.0 {
+            AnnotatedMetric::zero(0.0, MetricCredibility::Computed)
+        } else {
+            AnnotatedMetric::ok(rate, MetricCredibility::Computed)
+        }
+    };
+
+    let project_attribution_coverage_pct = if total_tokens > 0 {
+        ((total_tokens.saturating_sub(cur_sums.unassigned_project_tokens)) as f64
+            / total_tokens as f64)
+            * 100.0
+    } else if cur_sums.sessions > 0 {
+        ((cur_sums.sessions.saturating_sub(cur_sums.unassigned_project_sessions)) as f64
+            / cur_sums.sessions as f64)
+            * 100.0
     } else {
         0.0
     };
@@ -652,13 +924,27 @@ pub fn query_profiling_index(
         cache_read_tokens: m_u64(cur_sums.cache_read_tokens, MetricCredibility::Measured, has_data, has_tokens),
         cache_write_tokens: m_u64(cur_sums.cache_write_tokens, MetricCredibility::Measured, has_data, has_tokens),
         cache_hit_pct: m_f64(cache_hit_pct, MetricCredibility::Computed, has_data, has_tokens),
-        estimated_usd: m_f64(cur_sums.estimated_usd, MetricCredibility::Estimated, has_data, has_tokens),
-        cache_savings_usd: m_f64(cur_sums.cache_savings_usd, MetricCredibility::Estimated, has_data, has_tokens),
+        estimated_usd: estimated_usd_metric,
+        cache_savings_usd: cache_savings_metric,
+        priced_tokens: m_u64(cur_sums.priced_tokens, MetricCredibility::Computed, has_data, has_tokens),
+        unpriced_tokens: m_u64(cur_sums.unpriced_tokens, MetricCredibility::Computed, has_data, has_tokens),
+        free_tokens: m_u64(cur_sums.free_tokens, MetricCredibility::Computed, has_data, has_tokens),
+        pricing_coverage_pct: m_f64(pricing_coverage_pct, MetricCredibility::Computed, has_data, has_tokens),
+        unpriced_model_count: unpriced_models.len() as u64,
+        unpriced_models,
         tool_calls: m_u64(cur_sums.tool_calls, MetricCredibility::Measured, has_data, has_behavior || !has_data),
+        tool_succeeded: m_u64(tool_succ, MetricCredibility::Measured, has_data, has_behavior || !has_data),
         tool_errors: m_u64(cur_sums.tool_errors, MetricCredibility::Measured, has_data, has_behavior || !has_data),
-        tool_error_rate_pct: m_f64(tool_err_rate, MetricCredibility::Computed, has_data, cur_sums.tool_calls > 0),
+        tool_unknown: m_u64(tool_unk, MetricCredibility::Measured, has_data, has_behavior || !has_data),
+        tool_outcome_coverage_pct: m_f64(tool_outcome_cov_pct, MetricCredibility::Computed, has_data, cur_sums.tool_calls > 0),
+        tool_error_rate_pct: tool_err_rate_metric,
         avg_tool_calls_per_prompt: m_f64(avg_tools_per_prompt, MetricCredibility::Computed, has_data, cur_sums.prompts > 0),
         avg_prompts_per_session: m_f64(avg_prompts_per_session, MetricCredibility::Computed, has_data, has_data),
+        median_turns_per_session: m_opt_f64(cur_sums.median_turns, MetricCredibility::Computed, has_data),
+        median_prompts_per_session: m_opt_f64(cur_sums.median_prompts, MetricCredibility::Computed, has_data),
+        median_tools_per_session: m_opt_f64(cur_sums.median_tools, MetricCredibility::Computed, has_data),
+        median_tokens_per_session: m_opt_f64(cur_sums.median_tokens, MetricCredibility::Computed, has_data),
+        median_active_duration_ms: m_opt_f64(cur_sums.median_active_duration_ms, MetricCredibility::Estimated, has_data),
         file_reads: m_u64(cur_sums.file_reads, MetricCredibility::Measured, has_data, has_behavior),
         file_edits: m_u64(cur_sums.file_edits, MetricCredibility::Measured, has_data, has_behavior),
         commands_run: m_u64(cur_sums.commands_run, MetricCredibility::Measured, has_data, has_behavior),
@@ -671,6 +957,9 @@ pub fn query_profiling_index(
         compaction_count: m_u64(cur_sums.compaction_count, MetricCredibility::Measured, has_data, has_behavior),
         active_duration_ms: m_u64(cur_sums.active_duration_ms, MetricCredibility::Estimated, has_data, true),
         distinct_projects: m_u64(cur_sums.distinct_projects, MetricCredibility::Measured, has_data, true),
+        unassigned_project_tokens: cur_sums.unassigned_project_tokens,
+        unassigned_project_sessions: cur_sums.unassigned_project_sessions,
+        project_attribution_coverage_pct,
         project_switches: m_u64(cur_sums.project_switches, MetricCredibility::Computed, has_data, true),
         max_concurrent_agents: m_u64(cur_sums.max_concurrent_agents, MetricCredibility::Estimated, has_data, true),
         concurrent_agent_minutes: m_f64(cur_sums.concurrent_agent_minutes, MetricCredibility::Estimated, has_data, true),
@@ -678,6 +967,8 @@ pub fn query_profiling_index(
         long_sessions: m_u64(cur_sums.long_sessions, MetricCredibility::Computed, has_data, true),
     };
 
+    // History coverage + gap split (previous_missing_days <= range_days vs current_leading_empty_days)
+    // + pause window overlap detection.
     let earliest_record_ms: Option<i64> = if let Some(ref a) = agent_filter {
         conn.query_row(
             "SELECT MIN(started_at_ms) FROM profile_sessions WHERE agent_id = ?1 AND started_at_ms IS NOT NULL",
@@ -701,67 +992,105 @@ pub fn query_profiling_index(
         .saturating_add(prev_sums.cache_read_tokens)
         .saturating_add(prev_sums.cache_write_tokens);
     let prev_start_ms_bound = day_start_ms(prev_start_date);
-    let (prev_covered, prev_gap_days, prev_note) = match earliest_record_ms {
-        None => (
-            false,
-            range_days,
-            Some("尚无足够历史记录，无法进行上周期环比。".to_string()),
-        ),
-        Some(earliest_ms) => {
-            if is_indexing || status.partial_files > 0 || status.deferred_files > 0 {
-                (
-                    false,
-                    0,
-                    Some("索引仍在完善中，上周期数据尚未完全核验，暂不输出确定性增长结论。".to_string()),
-                )
-            } else if earliest_ms > prev_start_ms_bound {
+    let prev_end_ms_bound = day_end_ms(prev_end_date);
+    let pause_windows = load_pause_windows(conn).unwrap_or_default();
+    let has_pause_gap_in_previous = pause_windows.iter().any(|w| {
+        let w_end = w.resumed_at_ms.unwrap_or(i64::MAX);
+        w.paused_from_ms <= prev_end_ms_bound && w_end >= prev_start_ms_bound
+    });
+
+    let (prev_covered, prev_gap_days, prev_missing_days, cur_leading_empty_days, prev_note) =
+        match earliest_record_ms {
+            None => (
+                false,
+                range_days,
+                range_days,
+                range_days,
+                Some("尚无足够历史记录，无法进行上周期环比。".to_string()),
+            ),
+            Some(earliest_ms) => {
                 let earliest_date = chrono::DateTime::from_timestamp_millis(earliest_ms)
                     .map(|dt| dt.with_timezone(&Local).date_naive())
                     .unwrap_or(today);
-                let gap = (earliest_date - prev_start_date).num_days().max(1) as u32;
-                (
-                    false,
-                    gap,
-                    Some(format!(
-                        "最早记录为 {}，距上一周期起点 {} 尚缺 {} 天历史数据，暂不输出确定性增长结论。",
-                        local_day_str(earliest_date),
-                        prev_start_day,
-                        gap
-                    )),
-                )
-            } else if prev_sums.sessions == 0 {
-                (
-                    false,
-                    0,
-                    Some("上一周期内无已索引活跃会话，暂不输出确定性增长百分比。".to_string()),
-                )
-            } else {
-                (true, 0, None)
+                if is_indexing || status.partial_files > 0 || status.deferred_files > 0 {
+                    (
+                        false,
+                        0,
+                        0,
+                        0,
+                        Some("索引仍在完善中，上周期数据尚未完全核验，暂不输出确定性增长结论。".to_string()),
+                    )
+                } else if has_pause_gap_in_previous {
+                    (
+                        false,
+                        0,
+                        0,
+                        0,
+                        Some("上一周期内存在用户主动暂停统计的时间段，为避免误导暂不输出确定性增长结论。".to_string()),
+                    )
+                } else if earliest_ms > prev_start_ms_bound {
+                    let gap = (earliest_date - prev_start_date).num_days().max(1) as u32;
+                    let prev_miss = gap.min(range_days);
+                    let cur_lead = (earliest_date - start_date).num_days().max(0).min(i64::from(range_days)) as u32;
+                    let msg = if cur_lead > 0 {
+                        format!(
+                            "最早记录为 {}。上一周期（{} 至 {}）共 {} 天无可见记录，当前周期前 {} 天也无可见记录，暂不输出确定性增长结论。",
+                            local_day_str(earliest_date),
+                            prev_start_day,
+                            prev_end_day,
+                            prev_miss,
+                            cur_lead
+                        )
+                    } else {
+                        format!(
+                            "最早记录为 {}，上一周期（{} 至 {}）尚缺 {} 天历史数据，暂不输出确定性增长结论。",
+                            local_day_str(earliest_date),
+                            prev_start_day,
+                            prev_end_day,
+                            prev_miss
+                        )
+                    };
+                    (false, gap, prev_miss, cur_lead, Some(msg))
+                } else if prev_sums.sessions == 0 {
+                    (
+                        false,
+                        0,
+                        range_days,
+                        0,
+                        Some("上一周期内无已索引活跃会话，暂不输出确定性增长百分比。".to_string()),
+                    )
+                } else {
+                    (true, 0, 0, 0, None)
+                }
             }
-        }
-    };
+        };
+
     let prev_avg_tools = if prev_sums.prompts > 0 {
         prev_sums.tool_calls as f64 / prev_sums.prompts as f64
     } else {
         0.0
     };
-    let prev_err_rate = if prev_sums.tool_calls > 0 {
-        (prev_sums.tool_errors as f64 / prev_sums.tool_calls as f64) * 100.0
-    } else {
-        0.0
-    };
+    let (_, _, prev_known_tools, _, prev_err_rate_opt) =
+        normalize_tool_outcomes(prev_sums.tool_calls, prev_sums.tool_succeeded, prev_sums.tool_errors);
     let growth = GrowthComparison {
         previous_window_days: range_days,
         previous_window_start_day: prev_start_day.clone(),
         previous_window_end_day: prev_end_day.clone(),
         previous_window_covered: prev_covered,
         previous_coverage_gap_days: prev_gap_days,
+        previous_missing_days: prev_missing_days,
+        current_leading_empty_days: cur_leading_empty_days,
+        has_pause_gap_in_previous,
         previous_coverage_note: prev_note,
         active_days: compute_delta(Some(cur_sums.active_days as f64), Some(prev_sums.active_days as f64), prev_covered),
         sessions: compute_delta(Some(cur_sums.sessions as f64), Some(prev_sums.sessions as f64), prev_covered),
         total_tokens: compute_delta(Some(total_tokens as f64), Some(prev_total_tokens as f64), prev_covered && has_tokens),
         avg_tool_calls_per_prompt: compute_delta(Some(avg_tools_per_prompt), Some(prev_avg_tools), prev_covered && cur_sums.prompts > 0),
-        tool_error_rate_pct: compute_delta(Some(tool_err_rate), Some(prev_err_rate), prev_covered && cur_sums.tool_calls > 0),
+        tool_error_rate_pct: compute_delta(
+            tool_err_rate_opt,
+            prev_err_rate_opt,
+            prev_covered && tool_known > 0 && prev_known_tools > 0,
+        ),
         subagent_calls: compute_delta(Some(cur_sums.subagent_calls as f64), Some(prev_sums.subagent_calls as f64), prev_covered),
         distinct_projects: compute_delta(Some(cur_sums.distinct_projects as f64), Some(prev_sums.distinct_projects as f64), prev_covered),
     };
@@ -788,20 +1117,18 @@ pub fn query_profiling_index(
         } else {
             prev_start_day.clone()
         };
-        let earliest_needed = if earliest_needed < start_day { earliest_needed } else { start_day.clone() };
+        let earliest_needed = if earliest_needed < start_day {
+            earliest_needed
+        } else {
+            start_day.clone()
+        };
         let mut dp: Vec<rusqlite::types::Value> = vec![earliest_needed.into(), end_day.clone().into()];
         if let Some(ref a) = agent_filter {
             dp.push(a.clone().into());
             dsql.push_str(&format!(" AND agent_id = ?{}", dp.len()));
         }
-        if let Some(ref p) = project_filter {
-            dp.push(p.clone().into());
-            dsql.push_str(&format!(" AND project = ?{}", dp.len()));
-        }
-        if let Some(ref m) = model_filter {
-            dp.push(m.clone().into());
-            dsql.push_str(&format!(" AND model = ?{}", dp.len()));
-        }
+        push_project_filter_sql(&mut dsql, &mut dp, project_filter.as_deref(), "project");
+        push_model_filter_sql(&mut dsql, &mut dp, model_filter.as_deref(), "model");
         dsql.push_str(" GROUP BY day");
         let mut dstmt = conn.prepare(&dsql).map_err(|e| e.to_string())?;
         let drows = dstmt
@@ -894,10 +1221,12 @@ pub fn query_profiling_index(
         }
     }
 
-    // 24x7 matrix + weekday vs weekend
+    // 24x7 matrix + strictly additive weekday/weekend prompt & turn totals
     let mut mat_map: HashMap<(u8, u8), (u64, u64, u64, u64)> = HashMap::new();
-    let mut weekday_sessions = 0u64;
-    let mut weekend_sessions = 0u64;
+    let mut weekday_prompts = 0u64;
+    let mut weekend_prompts = 0u64;
+    let mut weekday_turns = 0u64;
+    let mut weekend_turns = 0u64;
     {
         let mut hsql = String::from(
             "SELECT weekday, hour,
@@ -913,14 +1242,8 @@ pub fn query_profiling_index(
             hp.push(a.clone().into());
             hsql.push_str(&format!(" AND agent_id = ?{}", hp.len()));
         }
-        if let Some(ref p) = project_filter {
-            hp.push(p.clone().into());
-            hsql.push_str(&format!(" AND project = ?{}", hp.len()));
-        }
-        if let Some(ref m) = model_filter {
-            hp.push(m.clone().into());
-            hsql.push_str(&format!(" AND model = ?{}", hp.len()));
-        }
+        push_project_filter_sql(&mut hsql, &mut hp, project_filter.as_deref(), "project");
+        push_model_filter_sql(&mut hsql, &mut hp, model_filter.as_deref(), "model");
         hsql.push_str(" GROUP BY weekday, hour");
         let mut hstmt = conn.prepare(&hsql).map_err(|e| e.to_string())?;
         let hrows = hstmt
@@ -939,9 +1262,11 @@ pub fn query_profiling_index(
             let (wd, hr, tok, pr, tu, dur) = r.map_err(|e| e.to_string())?;
             mat_map.insert((wd, hr), (tok, pr, tu, dur));
             if wd >= 5 {
-                weekend_sessions += pr.max(tu);
+                weekend_prompts = weekend_prompts.saturating_add(pr);
+                weekend_turns = weekend_turns.saturating_add(tu);
             } else {
-                weekday_sessions += pr.max(tu);
+                weekday_prompts = weekday_prompts.saturating_add(pr);
+                weekday_turns = weekday_turns.saturating_add(tu);
             }
         }
     }
@@ -973,7 +1298,10 @@ pub fn query_profiling_index(
         }
         psql.push_str(" ORDER BY project ASC");
         let mut stmt = conn.prepare(&psql).map_err(|e| e.to_string())?;
-        for r in stmt.query_map(rusqlite::params_from_iter(pp.iter()), |row| row.get::<_, String>(0)).map_err(|e| e.to_string())? {
+        for r in stmt
+            .query_map(rusqlite::params_from_iter(pp.iter()), |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+        {
             available_projects.push(r.map_err(|e| e.to_string())?);
         }
 
@@ -985,44 +1313,15 @@ pub fn query_profiling_index(
         }
         msql.push_str(" ORDER BY model ASC");
         let mut mstmt = conn.prepare(&msql).map_err(|e| e.to_string())?;
-        for r in mstmt.query_map(rusqlite::params_from_iter(mp.iter()), |row| row.get::<_, String>(0)).map_err(|e| e.to_string())? {
+        for r in mstmt
+            .query_map(rusqlite::params_from_iter(mp.iter()), |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+        {
             available_models.push(r.map_err(|e| e.to_string())?);
         }
     }
 
-    // By Model
-    let by_model: Vec<ModelSlice> = {
-        let mut sql = String::from(
-            "SELECT model,
-                    COALESCE(SUM(input_tokens + output_tokens + thinking_tokens + cache_read_tokens + cache_write_tokens), 0),
-                    COALESCE(SUM(estimated_usd), 0.0),
-                    COALESCE(SUM(turns), 0)
-             FROM file_activity_buckets
-             WHERE day >= ?1 AND day <= ?2 AND model != '' AND model != 'unknown'",
-        );
-        let mut p: Vec<rusqlite::types::Value> = vec![start_day.clone().into(), end_day.clone().into()];
-        if let Some(ref a) = agent_filter { p.push(a.clone().into()); sql.push_str(&format!(" AND agent_id = ?{}", p.len())); }
-        if let Some(ref pr) = project_filter { p.push(pr.clone().into()); sql.push_str(&format!(" AND project = ?{}", p.len())); }
-        if let Some(ref m) = model_filter { p.push(m.clone().into()); sql.push_str(&format!(" AND model = ?{}", p.len())); }
-        sql.push_str(" GROUP BY model ORDER BY 2 DESC, 4 DESC");
-        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let mut raw = Vec::new();
-        for r in stmt.query_map(rusqlite::params_from_iter(p.iter()), |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64, row.get::<_, f64>(2)?, row.get::<_, i64>(3)? as u64))
-        }).map_err(|e| e.to_string())? {
-            raw.push(r.map_err(|e| e.to_string())?);
-        }
-        let denom = raw.iter().map(|x| x.1).sum::<u64>().max(1) as f64;
-        raw.into_iter().map(|(model, tokens, estimated_usd, turns)| ModelSlice {
-            model,
-            tokens,
-            estimated_usd,
-            turns,
-            share_pct: ((tokens as f64 / denom) * 1000.0).round() / 10.0,
-        }).collect()
-    };
-
-    // By Project + Project × Agent matrix
+    // By Project + Project × Agent matrix (INCLUDES unassigned project bucket so 100% of tokens are visible!)
     let mut by_project: Vec<ProjectSlice>;
     let mut project_agent_matrix: Vec<ProjectAgentCell> = Vec::new();
     {
@@ -1031,106 +1330,211 @@ pub fn query_profiling_index(
                     COALESCE(SUM(prompts), 0),
                     COALESCE(SUM(input_tokens + output_tokens + thinking_tokens + cache_read_tokens + cache_write_tokens), 0),
                     COALESCE(SUM(estimated_usd), 0.0),
-                    COALESCE(SUM(active_duration_ms), 0)
+                    COALESCE(SUM(active_duration_ms), 0),
+                    MAX(CASE project_trust
+                        WHEN 'explicit' THEN 4
+                        WHEN 'workspace_db' THEN 4
+                        WHEN 'repo_root' THEN 3
+                        WHEN 'inferred' THEN 2
+                        ELSE 0 END),
+                    MAX(project_trust)
              FROM file_activity_buckets
-             WHERE day >= ?1 AND day <= ?2 AND project != ''",
+             WHERE day >= ?1 AND day <= ?2",
         );
         let mut p: Vec<rusqlite::types::Value> = vec![start_day.clone().into(), end_day.clone().into()];
-        if let Some(ref a) = agent_filter { p.push(a.clone().into()); sql.push_str(&format!(" AND agent_id = ?{}", p.len())); }
-        if let Some(ref pr) = project_filter { p.push(pr.clone().into()); sql.push_str(&format!(" AND project = ?{}", p.len())); }
-        if let Some(ref m) = model_filter { p.push(m.clone().into()); sql.push_str(&format!(" AND model = ?{}", p.len())); }
+        if let Some(ref a) = agent_filter {
+            p.push(a.clone().into());
+            sql.push_str(&format!(" AND agent_id = ?{}", p.len()));
+        }
+        push_project_filter_sql(&mut sql, &mut p, project_filter.as_deref(), "project");
+        push_model_filter_sql(&mut sql, &mut p, model_filter.as_deref(), "model");
         sql.push_str(" GROUP BY project, agent_id");
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let mut pmap: HashMap<String, (u64, u64, u64, f64, u64)> = HashMap::new();
-        for r in stmt.query_map(rusqlite::params_from_iter(p.iter()), |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)? as u64,
-                row.get::<_, i64>(3)? as u64,
-                row.get::<_, i64>(4)? as u64,
-                row.get::<_, f64>(5)?,
-                row.get::<_, i64>(6)? as u64,
-            ))
-        }).map_err(|e| e.to_string())? {
-            let (project, agent_id, sessions, prompts, tokens, usd, dur) = r.map_err(|e| e.to_string())?;
-            project_agent_matrix.push(ProjectAgentCell { project: project.clone(), agent_id, sessions, prompts, tokens });
-            let e = pmap.entry(project).or_default();
+        let mut pmap: HashMap<String, (u64, u64, u64, f64, u64, u8, String)> = HashMap::new();
+        for r in stmt
+            .query_map(rusqlite::params_from_iter(p.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)? as u64,
+                    row.get::<_, i64>(3)? as u64,
+                    row.get::<_, i64>(4)? as u64,
+                    row.get::<_, f64>(5)?,
+                    row.get::<_, i64>(6)? as u64,
+                    row.get::<_, i64>(7)? as u8,
+                    row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                ))
+            })
+            .map_err(|e| e.to_string())?
+        {
+            let (raw_project, agent_id, sessions, prompts, tokens, usd, dur, rank, trust_str) =
+                r.map_err(|e| e.to_string())?;
+            let is_unassigned = raw_project.is_empty();
+            let proj_key = if is_unassigned {
+                UNASSIGNED_PROJECT_KEY.to_string()
+            } else {
+                raw_project
+            };
+            project_agent_matrix.push(ProjectAgentCell {
+                project: proj_key.clone(),
+                agent_id,
+                sessions,
+                prompts,
+                tokens,
+                is_unassigned,
+            });
+            let e = pmap
+                .entry(proj_key)
+                .or_insert((0, 0, 0, 0.0, 0, 0, ProjectTrust::Unassigned.as_str().to_string()));
             e.0 += sessions;
             e.1 += prompts;
             e.2 += tokens;
             e.3 += usd;
             e.4 += dur;
+            if rank >= e.5 {
+                e.5 = rank;
+                e.6 = trust_str;
+            }
         }
         let tot_tok: u64 = pmap.values().map(|v| v.2).sum();
         let tot_sess: u64 = pmap.values().map(|v| v.0).sum();
-        by_project = pmap.into_iter().map(|(project, (sessions, prompts, tokens, estimated_usd, active_duration_ms))| {
-            let pct = if tot_tok > 0 {
-                (tokens as f64 / tot_tok as f64) * 100.0
-            } else {
-                (sessions as f64 / tot_sess.max(1) as f64) * 100.0
-            };
-            ProjectSlice {
-                project,
-                sessions,
-                prompts,
-                tokens,
-                estimated_usd,
-                active_duration_ms,
-                share_pct: (pct * 10.0).round() / 10.0,
-            }
-        }).collect();
-        by_project.sort_by(|a, b| (b.tokens.cmp(&a.tokens)).then_with(|| b.sessions.cmp(&a.sessions)));
+        by_project = pmap
+            .into_iter()
+            .map(|(project, (sessions, prompts, tokens, estimated_usd, active_duration_ms, _, trust_str))| {
+                let is_unassigned = project == UNASSIGNED_PROJECT_KEY;
+                let pct = if tot_tok > 0 {
+                    (tokens as f64 / tot_tok as f64) * 100.0
+                } else {
+                    (sessions as f64 / tot_sess.max(1) as f64) * 100.0
+                };
+                ProjectSlice {
+                    project,
+                    sessions,
+                    prompts,
+                    tokens,
+                    estimated_usd,
+                    active_duration_ms,
+                    share_pct: pct,
+                    is_unassigned,
+                    project_trust: if is_unassigned {
+                        ProjectTrust::Unassigned
+                    } else {
+                        ProjectTrust::from_db(&trust_str)
+                    },
+                }
+            })
+            .collect();
+        by_project.sort_by(|a, b| {
+            a.is_unassigned
+                .cmp(&b.is_unassigned)
+                .then_with(|| b.tokens.cmp(&a.tokens))
+                .then_with(|| b.sessions.cmp(&a.sessions))
+        });
     }
 
-    // By Agent
+    // Tool category sums per agent from `file_tool_rollups` (EXACT same filters as top KPI cards!)
+    let mut agent_tool_cats: HashMap<String, (u64, u64, u64)> = HashMap::new();
+    {
+        let mut tsql = String::from(
+            "SELECT agent_id, tool_category, COALESCE(SUM(calls), 0)
+             FROM file_tool_rollups
+             WHERE day >= ?1 AND day <= ?2",
+        );
+        let mut tp: Vec<rusqlite::types::Value> = vec![start_day.clone().into(), end_day.clone().into()];
+        if let Some(ref a) = agent_filter {
+            tp.push(a.clone().into());
+            tsql.push_str(&format!(" AND agent_id = ?{}", tp.len()));
+        }
+        push_project_filter_sql(&mut tsql, &mut tp, project_filter.as_deref(), "project");
+        push_model_filter_sql(&mut tsql, &mut tp, model_filter.as_deref(), "model");
+        tsql.push_str(" GROUP BY agent_id, tool_category");
+        let mut stmt = conn.prepare(&tsql).map_err(|e| e.to_string())?;
+        for r in stmt
+            .query_map(rusqlite::params_from_iter(tp.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)? as u64,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+        {
+            let (aid, cat, calls) = r.map_err(|e| e.to_string())?;
+            let e = agent_tool_cats.entry(aid).or_insert((0, 0, 0));
+            match cat.as_str() {
+                "subagent" => e.0 += calls,
+                "mcp" => e.1 += calls,
+                "plan" => e.2 += calls,
+                _ => {}
+            }
+        }
+    }
+
+    // By Agent (strictly from in-window `file_activity_buckets` + `file_tool_rollups`)
     let mut by_agent: Vec<AgentSlice> = Vec::new();
     {
         let mut sql = String::from(
             "SELECT agent_id, COUNT(DISTINCT file_key),
                     COALESCE(SUM(prompts), 0), COALESCE(SUM(turns), 0),
-                    COALESCE(SUM(tool_calls), 0), COALESCE(SUM(tool_errors), 0),
-                    COALESCE(SUM(user_aborts), 0),
+                    COALESCE(SUM(tool_calls), 0), COALESCE(SUM(tool_succeeded), 0),
+                    COALESCE(SUM(tool_errors), 0), COALESCE(SUM(user_aborts), 0),
                     COALESCE(SUM(input_tokens + output_tokens + thinking_tokens + cache_read_tokens + cache_write_tokens), 0),
+                    COALESCE(SUM(priced_tokens), 0), COALESCE(SUM(unpriced_tokens), 0), COALESCE(SUM(free_tokens), 0),
                     COALESCE(SUM(estimated_usd), 0.0),
                     COALESCE(SUM(active_duration_ms), 0)
              FROM file_activity_buckets
              WHERE day >= ?1 AND day <= ?2",
         );
         let mut p: Vec<rusqlite::types::Value> = vec![start_day.clone().into(), end_day.clone().into()];
-        if let Some(ref a) = agent_filter { p.push(a.clone().into()); sql.push_str(&format!(" AND agent_id = ?{}", p.len())); }
-        if let Some(ref pr) = project_filter { p.push(pr.clone().into()); sql.push_str(&format!(" AND project = ?{}", p.len())); }
-        if let Some(ref m) = model_filter { p.push(m.clone().into()); sql.push_str(&format!(" AND model = ?{}", p.len())); }
+        if let Some(ref a) = agent_filter {
+            p.push(a.clone().into());
+            sql.push_str(&format!(" AND agent_id = ?{}", p.len()));
+        }
+        push_project_filter_sql(&mut sql, &mut p, project_filter.as_deref(), "project");
+        push_model_filter_sql(&mut sql, &mut p, model_filter.as_deref(), "model");
         sql.push_str(" GROUP BY agent_id");
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let mut raw = Vec::new();
-        for r in stmt.query_map(rusqlite::params_from_iter(p.iter()), |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)? as u64,
-                row.get::<_, i64>(2)? as u64,
-                row.get::<_, i64>(3)? as u64,
-                row.get::<_, i64>(4)? as u64,
-                row.get::<_, i64>(5)? as u64,
-                row.get::<_, i64>(6)? as u64,
-                row.get::<_, i64>(7)? as u64,
-                row.get::<_, f64>(8)?,
-                row.get::<_, i64>(9)? as u64,
-            ))
-        }).map_err(|e| e.to_string())? {
+        for r in stmt
+            .query_map(rusqlite::params_from_iter(p.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, i64>(2)? as u64,
+                    row.get::<_, i64>(3)? as u64,
+                    row.get::<_, i64>(4)? as u64,
+                    row.get::<_, i64>(5)? as u64,
+                    row.get::<_, i64>(6)? as u64,
+                    row.get::<_, i64>(7)? as u64,
+                    row.get::<_, i64>(8)? as u64,
+                    row.get::<_, i64>(9)? as u64,
+                    row.get::<_, i64>(10)? as u64,
+                    row.get::<_, i64>(11)? as u64,
+                    row.get::<_, f64>(12)?,
+                    row.get::<_, i64>(13)? as u64,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+        {
             raw.push(r.map_err(|e| e.to_string())?);
         }
-        let tot_tok: u64 = raw.iter().map(|x| x.7).sum();
+        let tot_tok: u64 = raw.iter().map(|x| x.8).sum();
         let tot_sess: u64 = raw.iter().map(|x| x.1).sum();
-        for (aid, sessions, prompts, turns, tool_calls, tool_errors, user_aborts, tok, usd, dur) in raw {
-            let (sub_c, mcp_c, plan_c, fid_str): (i64, i64, i64, Option<String>) = conn
+        for (aid, sessions, prompts, turns, tc, ts, te, aborts, tok, pr_t, un_t, fr_t, usd, dur) in raw {
+            let (sub_c, mcp_c, plan_c) = agent_tool_cats.get(&aid).copied().unwrap_or((0, 0, 0));
+            let (succ, unk, _, out_cov, err_rate) = normalize_tool_outcomes(tc, ts, te);
+            let p_cov = if tok > 0 {
+                (pr_t.saturating_add(fr_t) as f64 / tok as f64) * 100.0
+            } else {
+                0.0
+            };
+            let fid_str: Option<String> = conn
                 .query_row(
-                    "SELECT COALESCE(SUM(subagent_calls), 0), COALESCE(SUM(mcp_calls), 0), COALESCE(SUM(plan_mode_uses), 0), MAX(data_fidelity)
-                     FROM profile_sessions WHERE agent_id = ?1 AND ended_at_ms >= ?2 AND started_at_ms <= ?3",
-                    params![aid, day_start_ms(start_date), day_end_ms(today)],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    "SELECT MAX(data_fidelity) FROM profile_sessions WHERE agent_id = ?1",
+                    params![aid],
+                    |r| r.get(0),
                 )
-                .unwrap_or((0, 0, 0, None));
+                .unwrap_or(None);
             let pct = if tot_tok > 0 {
                 (tok as f64 / tot_tok as f64) * 100.0
             } else {
@@ -1141,127 +1545,218 @@ pub fn query_profiling_index(
                 sessions,
                 prompts,
                 turns,
-                tool_calls,
-                tool_errors,
-                user_aborts,
-                subagent_calls: sub_c as u64,
-                mcp_calls: mcp_c as u64,
-                plan_mode_uses: plan_c as u64,
+                tool_calls: tc,
+                tool_succeeded: succ,
+                tool_errors: te,
+                tool_unknown: unk,
+                tool_outcome_coverage_pct: out_cov,
+                tool_error_rate_pct: err_rate,
+                user_aborts: aborts,
+                subagent_calls: sub_c,
+                mcp_calls: mcp_c,
+                plan_mode_uses: plan_c,
                 total_tokens: tok,
+                priced_tokens: pr_t,
+                unpriced_tokens: un_t,
+                free_tokens: fr_t,
+                pricing_coverage_pct: p_cov,
                 estimated_usd: usd,
                 active_duration_ms: dur,
                 data_fidelity: DataFidelity::from_db(fid_str.as_deref().unwrap_or("empty")),
-                share_pct: (pct * 10.0).round() / 10.0,
+                share_pct: pct,
             });
         }
-        by_agent.sort_by(|a, b| (b.total_tokens.cmp(&a.total_tokens)).then_with(|| b.sessions.cmp(&a.sessions)));
+        by_agent.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens).then_with(|| b.sessions.cmp(&a.sessions)));
     }
 
-    // By Tool Category
+    // By Tool Category (strictly filtered by day, agent, project, AND model!)
     let by_tool_category: Vec<ToolCategorySlice> = {
         let mut sql = String::from(
-            "SELECT tool_category, COALESCE(SUM(calls), 0), COALESCE(SUM(errors), 0)
+            "SELECT tool_category, COALESCE(SUM(calls), 0), COALESCE(SUM(succeeded), 0), COALESCE(SUM(errors), 0), COALESCE(SUM(unknown_outcomes), 0)
              FROM file_tool_rollups WHERE day >= ?1 AND day <= ?2",
         );
         let mut p: Vec<rusqlite::types::Value> = vec![start_day.clone().into(), end_day.clone().into()];
-        if let Some(ref a) = agent_filter { p.push(a.clone().into()); sql.push_str(&format!(" AND agent_id = ?{}", p.len())); }
-        if let Some(ref pr) = project_filter { p.push(pr.clone().into()); sql.push_str(&format!(" AND project = ?{}", p.len())); }
+        if let Some(ref a) = agent_filter {
+            p.push(a.clone().into());
+            sql.push_str(&format!(" AND agent_id = ?{}", p.len()));
+        }
+        push_project_filter_sql(&mut sql, &mut p, project_filter.as_deref(), "project");
+        push_model_filter_sql(&mut sql, &mut p, model_filter.as_deref(), "model");
         sql.push_str(" GROUP BY tool_category ORDER BY 2 DESC");
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let mut raw = Vec::new();
-        for r in stmt.query_map(rusqlite::params_from_iter(p.iter()), |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64, row.get::<_, i64>(2)? as u64))
-        }).map_err(|e| e.to_string())? {
+        for r in stmt
+            .query_map(rusqlite::params_from_iter(p.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, i64>(2)? as u64,
+                    row.get::<_, i64>(3)? as u64,
+                    row.get::<_, i64>(4)? as u64,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+        {
             raw.push(r.map_err(|e| e.to_string())?);
         }
         let tot_calls: u64 = raw.iter().map(|x| x.1).sum::<u64>().max(1);
-        raw.into_iter().map(|(tool_category, calls, errors)| ToolCategorySlice {
-            tool_category,
-            calls,
-            errors,
-            error_rate_pct: if calls > 0 { ((errors as f64 / calls as f64) * 1000.0).round() / 10.0 } else { 0.0 },
-            share_pct: ((calls as f64 / tot_calls as f64) * 1000.0).round() / 10.0,
-        }).collect()
+        raw.into_iter()
+            .map(|(tool_category, calls, succ_raw, errors, _unk_raw)| {
+                let (succ, unk, _, out_cov, known_err_opt) =
+                    normalize_tool_outcomes(calls, succ_raw, errors);
+                ToolCategorySlice {
+                    tool_category,
+                    calls,
+                    succeeded: succ,
+                    errors,
+                    unknown_outcomes: unk,
+                    outcome_coverage_pct: out_cov,
+                    error_rate_pct: known_err_opt.unwrap_or(0.0),
+                    known_error_rate_pct: known_err_opt,
+                    share_pct: (calls as f64 / tot_calls as f64) * 100.0,
+                }
+            })
+            .collect()
     };
 
-    // Top Sessions
+    // Top Sessions: strictly aggregated IN-WINDOW from `file_activity_buckets`,
+    // enriched with `lifetime_total_tokens` / `lifetime_turns` from `profile_sessions`.
     let mut top_sessions = Vec::new();
     {
         let mut sql = String::from(
-            "SELECT file_key, agent_id, session_id, title_redacted, primary_project, primary_model,
-                    started_at_ms, ended_at_ms, active_duration_ms, turns, user_prompts, tool_calls,
-                    tool_errors, user_aborts, compaction_count,
-                    (input_tokens + output_tokens + thinking_tokens + cache_read_tokens + cache_write_tokens) AS tot,
-                    input_tokens, cache_read_tokens, cache_write_tokens, estimated_usd, data_fidelity
-             FROM profile_sessions
-             WHERE ended_at_ms >= ?1 AND started_at_ms <= ?2",
+            "SELECT b.file_key,
+                    b.agent_id,
+                    COALESCE(ps.session_id, b.file_key),
+                    COALESCE(ps.title_redacted, b.file_key),
+                    ps.primary_project,
+                    COALESCE(ps.project_trust, 'unassigned'),
+                    ps.primary_model,
+                    ps.started_at_ms,
+                    ps.ended_at_ms,
+                    COALESCE(SUM(b.active_duration_ms), 0) AS w_dur,
+                    COALESCE(SUM(b.turns), 0) AS w_turns,
+                    COALESCE(SUM(b.prompts), 0) AS w_prompts,
+                    COALESCE(SUM(b.tool_calls), 0) AS w_tools,
+                    COALESCE(SUM(b.tool_errors), 0) AS w_errors,
+                    COALESCE(SUM(b.user_aborts), 0) AS w_aborts,
+                    COALESCE(SUM(b.compaction_count), 0) AS w_comp,
+                    COALESCE(SUM(b.input_tokens + b.output_tokens + b.thinking_tokens + b.cache_read_tokens + b.cache_write_tokens), 0) AS w_tok,
+                    COALESCE(SUM(b.input_tokens), 0) AS w_in,
+                    COALESCE(SUM(b.cache_read_tokens), 0) AS w_cr,
+                    COALESCE(SUM(b.cache_write_tokens), 0) AS w_cw,
+                    COALESCE(SUM(b.estimated_usd), 0.0) AS w_usd,
+                    COALESCE(ps.input_tokens + ps.output_tokens + ps.thinking_tokens + ps.cache_read_tokens + ps.cache_write_tokens, 0) AS l_tok,
+                    COALESCE(ps.turns, 0) AS l_turns,
+                    COALESCE(ps.data_fidelity, 'empty')
+             FROM file_activity_buckets b
+             LEFT JOIN profile_sessions ps ON ps.file_key = b.file_key
+             WHERE b.day >= ?1 AND b.day <= ?2",
         );
-        let mut p: Vec<rusqlite::types::Value> = vec![day_start_ms(start_date).into(), day_end_ms(today).into()];
-        if let Some(ref a) = agent_filter { p.push(a.clone().into()); sql.push_str(&format!(" AND agent_id = ?{}", p.len())); }
-        if let Some(ref pr) = project_filter { p.push(pr.clone().into()); sql.push_str(&format!(" AND primary_project = ?{}", p.len())); }
-        if let Some(ref m) = model_filter { p.push(m.clone().into()); sql.push_str(&format!(" AND primary_model = ?{}", p.len())); }
-        sql.push_str(" ORDER BY tot DESC, turns DESC LIMIT 30");
+        let mut p: Vec<rusqlite::types::Value> = vec![start_day.clone().into(), end_day.clone().into()];
+        if let Some(ref a) = agent_filter {
+            p.push(a.clone().into());
+            sql.push_str(&format!(" AND b.agent_id = ?{}", p.len()));
+        }
+        push_project_filter_sql(&mut sql, &mut p, project_filter.as_deref(), "b.project");
+        push_model_filter_sql(&mut sql, &mut p, model_filter.as_deref(), "b.model");
+        sql.push_str(" GROUP BY b.file_key ORDER BY w_tok DESC, w_turns DESC LIMIT 30");
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        for r in stmt.query_map(rusqlite::params_from_iter(p.iter()), |row| {
-            let inp = row.get::<_, i64>(16)? as u64;
-            let cr = row.get::<_, i64>(17)? as u64;
-            let cw = row.get::<_, i64>(18)? as u64;
-            let prompt_tok = inp + cr + cw;
-            Ok(SessionSummaryRow {
-                file_key: row.get(0)?,
-                agent_id: row.get(1)?,
-                session_id: row.get(2)?,
-                title_redacted: row.get(3)?,
-                primary_project: row.get(4)?,
-                primary_model: row.get(5)?,
-                started_at_ms: row.get(6)?,
-                ended_at_ms: row.get(7)?,
-                active_duration_ms: row.get::<_, i64>(8)? as u64,
-                turns: row.get::<_, i64>(9)? as u64,
-                user_prompts: row.get::<_, i64>(10)? as u64,
-                tool_calls: row.get::<_, i64>(11)? as u64,
-                tool_errors: row.get::<_, i64>(12)? as u64,
-                user_aborts: row.get::<_, i64>(13)? as u64,
-                compaction_count: row.get::<_, i64>(14)? as u64,
-                total_tokens: row.get::<_, i64>(15)? as u64,
-                cache_hit_pct: if prompt_tok > 0 { ((cr as f64 / prompt_tok as f64) * 1000.0).round() / 10.0 } else { 0.0 },
-                estimated_usd: row.get(19)?,
-                data_fidelity: DataFidelity::from_db(&row.get::<_, String>(20)?),
+        for r in stmt
+            .query_map(rusqlite::params_from_iter(p.iter()), |row| {
+                let w_turns = row.get::<_, i64>(10)? as u64;
+                let w_tok = row.get::<_, i64>(16)? as u64;
+                let w_in = row.get::<_, i64>(17)? as u64;
+                let w_cr = row.get::<_, i64>(18)? as u64;
+                let w_cw = row.get::<_, i64>(19)? as u64;
+                let l_tok = (row.get::<_, i64>(21)? as u64).max(w_tok);
+                let l_turns = (row.get::<_, i64>(22)? as u64).max(w_turns);
+                let prompt_tok = w_in + w_cr + w_cw;
+                Ok(SessionSummaryRow {
+                    file_key: row.get(0)?,
+                    agent_id: row.get(1)?,
+                    session_id: row.get(2)?,
+                    title_redacted: row.get(3)?,
+                    primary_project: row.get(4)?,
+                    project_trust: ProjectTrust::from_db(&row.get::<_, String>(5)?),
+                    primary_model: row.get(6)?,
+                    started_at_ms: row.get(7)?,
+                    ended_at_ms: row.get(8)?,
+                    active_duration_ms: row.get::<_, i64>(9)? as u64,
+                    turns: w_turns,
+                    user_prompts: row.get::<_, i64>(11)? as u64,
+                    tool_calls: row.get::<_, i64>(12)? as u64,
+                    tool_errors: row.get::<_, i64>(13)? as u64,
+                    user_aborts: row.get::<_, i64>(14)? as u64,
+                    compaction_count: row.get::<_, i64>(15)? as u64,
+                    total_tokens: w_tok,
+                    lifetime_total_tokens: l_tok,
+                    lifetime_turns: l_turns,
+                    is_cross_window: l_tok > w_tok || l_turns > w_turns,
+                    cache_hit_pct: if prompt_tok > 0 {
+                        (w_cr as f64 / prompt_tok as f64) * 100.0
+                    } else {
+                        0.0
+                    },
+                    estimated_usd: row.get(20)?,
+                    data_fidelity: DataFidelity::from_db(&row.get::<_, String>(23)?),
+                })
             })
-        }).map_err(|e| e.to_string())? {
+            .map_err(|e| e.to_string())?
+        {
             top_sessions.push(r.map_err(|e| e.to_string())?);
         }
     }
 
-    // Diagnostics
+    // Diagnostics (strictly filtered by time, agent, project, AND model + true total/session counts!)
     let mut diagnostics = Vec::new();
-    {
-        let mut sql = String::from(
-            "SELECT id, file_key, agent_id, session_id, kind, severity, detected_at_ms, count, evidence_json
-             FROM file_diagnostics
-             WHERE detected_at_ms >= ?1 AND detected_at_ms <= ?2",
-        );
+    let (total_diagnostics_count, diagnostic_session_count): (u64, u64) = {
+        let mut where_sql = String::from("WHERE detected_at_ms >= ?1 AND detected_at_ms <= ?2");
         let mut p: Vec<rusqlite::types::Value> = vec![day_start_ms(start_date).into(), day_end_ms(today).into()];
-        if let Some(ref a) = agent_filter { p.push(a.clone().into()); sql.push_str(&format!(" AND agent_id = ?{}", p.len())); }
-        sql.push_str(" ORDER BY detected_at_ms DESC LIMIT 50");
-        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        for r in stmt.query_map(rusqlite::params_from_iter(p.iter()), |row| {
-            let ev_raw: String = row.get(8)?;
-            Ok(DiagnosticRow {
-                id: row.get(0)?,
-                file_key: row.get(1)?,
-                agent_id: row.get(2)?,
-                session_id: row.get(3)?,
-                kind: row.get(4)?,
-                severity: row.get(5)?,
-                detected_at_ms: row.get(6)?,
-                count: row.get::<_, i64>(7)? as u64,
-                evidence_json: serde_json::from_str(&ev_raw).unwrap_or(serde_json::json!({})),
+        if let Some(ref a) = agent_filter {
+            p.push(a.clone().into());
+            where_sql.push_str(&format!(" AND agent_id = ?{}", p.len()));
+        }
+        push_project_filter_sql(&mut where_sql, &mut p, project_filter.as_deref(), "project");
+        push_model_filter_sql(&mut where_sql, &mut p, model_filter.as_deref(), "model");
+
+        let count_sql = format!(
+            "SELECT COUNT(*), COUNT(DISTINCT file_key) FROM file_diagnostics {where_sql}"
+        );
+        let counts = conn
+            .query_row(&count_sql, rusqlite::params_from_iter(p.iter()), |r| {
+                Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
             })
-        }).map_err(|e| e.to_string())? {
+            .unwrap_or((0, 0));
+
+        let list_sql = format!(
+            "SELECT id, file_key, agent_id, session_id, project, model, kind, severity, detected_at_ms, count, evidence_json
+             FROM file_diagnostics {where_sql}
+             ORDER BY detected_at_ms DESC LIMIT 50"
+        );
+        let mut stmt = conn.prepare(&list_sql).map_err(|e| e.to_string())?;
+        for r in stmt
+            .query_map(rusqlite::params_from_iter(p.iter()), |row| {
+                let ev_raw: String = row.get(10)?;
+                Ok(DiagnosticRow {
+                    id: row.get(0)?,
+                    file_key: row.get(1)?,
+                    agent_id: row.get(2)?,
+                    session_id: row.get(3)?,
+                    project: row.get(4)?,
+                    model: row.get(5)?,
+                    kind: row.get(6)?,
+                    severity: row.get(7)?,
+                    detected_at_ms: row.get(8)?,
+                    count: row.get::<_, i64>(9)? as u64,
+                    evidence_json: serde_json::from_str(&ev_raw).unwrap_or(serde_json::json!({})),
+                })
+            })
+            .map_err(|e| e.to_string())?
+        {
             diagnostics.push(r.map_err(|e| e.to_string())?);
         }
-    }
+        counts
+    };
 
     let _ = HashSet::<String>::new();
 
@@ -1282,8 +1777,12 @@ pub fn query_profiling_index(
         previous_daily_series,
         calendar_90d,
         hour_weekday_matrix,
-        weekday_sessions,
-        weekend_sessions,
+        weekday_sessions: weekday_prompts,
+        weekend_sessions: weekend_prompts,
+        weekday_prompts,
+        weekend_prompts,
+        weekday_turns,
+        weekend_turns,
         current_streak_days: current_streak,
         longest_streak_days: longest_streak,
         available_projects,
@@ -1295,6 +1794,8 @@ pub fn query_profiling_index(
         by_tool_category,
         top_sessions,
         diagnostics,
+        total_diagnostics_count,
+        diagnostic_session_count,
         earliest_record_ms,
         query_elapsed_ms: started.elapsed().as_millis() as u64,
     })

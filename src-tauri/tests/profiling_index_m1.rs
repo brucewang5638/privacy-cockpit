@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use chrono::{Duration as ChronoDuration, Local, TimeZone, Utc};
+use chrono::{Datelike, Duration as ChronoDuration, Local, TimeZone, Utc};
 use rusqlite::{params, Connection};
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use tempfile::tempdir;
@@ -26,8 +26,9 @@ use antigravity_cockpit_tools_lib::profiling_index::state_machine::{
     apply_event, build_diagnostics, commit_chunk_atomic, ChunkDelta, SessionParserState,
 };
 use antigravity_cockpit_tools_lib::profiling_index::types::{
-    DataFidelity, MetricCredibility, MetricValueState, NormalizedEvent,
-    ProfilingQueryRequest, METRIC_VERSION,
+    DataFidelity, MetricCredibility, MetricValueState, NormalizedEvent, PricingStatus,
+    ProfilingQueryRequest, ProjectTrust, ToolOutcome, INDEX_SCHEMA_VERSION, METRIC_VERSION,
+    UNASSIGNED_PROJECT_KEY,
 };
 
 fn ok_auth() -> Result<(), String> {
@@ -735,13 +736,14 @@ fn test_cross_hour_cross_midnight_parallel_spans_project_switches_and_diagnostic
             &mut d1,
             NormalizedEvent::ProjectTouch {
                 project: (*proj).to_string(),
+                project_trust: ProjectTrust::Explicit,
                 timestamp_ms: Some(late + i as i64 * 1000),
             },
         );
     }
     // Cross-midnight prompt & >15m idle gap split.
-    apply(&mut s1, &mut d1, NormalizedEvent::UserPrompt { timestamp_ms: late, dedup_key: Some("p1".into()) });
-    apply(&mut s1, &mut d1, NormalizedEvent::UserPrompt { timestamp_ms: early, dedup_key: Some("p2".into()) });
+    apply(&mut s1, &mut d1, NormalizedEvent::UserPrompt { timestamp_ms: late, source: "test", text_hash: None, dedup_key: Some("p1".into()) });
+    apply(&mut s1, &mut d1, NormalizedEvent::UserPrompt { timestamp_ms: early, source: "test", text_hash: None, dedup_key: Some("p2".into()) });
 
     for i in 0..4 {
         let ts = early + i * 20_000;
@@ -750,6 +752,7 @@ fn test_cross_hour_cross_midnight_parallel_spans_project_switches_and_diagnostic
             &mut d1,
             NormalizedEvent::ToolCall {
                 timestamp_ms: ts,
+                call_id: Some(format!("fc-{i}")),
                 tool_name: "exec_command".into(),
                 target_path_hash: None,
                 target_basename: None,
@@ -763,8 +766,9 @@ fn test_cross_hour_cross_midnight_parallel_spans_project_switches_and_diagnostic
             &mut d1,
             NormalizedEvent::ToolResult {
                 timestamp_ms: ts + 1000,
-                tool_name: "exec_command".into(),
-                is_error: true,
+                call_id: Some(format!("fc-{i}")),
+                tool_name: None,
+                outcome: ToolOutcome::Failed,
                 dedup_key: Some(format!("fr-{i}")),
             },
         );
@@ -776,6 +780,7 @@ fn test_cross_hour_cross_midnight_parallel_spans_project_switches_and_diagnostic
             &mut d1,
             NormalizedEvent::ToolCall {
                 timestamp_ms: ts,
+                call_id: Some(format!("rd-{i}")),
                 tool_name: "Read".into(),
                 target_path_hash: Some(42),
                 target_basename: Some("foo.rs".into()),
@@ -835,8 +840,8 @@ fn test_cross_hour_cross_midnight_parallel_spans_project_switches_and_diagnostic
     // Session 2 (Claude): overlaps Session 1 at `early..early+120_000`
     let mut s2 = SessionParserState::new("diag-2".to_string(), DataFidelity::TokensAndBehavior);
     let mut d2 = ChunkDelta::default();
-    apply(&mut s2, &mut d2, NormalizedEvent::UserPrompt { timestamp_ms: early, dedup_key: Some("cp1".into()) });
-    apply(&mut s2, &mut d2, NormalizedEvent::UserPrompt { timestamp_ms: early + 120_000, dedup_key: Some("cp2".into()) });
+    apply(&mut s2, &mut d2, NormalizedEvent::UserPrompt { timestamp_ms: early, source: "test", text_hash: None, dedup_key: Some("cp1".into()) });
+    apply(&mut s2, &mut d2, NormalizedEvent::UserPrompt { timestamp_ms: early + 120_000, source: "test", text_hash: None, dedup_key: Some("cp2".into()) });
     commit_chunk_atomic(
         &mut conn,
         "claude:diag-2",
@@ -989,6 +994,21 @@ fn test_metric_value_states_and_privacy_zero_pii() {
     let q_empty = query_profiling_index(&conn2, &db_path, &default_query("cursor", 7), false, false, true, None, None).unwrap();
     assert_eq!(q_empty.current.total_tokens.state, MetricValueState::MissingData);
     assert_eq!(q_empty.data_fidelity, DataFidelity::Empty);
+}
+
+#[test]
+fn test_discovered_total_files_used_while_indexing() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("progress_total.sqlite");
+    let conn = open_db(&db_path).unwrap();
+    set_state(&conn, "discovered_total_files", "618").unwrap();
+
+    let st_active = build_index_status(&conn, &db_path, true, false, true, None, None).unwrap();
+    assert_eq!(st_active.total_files, 618);
+    assert_eq!(st_active.indexed_files, 0);
+
+    let st_idle = build_index_status(&conn, &db_path, false, false, true, None, None).unwrap();
+    assert_eq!(st_idle.total_files, 0);
 }
 
 #[test]
@@ -1335,14 +1355,16 @@ fn audit_30_real_sessions_ground_truth() {
         }
     }
 
-    // Codex independent reference check (10 samples, plain + zst, tracking oversized >2MB lines and dup ordinals)
+    // Codex independent reference check (10 samples, plain + zst, tracking oversized >2MB lines, auto-injected, and dup ordinals)
     for f in &sample_codex {
         let mut r_tok_events = 0u64;
         let mut r_tools = 0u64;
         let mut r_prompts = 0u64;
         let mut r_oversized_u = 0u64;
         let mut r_dup_ord = 0u64;
+        let mut r_auto_injected = 0u64;
         let mut seen_ord = std::collections::HashSet::new();
+        let mut last_prompt: Option<(i64, u64, &str)> = None;
         let reader_box: Box<dyn BufRead> = if f.compressed {
             let file = fs::File::open(&f.path).unwrap();
             Box::new(BufReader::new(zstd::stream::read::Decoder::new(file).unwrap()))
@@ -1351,18 +1373,69 @@ fn audit_30_real_sessions_ground_truth() {
         };
         for line in reader_box.lines().map_while(Result::ok) {
             let is_over = line.len() > 2 * 1024 * 1024;
+            if is_over {
+                let plen = line.len().min(1024);
+                let pref = &line[..plen];
+                let is_u = pref.contains("\"response_item\"")
+                    && (pref.contains("\"type\":\"message\"") || pref.contains("\"type\": \"message\""))
+                    && (pref.contains("\"role\":\"user\"") || pref.contains("\"role\": \"user\""));
+                let is_auto = pref.contains("# AGENTS.md")
+                    || pref.contains("AGENTS.md instructions")
+                    || pref.contains("<environment_context>")
+                    || pref.contains("<INSTRUCTIONS>");
+                if is_u && !is_auto {
+                    r_oversized_u += 1;
+                    r_prompts += 1;
+                }
+                continue;
+            }
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
             let t = v.get("type").and_then(Value::as_str).unwrap_or("");
             let p = v.get("payload").unwrap_or(&Value::Null);
+            let ts_ms = antigravity_cockpit_tools_lib::profiling_index::codex_adapter::parse_rfc3339_or_epoch_ms(v.get("timestamp")).unwrap_or(f.mtime_ms);
+            let extract_txt = |pl: &Value| -> String {
+                if let Some(m) = pl.get("message").and_then(Value::as_str) { return m.to_string(); }
+                if let Some(c) = pl.get("content") {
+                    if let Some(s) = c.as_str() { return s.to_string(); }
+                    if let Some(arr) = c.as_array() {
+                        return arr.iter().filter_map(|x| x.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n");
+                    }
+                }
+                String::new()
+            };
             if t == "event_msg" && p.get("type").and_then(Value::as_str) == Some("token_count") {
                 r_tok_events += 1;
+            } else if t == "event_msg" && p.get("type").and_then(Value::as_str) == Some("user_message") {
+                let txt = extract_txt(p);
+                if antigravity_cockpit_tools_lib::profiling_index::codex_adapter::is_codex_auto_injected_user_text(&txt) {
+                    r_auto_injected += 1;
+                    continue;
+                }
+                if let Some(o) = v.get("ordinal").and_then(Value::as_u64) {
+                    if !seen_ord.insert(format!("up:{o}")) { r_dup_ord += 1; continue; }
+                }
+                let th = antigravity_cockpit_tools_lib::profiling_index::schema::hash_text_64(&txt);
+                if last_prompt.is_some_and(|(pts, ph, src)| src != "event_msg" && ph == th && (ts_ms - pts).abs() <= 5_000) {
+                    continue;
+                }
+                last_prompt = Some((ts_ms, th, "event_msg"));
+                r_prompts += 1;
             } else if t == "response_item" {
                 match p.get("type").and_then(Value::as_str).unwrap_or("") {
                     "message" if p.get("role").and_then(Value::as_str) == Some("user") => {
-                        if is_over { r_oversized_u += 1; }
-                        if let Some(o) = v.get("ordinal").and_then(Value::as_u64) {
-                            if !seen_ord.insert(o) { r_dup_ord += 1; continue; }
+                        let txt = extract_txt(p);
+                        if antigravity_cockpit_tools_lib::profiling_index::codex_adapter::is_codex_auto_injected_user_text(&txt) {
+                            r_auto_injected += 1;
+                            continue;
                         }
+                        if let Some(o) = v.get("ordinal").and_then(Value::as_u64) {
+                            if !seen_ord.insert(format!("msg_u:{o}")) { r_dup_ord += 1; continue; }
+                        }
+                        let th = antigravity_cockpit_tools_lib::profiling_index::schema::hash_text_64(&txt);
+                        if last_prompt.is_some_and(|(pts, ph, src)| src != "response_item" && ph == th && (ts_ms - pts).abs() <= 5_000) {
+                            continue;
+                        }
+                        last_prompt = Some((ts_ms, th, "response_item"));
                         r_prompts += 1;
                     }
                     "function_call" | "custom_tool_call" => r_tools += 1,
@@ -1378,9 +1451,9 @@ fn audit_30_real_sessions_ground_truth() {
             )
             .unwrap_or((0, 0, 0));
         let ok = r_tools == d_tools && r_prompts == d_prompts && (r_tok_events == 0 || d_tot > 0);
-        println!("  codex   {:<42} size={:>6.1}MB zst={} db_tok={:>11} tok_ev={:>4} ref_tools={:>4} db_tools={:>4} ref_up={:>3} db_up={:>3} over2m_u={} dup_ord={} {}",
+        println!("  codex   {:<42} size={:>6.1}MB zst={} db_tok={:>11} tok_ev={:>4} ref_tools={:>4} db_tools={:>4} ref_up={:>3} db_up={:>3} auto_skip={} over2m_u={} dup_ord={} {}",
             &f.file_key[..f.file_key.len().min(42)], f.size as f64 / 1e6, f.compressed as u8, d_tot, r_tok_events, r_tools, d_tools, r_prompts, d_prompts,
-            r_oversized_u, r_dup_ord,
+            r_auto_injected, r_oversized_u, r_dup_ord,
             if ok { "OK" } else { "DIFF" });
         if !ok {
             mismatches.push(format!("codex {} tools={} vs {} prompts={} vs {} over2m_u={} dup_ord={} tok_ev={} db_tok={}", f.file_key, r_tools, d_tools, r_prompts, d_prompts, r_oversized_u, r_dup_ord, r_tok_events, d_tot));
@@ -1581,3 +1654,414 @@ fn bench_real_local_dirs() {
     }
 }
 
+
+// =========================================================================
+// M2.1-A Boundary & Consistency Acceptance Tests (CI-enabled)
+// =========================================================================
+
+#[test]
+fn test_m21a_cross_window_long_session_reconciliation() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("m21a_cross_window.sqlite");
+    let mut conn = open_db(&db_path).unwrap();
+    let today = Local::now().date_naive();
+    let d_40 = Local
+        .from_local_datetime(&(today - ChronoDuration::days(40)).and_hms_opt(12, 0, 0).unwrap())
+        .unwrap()
+        .timestamp_millis();
+    let d_10 = Local
+        .from_local_datetime(&(today - ChronoDuration::days(10)).and_hms_opt(12, 0, 0).unwrap())
+        .unwrap()
+        .timestamp_millis();
+    let d_1 = Local
+        .from_local_datetime(&(today - ChronoDuration::days(1)).and_hms_opt(12, 0, 0).unwrap())
+        .unwrap()
+        .timestamp_millis();
+
+    let mut st = SessionParserState::new("long-s1".into(), DataFidelity::TokensAndBehavior);
+    let mut delta = ChunkDelta::default();
+    apply_event(&mut st, &mut delta, NormalizedEvent::ProjectTouch { project: "alpha".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(d_40) }, &[]);
+    // 40d ago: 900 tokens, 20 turns, 2 MCP, 1 test, 1 compaction
+    apply_event(&mut st, &mut delta, NormalizedEvent::TokenUsage { timestamp_ms: d_40, model: "claude-sonnet-4-5".into(), input_tokens: 900, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("u40".into()) }, &[]);
+    for i in 0..20 {
+        apply_event(&mut st, &mut delta, NormalizedEvent::AssistantTurn { timestamp_ms: d_40 + i * 1000, model: Some("claude-sonnet-4-5".into()), dedup_key: Some(format!("t40-{i}")) }, &[]);
+    }
+    apply_event(&mut st, &mut delta, NormalizedEvent::ToolCall { timestamp_ms: d_40 + 500, call_id: Some("m40-1".into()), tool_name: "mcp__fs__read".into(), target_path_hash: None, target_basename: None, is_test_command: false, is_doc_target: false, dedup_key: Some("m40-1".into()) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::ToolCall { timestamp_ms: d_40 + 600, call_id: Some("m40-2".into()), tool_name: "mcp__fs__list".into(), target_path_hash: None, target_basename: None, is_test_command: false, is_doc_target: false, dedup_key: Some("m40-2".into()) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::Compaction { timestamp_ms: d_40 + 700, dedup_key: Some("cp40".into()) }, &[]);
+
+    // 10d ago (inside 30d window, outside 7d window): 200 tokens, 3 turns
+    apply_event(&mut st, &mut delta, NormalizedEvent::TokenUsage { timestamp_ms: d_10, model: "claude-sonnet-4-5".into(), input_tokens: 200, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("u10".into()) }, &[]);
+    for i in 0..3 {
+        apply_event(&mut st, &mut delta, NormalizedEvent::AssistantTurn { timestamp_ms: d_10 + i * 1000, model: Some("claude-sonnet-4-5".into()), dedup_key: Some(format!("t10-{i}")) }, &[]);
+    }
+
+    // 1d ago (inside 7d window): 100 tokens, 2 turns, 1 MCP, 1 test, 1 doc
+    apply_event(&mut st, &mut delta, NormalizedEvent::TokenUsage { timestamp_ms: d_1, model: "claude-sonnet-4-5".into(), input_tokens: 100, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("u1".into()) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::AssistantTurn { timestamp_ms: d_1 + 100, model: Some("claude-sonnet-4-5".into()), dedup_key: Some("t1-0".into()) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::AssistantTurn { timestamp_ms: d_1 + 200, model: Some("claude-sonnet-4-5".into()), dedup_key: Some("t1-1".into()) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::ToolCall { timestamp_ms: d_1 + 300, call_id: Some("m1".into()), tool_name: "mcp__gh__get".into(), target_path_hash: None, target_basename: None, is_test_command: false, is_doc_target: false, dedup_key: Some("m1".into()) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::ToolCall { timestamp_ms: d_1 + 400, call_id: Some("cmd1".into()), tool_name: "Bash".into(), target_path_hash: None, target_basename: None, is_test_command: true, is_doc_target: false, dedup_key: Some("cmd1".into()) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::ToolCall { timestamp_ms: d_1 + 500, call_id: Some("ed1".into()), tool_name: "Edit".into(), target_path_hash: None, target_basename: None, is_test_command: false, is_doc_target: true, dedup_key: Some("ed1".into()) }, &[]);
+
+    commit_chunk_atomic(&mut conn, "claude_manager:long-s1", "claude_manager", "long-s1.jsonl", 10, d_1 + 500, false, 10, 10, "a", "complete", None, true, &st, &delta, &ok_auth).unwrap();
+
+    for (days, exp_tok, exp_turns, exp_mcp, exp_comp, exp_test, exp_doc, exp_cross) in [
+        (7u32, 100u64, 2u64, 1u64, 0u64, 1u64, 1u64, true),
+        (30u32, 300u64, 5u64, 1u64, 0u64, 1u64, 1u64, true),
+        (90u32, 1200u64, 25u64, 3u64, 1u64, 1u64, 1u64, false),
+    ] {
+        let q = query_profiling_index(&conn, &db_path, &default_query("claude_manager", days), false, false, true, None, None).unwrap();
+        assert_eq!(q.current.total_tokens.value, Some(exp_tok), "days={days}");
+        assert_eq!(q.current.turns.value, Some(exp_turns), "days={days}");
+        assert_eq!(q.current.mcp_calls.value, Some(exp_mcp), "days={days}");
+        assert_eq!(q.by_agent[0].mcp_calls, exp_mcp, "by_agent mcp must match card days={days}");
+        assert_eq!(q.current.compaction_count.value, Some(exp_comp), "days={days}");
+        assert_eq!(q.current.tests_run.value, Some(exp_test), "days={days}");
+        assert_eq!(q.current.docs_written.value, Some(exp_doc), "days={days}");
+        assert_eq!(q.current.short_sessions.value.unwrap() + q.current.long_sessions.value.unwrap(), q.current.sessions.value.unwrap());
+        assert_eq!(q.top_sessions[0].total_tokens, exp_tok, "top_session window tokens must equal window total");
+        assert_eq!(q.top_sessions[0].lifetime_total_tokens, 1200, "lifetime tokens preserved");
+        assert_eq!(q.top_sessions[0].is_cross_window, exp_cross);
+        assert_eq!(q.current.median_turns_per_session.value, Some(exp_turns as f64));
+        assert_eq!(q.current.median_tokens_per_session.value, Some(exp_tok as f64));
+    }
+}
+
+#[test]
+fn test_m21a_single_session_multi_project_multi_model_filter() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("m21a_model_filter.sqlite");
+    let mut conn = open_db(&db_path).unwrap();
+    let now = Utc::now().timestamp_millis() - 3600_000;
+
+    // Reproduces expert's exact scenario: Model A calls 1 MCP tool, Model B calls 9 MCP tools.
+    let mut st = SessionParserState::new("mm-1".into(), DataFidelity::TokensAndBehavior);
+    let mut delta = ChunkDelta::default();
+    apply_event(&mut st, &mut delta, NormalizedEvent::ProjectTouch { project: "proj-a".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(now) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::ModelSwitch { model: "model-a".into(), timestamp_ms: Some(now) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::TokenUsage { timestamp_ms: now + 100, model: "model-a".into(), input_tokens: 1000, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("ua".into()) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::ToolCall { timestamp_ms: now + 200, call_id: Some("a1".into()), tool_name: "mcp__a__op".into(), target_path_hash: None, target_basename: None, is_test_command: false, is_doc_target: false, dedup_key: Some("a1".into()) }, &[]);
+
+    apply_event(&mut st, &mut delta, NormalizedEvent::ProjectTouch { project: "proj-b".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(now + 10_000) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::ModelSwitch { model: "model-b".into(), timestamp_ms: Some(now + 10_000) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::TokenUsage { timestamp_ms: now + 10_100, model: "model-b".into(), input_tokens: 9000, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("ub".into()) }, &[]);
+    for i in 0..9 {
+        apply_event(&mut st, &mut delta, NormalizedEvent::ToolCall { timestamp_ms: now + 10_200 + i * 100, call_id: Some(format!("b{i}")), tool_name: "mcp__b__op".into(), target_path_hash: None, target_basename: None, is_test_command: false, is_doc_target: false, dedup_key: Some(format!("b{i}")) }, &[]);
+    }
+    commit_chunk_atomic(&mut conn, "codex:mm-1", "codex", "mm-1.jsonl", 10, now + 12_000, false, 10, 10, "a", "complete", None, true, &st, &delta, &ok_auth).unwrap();
+
+    // Filter ONLY model-a -> tool_calls MUST be 1, mcp_calls MUST be 1, by_tool_category MUST sum to 1!
+    let qa = query_profiling_index(
+        &conn,
+        &db_path,
+        &ProfilingQueryRequest { agent_id: "all".into(), range_days: 7, project: None, model: Some("model-a".into()) },
+        false, false, true, None, None,
+    ).unwrap();
+    assert_eq!(qa.current.tool_calls.value, Some(1));
+    assert_eq!(qa.current.mcp_calls.value, Some(1));
+    assert_eq!(qa.by_tool_category.iter().map(|t| t.calls).sum::<u64>(), 1);
+    assert_eq!(qa.by_agent[0].mcp_calls, 1);
+    assert_eq!(qa.current.total_tokens.value, Some(1000));
+    assert_eq!(qa.current.distinct_projects.value, Some(1));
+    assert_eq!(qa.current.project_switches.value, Some(0));
+
+    // Also add a diagnostic owned by model-b and assert filtering model-a excludes it.
+    conn.execute(
+        "INSERT INTO file_diagnostics (id, file_key, agent_id, session_id, project, model, kind, severity, detected_at_ms, count, evidence_json)
+         VALUES ('diag-b', 'codex:mm-1', 'codex', 'mm-1', 'proj-b', 'model-b', 'repeated_failure', 'err', ?1, 3, '{}')",
+        params![now + 11_000],
+    ).unwrap();
+    let qa2 = query_profiling_index(
+        &conn,
+        &db_path,
+        &ProfilingQueryRequest { agent_id: "all".into(), range_days: 7, project: None, model: Some("model-a".into()) },
+        false, false, true, None, None,
+    ).unwrap();
+    assert_eq!(qa2.total_diagnostics_count, 0);
+    assert_eq!(qa2.diagnostics.len(), 0);
+}
+
+#[test]
+fn test_m21a_user_prompt_dedup_and_auto_injected_filtering() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("m21a_prompts.sqlite");
+    let mut conn = open_db(&db_path).unwrap();
+    let now = Utc::now().timestamp_millis() - 3600_000;
+
+    // Codex: auto-injected `# AGENTS.md` & `<environment_context>` filtered,
+    // identical prompt emitted via BOTH `event_msg.user_message` and `response_item.message(role=user)` counted ONCE!
+    let codex_root = tmp.path().join(".codex");
+    let cf = codex_root.join("sessions/2026/01/01/rollout-2026-01-01-dup.jsonl");
+    let codex_lines = vec![
+        serde_json::json!({"timestamp": rfc3339(now), "type": "session_meta", "payload": {"id": "dup", "cwd": "c:/Projects/alpha"}}).to_string(),
+        serde_json::json!({"timestamp": rfc3339(now + 100), "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "# AGENTS.md instructions for repo"}]}}).to_string(),
+        serde_json::json!({"timestamp": rfc3339(now + 200), "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>win</environment_context>"}]}}).to_string(),
+        serde_json::json!({"timestamp": rfc3339(now + 1000), "type": "event_msg", "ordinal": 10, "payload": {"type": "user_message", "message": "fix the build error"}}).to_string(),
+        serde_json::json!({"timestamp": rfc3339(now + 1200), "type": "response_item", "ordinal": 11, "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "fix the build error"}]}}).to_string(),
+    ];
+    write_text(&cf, &(codex_lines.join("\n") + "\n"));
+    for f in discover_codex_files_in_root(&codex_root) {
+        index_codex_file(&mut conn, &f, ChunkBudget::oneshot(), &[], &ok_auth).unwrap();
+    }
+    let qc = query_profiling_index(&conn, &db_path, &default_query("codex", 7), false, false, true, None, None).unwrap();
+    assert_eq!(qc.current.prompts.value, Some(1));
+
+    // Claude: `custom-title` without `timestamp` must NOT stamp `ended_at_ms` with `file.mtime_ms`,
+    // and `isMeta` / `<local-command-stdout>` must be skipped!
+    let claude_root = tmp.path().join(".claude");
+    let clf = claude_root.join("projects/C--Projects-alpha/old-cl.jsonl");
+    let old_ts = now - 100 * 86_400_000;
+    let cl_lines = vec![
+        serde_json::json!({"type": "user", "sessionId": "old-cl", "uuid": "u1", "timestamp": rfc3339(old_ts), "cwd": "c:/Projects/alpha", "message": {"role": "user", "content": "real prompt"}}).to_string(),
+        serde_json::json!({"type": "user", "sessionId": "old-cl", "uuid": "u2", "isMeta": true, "timestamp": rfc3339(old_ts + 100), "message": {"role": "user", "content": "meta prompt"}}).to_string(),
+        serde_json::json!({"type": "user", "sessionId": "old-cl", "uuid": "u3", "timestamp": rfc3339(old_ts + 200), "message": {"role": "user", "content": "<local-command-stdout>ok</local-command-stdout>"}}).to_string(),
+        serde_json::json!({"type": "custom-title", "sessionId": "old-cl", "customTitle": "Old Session"}).to_string(),
+    ];
+    write_text(&clf, &(cl_lines.join("\n") + "\n"));
+    for f in discover_claude_files_in_root(&claude_root) {
+        index_claude_file(&mut conn, &f, ChunkBudget::oneshot(), &[], &ok_auth).unwrap();
+    }
+    let (cl_end, cl_prompts): (i64, i64) = conn
+        .query_row("SELECT ended_at_ms, user_prompts FROM profile_sessions WHERE file_key = 'claude_manager:old-cl'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(cl_prompts, 1);
+    assert!((cl_end - old_ts).abs() < 5_000, "custom-title without timestamp must not bump ended_at_ms to mtime");
+}
+
+#[test]
+fn test_m21a_tool_cross_midnight_and_outcome_coverage() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("m21a_cross_day_tool.sqlite");
+    let mut conn = open_db(&db_path).unwrap();
+    let d0 = Local::now().date_naive() - ChronoDuration::days(2);
+    let t_2359 = Local.from_local_datetime(&d0.and_hms_opt(23, 59, 0).unwrap()).unwrap().timestamp_millis();
+    let t_0001 = Local.from_local_datetime(&(d0 + ChronoDuration::days(1)).and_hms_opt(0, 1, 0).unwrap()).unwrap().timestamp_millis();
+    let day0 = format!("{:04}-{:02}-{:02}", d0.year(), d0.month(), d0.day());
+
+    // Simulate Claude tool_use at 23:59 -> tool_result error at 00:01 across midnight
+    // + one unknown outcome + one success across 3 calls => 1 fail / 2 known = 50% known error rate, 66.7% coverage!
+    let mut st = SessionParserState::new("xd-1".into(), DataFidelity::TokensAndBehavior);
+    let mut delta = ChunkDelta::default();
+    apply_event(&mut st, &mut delta, NormalizedEvent::ModelSwitch { model: "claude-sonnet-4-5".into(), timestamp_ms: Some(t_2359) }, &[]);
+    for i in 0..3 {
+        apply_event(&mut st, &mut delta, NormalizedEvent::ToolCall { timestamp_ms: t_2359 + i * 1000, call_id: Some(format!("c{i}")), tool_name: "Bash".into(), target_path_hash: None, target_basename: None, is_test_command: false, is_doc_target: false, dedup_key: Some(format!("tc{i}")) }, &[]);
+    }
+    // Simulate chunk checkpoint/restore mid-flight before results arrive!
+    let saved = serde_json::to_string(&st).unwrap();
+    let mut st2: SessionParserState = serde_json::from_str(&saved).unwrap();
+    apply_event(&mut st2, &mut delta, NormalizedEvent::ToolResult { timestamp_ms: t_0001, call_id: Some("c0".into()), tool_name: None, outcome: ToolOutcome::Failed, dedup_key: Some("tr0".into()) }, &[]);
+    apply_event(&mut st2, &mut delta, NormalizedEvent::ToolResult { timestamp_ms: t_0001 + 1000, call_id: Some("c1".into()), tool_name: None, outcome: ToolOutcome::Succeeded, dedup_key: Some("tr1".into()) }, &[]);
+    apply_event(&mut st2, &mut delta, NormalizedEvent::ToolResult { timestamp_ms: t_0001 + 2000, call_id: Some("c2".into()), tool_name: None, outcome: ToolOutcome::Unknown, dedup_key: Some("tr2".into()) }, &[]);
+    commit_chunk_atomic(&mut conn, "claude_manager:xd-1", "claude_manager", "xd.jsonl", 10, t_0001 + 2000, false, 10, 6, "a", "complete", None, true, &st2, &delta, &ok_auth).unwrap();
+
+    // Error must be attributed to call day (`day0`) and real tool (`Bash`, category `command`), NOT `other`!
+    let (cat, calls, succ, errs): (String, i64, i64, i64) = conn
+        .query_row("SELECT tool_category, calls, succeeded, errors FROM file_tool_rollups WHERE file_key = 'claude_manager:xd-1' AND day = ?1", [&day0], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap();
+    assert_eq!(cat, "command");
+    assert_eq!((calls, succ, errs), (3, 1, 1));
+
+    let q = query_profiling_index(&conn, &db_path, &default_query("claude_manager", 7), false, false, true, None, None).unwrap();
+    assert_eq!(q.current.tool_calls.value, Some(3));
+    assert_eq!(q.current.tool_succeeded.value, Some(1));
+    assert_eq!(q.current.tool_errors.value, Some(1));
+    assert_eq!(q.current.tool_unknown.value, Some(1));
+    assert!((q.current.tool_error_rate_pct.value.unwrap() - 50.0).abs() < 0.01);
+    assert!((q.current.tool_outcome_coverage_pct.value.unwrap() - (200.0 / 3.0)).abs() < 0.05);
+}
+
+#[test]
+fn test_m21a_pricing_status_and_provider_cache_rules() {
+    use antigravity_cockpit_tools_lib::profiling_index::pricing::{estimate_cost_breakdown, resolve_model_pricing};
+
+    // Unknown model must be Unpriced (never free)
+    let p_unk = resolve_model_pricing("gpt-6.1-sol", None);
+    assert_eq!(p_unk.status, PricingStatus::Unpriced);
+    let b_unk = estimate_cost_breakdown("gpt-6.1-sol", None, 1_000_000, 0, 0, 0, 0);
+    assert_eq!(b_unk.unpriced_tokens, 1_000_000);
+    assert_eq!(b_unk.free_tokens, 0);
+
+    // Explicit `:free` suffix must be ExplicitFree
+    let p_free = resolve_model_pricing("deepseek/r1:free", None);
+    assert_eq!(p_free.status, PricingStatus::ExplicitFree);
+    let b_free = estimate_cost_breakdown("deepseek/r1:free", None, 500_000, 0, 0, 0, 0);
+    assert_eq!(b_free.free_tokens, 500_000);
+
+    // Vendor-specific cache write multipliers: Anthropic = 1.25x, OpenAI = 1.0x (NO surcharge)
+    let p_claude = resolve_model_pricing("claude-sonnet-4-5", None);
+    let p_openai = resolve_model_pricing("gpt-5", None);
+    assert_eq!(p_claude.cache_write_multiplier, Some(1.25));
+    assert_eq!(p_openai.cache_write_multiplier, Some(1.0));
+}
+
+#[test]
+fn test_m21a_project_trust_workspace_db_and_subdir_folding() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("m21a_proj.sqlite");
+    let mut conn = open_db(&db_path).unwrap();
+    let now = Utc::now().timestamp_millis() - 3600_000;
+
+    // 1) AGY workspace_db mapping via `conversation_summaries.db`
+    let ag_root = tmp.path().join(".gemini/antigravity");
+    fs::create_dir_all(&ag_root).unwrap();
+    let sum_db = ag_root.join("conversation_summaries.db");
+    let sc = Connection::open(&sum_db).unwrap();
+    sc.execute_batch("CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT);").unwrap();
+    sc.execute("INSERT INTO conversation_summaries VALUES ('conv-ws1', '[\"file:///c%3A/Projects/my-app\"]')", []).unwrap();
+    drop(sc);
+    let tr = ag_root.join("brain/conv-ws1/.system_generated/logs/transcript.jsonl");
+    write_text(&tr, &(sample_agy_lines(now, "gemini-2.5-pro").join("\n") + "\n"));
+    for f in discover_antigravity_transcripts_in_root(&ag_root) {
+        index_antigravity_file(&mut conn, &f, ChunkBudget::oneshot(), &[], &ok_auth).unwrap();
+    }
+
+    // 2) Claude subdir folding: `cd` into `/Game/Assets/textures` stays in `songsong-charge`!
+    let cl_root = tmp.path().join(".claude");
+    let clf = cl_root.join("projects/C--Projects-songsong-charge/s1.jsonl");
+    let lines = vec![
+        serde_json::json!({"type": "user", "sessionId": "s1", "uuid": "u1", "timestamp": rfc3339(now), "cwd": "c:/Projects/songsong-charge", "message": {"role": "user", "content": "start"}}).to_string(),
+        serde_json::json!({"type": "user", "sessionId": "s1", "uuid": "u2", "timestamp": rfc3339(now + 1000), "cwd": "c:/Projects/songsong-charge/Game/Assets/textures", "message": {"role": "user", "content": "check tex"}}).to_string(),
+    ];
+    write_text(&clf, &(lines.join("\n") + "\n"));
+    for f in discover_claude_files_in_root(&cl_root) {
+        index_claude_file(&mut conn, &f, ChunkBudget::oneshot(), &[], &ok_auth).unwrap();
+    }
+
+    // 3) Unassigned session stays visible under `__unassigned__`
+    let mut st_un = SessionParserState::new("un-1".into(), DataFidelity::TokensAndBehavior);
+    let mut d_un = ChunkDelta::default();
+    apply_event(&mut st_un, &mut d_un, NormalizedEvent::TokenUsage { timestamp_ms: now, model: "gpt-5".into(), input_tokens: 500, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("un".into()) }, &[]);
+    commit_chunk_atomic(&mut conn, "codex:un-1", "codex", "un.jsonl", 10, now, false, 10, 1, "a", "complete", None, true, &st_un, &d_un, &ok_auth).unwrap();
+
+    let q_agy = query_profiling_index(&conn, &db_path, &default_query("antigravity", 7), false, false, true, None, None).unwrap();
+    assert_eq!(q_agy.current.distinct_projects.value, Some(1));
+    assert_eq!(q_agy.by_project[0].project, "my-app");
+    assert_eq!(q_agy.by_project[0].project_trust, ProjectTrust::WorkspaceDb);
+
+    let q_cl = query_profiling_index(&conn, &db_path, &default_query("claude_manager", 7), false, false, true, None, None).unwrap();
+    assert_eq!(q_cl.current.distinct_projects.value, Some(1));
+    assert_eq!(q_cl.by_project[0].project, "songsong-charge");
+
+    let q_all = query_profiling_index(&conn, &db_path, &default_query("all", 7), false, false, true, None, None).unwrap();
+    assert!(q_all.by_project.iter().any(|p| p.project == UNASSIGNED_PROJECT_KEY && p.is_unassigned && p.tokens == 500));
+    assert_eq!(q_all.current.unassigned_project_tokens, 500);
+}
+
+#[test]
+fn test_m21a_history_gap_split_and_pause_window_middle_gap() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("m21a_gap.sqlite");
+    let mut conn = open_db(&db_path).unwrap();
+    let now = Utc::now().timestamp_millis();
+
+    // Earliest record is 43 days ago inside a 90-day query -> previous_missing_days MUST be 90 (capped at range_days),
+    // and current_leading_empty_days MUST be ~47 (NOT "上期缺 137 天"!).
+    let t_43 = now - 43 * 86_400_000;
+    let mut st = SessionParserState::new("g1".into(), DataFidelity::TokensAndBehavior);
+    let mut d = ChunkDelta::default();
+    apply_event(&mut st, &mut d, NormalizedEvent::UserPrompt { timestamp_ms: t_43, source: "test", text_hash: None, dedup_key: Some("gp1".into()) }, &[]);
+    commit_chunk_atomic(&mut conn, "antigravity:g1", "antigravity", "g1.jsonl", 10, t_43, false, 10, 1, "a", "complete", None, true, &st, &d, &ok_auth).unwrap();
+
+    let q90 = query_profiling_index(&conn, &db_path, &default_query("antigravity", 90), false, false, true, None, None).unwrap();
+    assert!(!q90.growth.previous_window_covered);
+    assert_eq!(q90.growth.previous_missing_days, 90);
+    assert!(q90.growth.current_leading_empty_days >= 45 && q90.growth.current_leading_empty_days <= 48);
+
+    // Add an anchor 200d ago AND a pause window in the middle of the previous 90d period -> must block growth claim!
+    let t_200 = now - 200 * 86_400_000;
+    let mut st2 = SessionParserState::new("g2".into(), DataFidelity::TokensAndBehavior);
+    let mut d2 = ChunkDelta::default();
+    apply_event(&mut st2, &mut d2, NormalizedEvent::UserPrompt { timestamp_ms: t_200, source: "test", text_hash: None, dedup_key: Some("gp2".into()) }, &[]);
+    commit_chunk_atomic(&mut conn, "antigravity:g2", "antigravity", "g2.jsonl", 10, t_200, false, 10, 1, "a", "complete", None, true, &st2, &d2, &ok_auth).unwrap();
+
+    record_consent_paused(&conn, now - 120 * 86_400_000).unwrap();
+    record_consent_resumed(&conn, now - 110 * 86_400_000).unwrap();
+    let q90_paused = query_profiling_index(&conn, &db_path, &default_query("antigravity", 90), false, false, true, None, None).unwrap();
+    assert!(!q90_paused.growth.previous_window_covered);
+    assert!(q90_paused.growth.has_pause_gap_in_previous);
+}
+
+#[test]
+fn test_m21a_schema_v1_to_v2_upgrade_preserves_consent_pause_windows() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("m21a_upgrade.sqlite");
+    {
+        let raw = Connection::open(&db_path).unwrap();
+        raw.execute_batch(
+            "CREATE TABLE profile_index_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO profile_index_state VALUES ('index_schema_version', '1');
+             INSERT INTO profile_index_state VALUES ('metric_version', '1');
+             INSERT INTO profile_index_state VALUES ('verified_recent_days', '90');
+             CREATE TABLE consent_pause_windows (id INTEGER PRIMARY KEY AUTOINCREMENT, paused_from_ms INTEGER NOT NULL, resumed_at_ms INTEGER);
+             INSERT INTO consent_pause_windows(paused_from_ms, resumed_at_ms) VALUES (1000, 2000);
+             CREATE TABLE profile_sessions (file_key TEXT PRIMARY KEY);",
+        ).unwrap();
+    }
+    let conn = open_db(&db_path).unwrap();
+    let schema_ver: String = conn.query_row("SELECT value FROM profile_index_state WHERE key = 'index_schema_version'", [], |r| r.get(0)).unwrap();
+    assert_eq!(schema_ver, INDEX_SCHEMA_VERSION.to_string());
+    let windows = load_pause_windows(&conn).unwrap();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].paused_from_ms, 1000);
+    assert_eq!(windows[0].resumed_at_ms, Some(2000));
+    // Verify new v2 column exists on `file_tool_rollups`
+    let has_model_col: bool = conn
+        .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('file_tool_rollups') WHERE name = 'model')", [], |r| r.get(0))
+        .unwrap();
+    assert!(has_model_col);
+}
+
+#[test]
+fn test_m21a_codex_child_thread_preserves_unique_session_id_and_parent() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("m21a_codex_child.sqlite");
+    let mut conn = open_db(&db_path).unwrap();
+    let now = Utc::now().timestamp_millis() - 3600_000;
+    let parent_id = "01a1334b-869b-78f3-b381-ff17a902c5fb";
+    let child_id = "01a14235-4a78-7e93-8a75-c3404bcfdf65";
+
+    let codex_root = tmp.path().join(".codex");
+    let child_file = codex_root.join(format!(
+        "sessions/2026/10/15/rollout-2026-10-15T20-55-51-{parent_id}_{child_id}.jsonl"
+    ));
+    let parent_file = codex_root.join(format!(
+        "sessions/2026/10/12/rollout-2026-10-12T23-25-50-{parent_id}.jsonl"
+    ));
+
+    write_text(
+        &parent_file,
+        &(sample_codex_lines(now - 10_000, parent_id, "c:/Projects/songsong-shift", "gpt-5").join("\n") + "\n"),
+    );
+    // Child rollout intentionally carries `parent_id` inside `session_meta.payload.id` without `parent_thread_id`.
+    write_text(
+        &child_file,
+        &(sample_codex_lines(now, parent_id, "c:/Projects/songsong-shift", "gpt-5").join("\n") + "\n"),
+    );
+
+    let files = discover_codex_files_in_root(&codex_root);
+    assert_eq!(files.len(), 2);
+    for f in &files {
+        index_codex_file(&mut conn, f, ChunkBudget::oneshot(), &[], &ok_auth).unwrap();
+    }
+
+    let (distinct_fk, distinct_sid): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(DISTINCT file_key), COUNT(DISTINCT session_id) FROM profile_sessions WHERE agent_id = 'codex'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(distinct_fk, 2);
+    assert_eq!(distinct_sid, 2, "child thread must not overwrite session_id with parent id");
+
+    let (c_sid, c_parent): (String, Option<String>) = conn
+        .query_row(
+            "SELECT session_id, parent_session_id FROM profile_sessions WHERE file_key = ?1",
+            [format!("codex:{child_id}")],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(c_sid, child_id);
+    assert_eq!(c_parent.as_deref(), Some(parent_id));
+}

@@ -54,8 +54,11 @@ function formatDiagnosticSuggestion(kind: string): string {
       return '高轮次长会话，可考虑适时开启新会话以降低缓存读取成本。';
     case 'high_abort_rate':
       return '主动中止偏多，建议在首条指令明确约束范围与验收条件。';
+    case 'compaction_heavy':
     case 'frequent_compaction':
       return '上下文频繁压缩可能丢失早期细节，建议按阶段拆分任务。';
+    case 'high_cost_low_interaction':
+      return '少量指令触发了较大 Token 消耗，建议确认是否携带了过大上下文。';
     default:
       return '点击查看对应会话与统计证据，自行判断是否需要优化。';
   }
@@ -363,11 +366,43 @@ export function OverviewProfileTab({
     };
   }, [distItems, palette, seriesColors]);
 
-  const cacheReadShare = useMemo(() => {
-    const cr = data.current.cacheReadTokens.value ?? 0;
-    const tot = data.current.totalTokens.value ?? 0;
-    return tot > 0 ? (cr / tot) * 100 : null;
-  }, [data.current.cacheReadTokens.value, data.current.totalTokens.value]);
+  const hasSessions = (data.current.sessions.value ?? 0) > 0;
+  const hasTrendData = useMemo(() => {
+    return curPts.some((p) => {
+      if (trendMode === 'tokens') return p.totalTokens > 0;
+      if (trendMode === 'sessions') return p.sessions > 0;
+      if (trendMode === 'prompts') return p.prompts > 0;
+      return p.estimatedUsd > 0;
+    });
+  }, [curPts, trendMode]);
+
+  const overviewDiagnostics = useMemo(() => {
+    const picked: typeof data.diagnostics = [];
+    const seenKindHeadline = new Set<string>();
+    const seenKinds = new Set<string>();
+    // Prefer distinct diagnostic kinds first so Overview highlights broader issues
+    for (const d of data.diagnostics) {
+      if (picked.length >= 3) break;
+      if (!seenKinds.has(d.kind)) {
+        picked.push(d);
+        seenKinds.add(d.kind);
+        seenKindHeadline.add(`${d.kind}|${d.agentId}|${d.count}`);
+      }
+    }
+    if (picked.length < 3) {
+      for (const d of data.diagnostics) {
+        if (picked.length >= 3) break;
+        const sig = `${d.kind}|${d.agentId}|${d.count}`;
+        if (!picked.includes(d) && !seenKindHeadline.has(sig)) {
+          picked.push(d);
+          seenKindHeadline.add(sig);
+        }
+      }
+    }
+    return picked;
+  }, [data.diagnostics]);
+
+  const cacheHitRate = data.current.cacheHitPct.value;
 
   const handleTrendClick = (params: { dataIndex?: number }) => {
     const idx = params.dataIndex;
@@ -449,8 +484,8 @@ export function OverviewProfileTab({
           metric={data.current.totalTokens}
           format="tokens"
           subText={
-            cacheReadShare !== null
-              ? `缓存读取 ${cacheReadShare.toFixed(1)}% · 输入 ${formatTokensSafe(data.current.inputTokens.value)} · 输出 ${formatTokensSafe((data.current.outputTokens.value ?? 0) + (data.current.thinkingTokens.value ?? 0))}`
+            hasSessions && cacheHitRate !== null
+              ? `缓存 ${cacheHitRate.toFixed(1)}% · 输入 ${formatTokensSafe(data.current.inputTokens.value)} · 输出 ${formatTokensSafe((data.current.outputTokens.value ?? 0) + (data.current.thinkingTokens.value ?? 0))}`
               : undefined
           }
           delta={data.growth.previousWindowCovered ? data.growth.totalTokens : undefined}
@@ -464,14 +499,18 @@ export function OverviewProfileTab({
             <span className="oc-kpi-label">工具调用</span>
             <MetricCredibilityBadge credibility={data.current.toolCalls.credibility} />
           </div>
-          <div className="oc-sec-val" title={`精确调用：${formatExactInt(data.current.toolCalls.value)}`}>
-            {data.current.toolCalls.value !== null
+          <div
+            className={`oc-sec-val${!hasSessions || data.current.toolCalls.value === null ? ' is-muted' : ''}`}
+            title={hasSessions ? `精确调用：${formatExactInt(data.current.toolCalls.value)}` : undefined}
+          >
+            {hasSessions && data.current.toolCalls.value !== null
               ? formatExactInt(data.current.toolCalls.value)
               : '—'}
           </div>
           <span className="oc-sec-sub">
-            均值 {(data.current.avgToolCallsPerPrompt.value ?? 0).toFixed(1)} 次/指令 · 报错{' '}
-            {formatPctSafe(data.current.toolErrorRatePct.value ?? 0, 1)}
+            {hasSessions
+              ? `均值 ${(data.current.avgToolCallsPerPrompt.value ?? 0).toFixed(1)} 次/指令 · 报错 ${formatPctSafe(data.current.toolErrorRatePct.value ?? 0, 1)}`
+              : '当前范围暂无已索引记录'}
           </span>
         </button>
 
@@ -481,14 +520,16 @@ export function OverviewProfileTab({
             <MetricCredibilityBadge credibility={data.current.estimatedUsd.credibility} />
           </div>
           <div
-            className="oc-sec-val is-warn"
+            className={`oc-sec-val${!hasSessions || data.current.estimatedUsd.value === null ? ' is-muted' : ' is-warn'}`}
             title="按内置公开 API 单价表估算，不代表你实际支付的订阅费用或账单金额"
           >
-            {data.current.estimatedUsd.value !== null
+            {hasSessions && data.current.estimatedUsd.value !== null
               ? formatUsdSafe(data.current.estimatedUsd.value)
               : '—'}
           </div>
-          <span className="oc-sec-sub">按参考 API 单价估算，非实际账单</span>
+          <span className="oc-sec-sub">
+            {hasSessions ? '按参考 API 单价估算，非实际账单' : '当前范围暂无已索引记录'}
+          </span>
         </button>
 
         <button type="button" className="oc-sec-cell" onClick={() => onSelectView('usage-cost')}>
@@ -497,15 +538,17 @@ export function OverviewProfileTab({
             <MetricCredibilityBadge credibility={data.current.cacheSavingsUsd.credibility} />
           </div>
           <div
-            className="oc-sec-val is-ok"
+            className={`oc-sec-val${!hasSessions || data.current.cacheSavingsUsd.value === null ? ' is-muted' : ' is-ok'}`}
             title="按参考 API 价格估算「命中缓存计费」与「全量输入计费」的费用差额，非实际现金节省"
           >
-            {data.current.cacheSavingsUsd.value !== null
+            {hasSessions && data.current.cacheSavingsUsd.value !== null
               ? formatUsdSafe(data.current.cacheSavingsUsd.value)
               : '—'}
           </div>
           <span className="oc-sec-sub">
-            缓存命中 {formatPctSafe(data.current.cacheHitPct.value ?? 0, 1)}
+            {hasSessions
+              ? `缓存命中 ${formatPctSafe(cacheHitRate ?? 0, 1)}`
+              : '当前范围暂无已索引记录'}
           </span>
         </button>
 
@@ -514,12 +557,16 @@ export function OverviewProfileTab({
             <span className="oc-kpi-label">活跃时长（估算）</span>
             <MetricCredibilityBadge credibility={data.current.activeDurationMs.credibility} />
           </div>
-          <div className="oc-sec-val">
-            {data.current.activeDurationMs.value !== null
+          <div
+            className={`oc-sec-val${!hasSessions || data.current.activeDurationMs.value === null ? ' is-muted' : ''}`}
+          >
+            {hasSessions && data.current.activeDurationMs.value !== null
               ? formatDurationMsSafe(data.current.activeDurationMs.value)
               : '—'}
           </div>
-          <span className="oc-sec-sub">按 15 分钟空闲阈值切片估算</span>
+          <span className="oc-sec-sub">
+            {hasSessions ? '按 15 分钟空闲阈值切片估算' : '当前范围暂无已索引记录'}
+          </span>
         </button>
       </section>
 
@@ -587,12 +634,18 @@ export function OverviewProfileTab({
             </div>
           </div>
 
-          <EChartBox
-            option={trendOption}
-            height={272}
-            ariaLabel="使用趋势与周期对比图"
-            onChartClick={handleTrendClick}
-          />
+          {hasTrendData ? (
+            <EChartBox
+              option={trendOption}
+              height={272}
+              ariaLabel="使用趋势与周期对比图"
+              onChartClick={handleTrendClick}
+            />
+          ) : (
+            <div className="oc-empty-inline" style={{ minHeight: 224, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              近 {data.rangeDays} 天暂无该维度的趋势记录
+            </div>
+          )}
 
           {selectedBucket && (
             <div className="oc-drilldown-box">
@@ -774,13 +827,13 @@ export function OverviewProfileTab({
               <ArrowRight size={12} />
             </button>
           </div>
-          {data.diagnostics.length === 0 ? (
+          {overviewDiagnostics.length === 0 ? (
             <div className="oc-empty-inline">
               当前筛选范围内未检测到连续失败、重复读取或超长高耗等疑似异常。
             </div>
           ) : (
             <div className="oc-diag-action-list">
-              {data.diagnostics.slice(0, 3).map((d) => {
+              {overviewDiagnostics.map((d) => {
                 const meta = DIAGNOSTIC_KIND_META[d.kind] ?? { label: d.kind, tone: 'info' as const };
                 return (
                   <div key={d.id} className="oc-diag-action-card">

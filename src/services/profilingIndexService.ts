@@ -37,6 +37,7 @@ export interface ProfilingQueryRequest {
 export interface ProfilingSyncRequest {
   priorityAgent?: string | null;
   rebuild?: boolean;
+  force?: boolean;
   rangeDays?: number | null;
 }
 
@@ -108,12 +109,25 @@ export interface HourWeekdayCell {
   activeDurationMs: number;
 }
 
+export type PricingStatus = 'priced' | 'explicit_free' | 'unpriced';
+
+export type ProjectTrust =
+  | 'explicit'
+  | 'workspace_db'
+  | 'repo_root'
+  | 'inferred'
+  | 'unassigned';
+
 export interface ModelSlice {
   model: string;
   tokens: number;
   estimatedUsd: number;
   turns: number;
   sharePct: number;
+  pricingStatus?: PricingStatus;
+  pricingSource?: string;
+  cacheReadMultiplier?: number;
+  cacheWriteMultiplier?: number;
 }
 
 export interface ProjectSlice {
@@ -124,6 +138,8 @@ export interface ProjectSlice {
   estimatedUsd: number;
   activeDurationMs: number;
   sharePct: number;
+  isUnassigned?: boolean;
+  projectTrust?: ProjectTrust;
 }
 
 export interface ProjectAgentCell {
@@ -132,6 +148,7 @@ export interface ProjectAgentCell {
   sessions: number;
   prompts: number;
   tokens: number;
+  isUnassigned?: boolean;
 }
 
 export interface AgentSlice {
@@ -140,12 +157,20 @@ export interface AgentSlice {
   prompts: number;
   turns: number;
   toolCalls: number;
+  toolSucceeded?: number;
   toolErrors: number;
+  toolUnknown?: number;
+  toolOutcomeCoveragePct?: number;
+  toolErrorRatePct?: number | null;
   userAborts: number;
   subagentCalls: number;
   mcpCalls: number;
   planModeUses: number;
   totalTokens: number;
+  pricedTokens?: number;
+  unpricedTokens?: number;
+  freeTokens?: number;
+  pricingCoveragePct?: number;
   estimatedUsd: number;
   activeDurationMs: number;
   dataFidelity: DataFidelity;
@@ -155,8 +180,12 @@ export interface AgentSlice {
 export interface ToolCategorySlice {
   toolCategory: string;
   calls: number;
+  succeeded?: number;
   errors: number;
+  unknownOutcomes?: number;
+  outcomeCoveragePct?: number;
   errorRatePct: number;
+  knownErrorRatePct?: number | null;
   sharePct: number;
 }
 
@@ -166,6 +195,7 @@ export interface SessionSummaryRow {
   sessionId: string;
   titleRedacted: string;
   primaryProject: string | null;
+  projectTrust?: ProjectTrust;
   primaryModel: string | null;
   startedAtMs: number | null;
   endedAtMs: number | null;
@@ -177,6 +207,9 @@ export interface SessionSummaryRow {
   userAborts: number;
   compactionCount: number;
   totalTokens: number;
+  lifetimeTotalTokens?: number;
+  lifetimeTurns?: number;
+  isCrossWindow?: boolean;
   cacheHitPct: number;
   estimatedUsd: number;
   dataFidelity: DataFidelity;
@@ -187,6 +220,8 @@ export interface DiagnosticRow {
   fileKey: string;
   agentId: string;
   sessionId: string;
+  project?: string;
+  model?: string;
   kind: string;
   severity: string;
   detectedAtMs: number;
@@ -208,11 +243,25 @@ export interface WindowAggregates {
   cacheHitPct: AnnotatedMetric<number>;
   estimatedUsd: AnnotatedMetric<number>;
   cacheSavingsUsd: AnnotatedMetric<number>;
+  pricedTokens?: AnnotatedMetric<number>;
+  unpricedTokens?: AnnotatedMetric<number>;
+  freeTokens?: AnnotatedMetric<number>;
+  pricingCoveragePct?: AnnotatedMetric<number>;
+  unpricedModelCount?: number;
+  unpricedModels?: string[];
   toolCalls: AnnotatedMetric<number>;
+  toolSucceeded?: AnnotatedMetric<number>;
   toolErrors: AnnotatedMetric<number>;
+  toolUnknown?: AnnotatedMetric<number>;
+  toolOutcomeCoveragePct?: AnnotatedMetric<number>;
   toolErrorRatePct: AnnotatedMetric<number>;
   avgToolCallsPerPrompt: AnnotatedMetric<number>;
   avgPromptsPerSession: AnnotatedMetric<number>;
+  medianTurnsPerSession?: AnnotatedMetric<number>;
+  medianPromptsPerSession?: AnnotatedMetric<number>;
+  medianToolsPerSession?: AnnotatedMetric<number>;
+  medianTokensPerSession?: AnnotatedMetric<number>;
+  medianActiveDurationMs?: AnnotatedMetric<number>;
   fileReads: AnnotatedMetric<number>;
   fileEdits: AnnotatedMetric<number>;
   commandsRun: AnnotatedMetric<number>;
@@ -225,6 +274,9 @@ export interface WindowAggregates {
   compactionCount: AnnotatedMetric<number>;
   activeDurationMs: AnnotatedMetric<number>;
   distinctProjects: AnnotatedMetric<number>;
+  unassignedProjectTokens?: number;
+  unassignedProjectSessions?: number;
+  projectAttributionCoveragePct?: number;
   projectSwitches: AnnotatedMetric<number>;
   maxConcurrentAgents: AnnotatedMetric<number>;
   concurrentAgentMinutes: AnnotatedMetric<number>;
@@ -246,6 +298,9 @@ export interface GrowthComparison {
   previousWindowEndDay: string;
   previousWindowCovered: boolean;
   previousCoverageGapDays: number;
+  previousMissingDays?: number;
+  currentLeadingEmptyDays?: number;
+  hasPauseGapInPrevious?: boolean;
   previousCoverageNote?: string;
   activeDays: PeriodDelta;
   sessions: PeriodDelta;
@@ -275,6 +330,12 @@ export interface ProfilingQueryResponse {
   hourWeekdayMatrix: HourWeekdayCell[];
   weekdaySessions: number;
   weekendSessions: number;
+  weekdayPrompts?: number;
+  weekendPrompts?: number;
+  weekdayTurns?: number;
+  weekendTurns?: number;
+  totalDiagnosticsCount?: number;
+  diagnosticSessionCount?: number;
   currentStreakDays: number;
   longestStreakDays: number;
   availableProjects: string[];
@@ -308,6 +369,19 @@ export function buildProfilingCacheKey(
   const project = (req.project || 'all').trim() || 'all';
   const model = (req.model || 'all').trim() || 'all';
   return `${agent}|${req.rangeDays}|${project}|${model}|s${schemaVersion}|m${metricVersion}`;
+}
+
+export function isProfilingResponseForScope(
+  resp: ProfilingQueryResponse | null,
+  scope: { agentId: string; rangeDays: number; project: string; model: string },
+): resp is ProfilingQueryResponse {
+  if (!resp) return false;
+  return (
+    resp.agentId === scope.agentId &&
+    resp.rangeDays === scope.rangeDays &&
+    (resp.projectFilter ?? 'all') === scope.project &&
+    (resp.modelFilter ?? 'all') === scope.model
+  );
 }
 
 export function isTauriRuntime(): boolean {

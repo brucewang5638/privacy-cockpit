@@ -17,7 +17,7 @@ use super::codex_adapter::{file_mtime_ms, DiscoveredFile};
 use super::schema::extract_project_name;
 use super::state_machine::{apply_event, commit_chunk_atomic, ChunkDelta, SessionParserState};
 use super::types::{
-    ConsentPauseWindow, DataFidelity, NormalizedEvent, DISK_HEADER_MAX_BYTES,
+    ConsentPauseWindow, DataFidelity, NormalizedEvent, ProjectTrust, DISK_HEADER_MAX_BYTES,
     DISK_HEADER_MAX_LINES, METRIC_VERSION,
 };
 
@@ -163,6 +163,11 @@ pub fn index_disk_file(
         .to_string();
     let mut state = SessionParserState::new(sid.clone(), DataFidelity::SessionsOnly);
     let mut delta = ChunkDelta::default();
+    let trust = if project.is_some() {
+        ProjectTrust::Inferred
+    } else {
+        ProjectTrust::Unassigned
+    };
     apply_event(
         &mut state,
         &mut delta,
@@ -171,6 +176,7 @@ pub fn index_disk_file(
             parent_session_id: None,
             title_hint: title,
             project,
+            project_trust: trust,
             git_branch: None,
             model: None,
             timestamp_ms: Some(file.mtime_ms),
@@ -182,6 +188,8 @@ pub fn index_disk_file(
         &mut delta,
         NormalizedEvent::UserPrompt {
             timestamp_ms: file.mtime_ms,
+            source: "disk",
+            text_hash: None,
             dedup_key: None,
         },
         pause_windows,

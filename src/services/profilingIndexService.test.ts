@@ -16,6 +16,7 @@ import {
   buildProfilingCacheKey,
   clearProfilingQueryCache,
   getCachedProfilingQuery,
+  isProfilingResponseForScope,
   queryProfilingIndex,
   type ProfilingQueryResponse,
 } from './profilingIndexService';
@@ -254,6 +255,34 @@ test('cross-metric summary distinguishes session share vs token share and respec
   const insUncovered = buildKeyChangeInsights(makeSampleResponse('all', 90, 14_538_517_369, false));
   assert.equal(insUncovered.length, 1);
   assert.equal(insUncovered[0].id, 'coverage-gap');
+});
+
+test('isProfilingResponseForScope rejects mismatched agent, range, project, or model', () => {
+  const resp = makeSampleResponse('codex', 30, 1_000_000);
+  assert.equal(
+    isProfilingResponseForScope(resp, { agentId: 'codex', rangeDays: 30, project: 'all', model: 'all' }),
+    true,
+  );
+  assert.equal(
+    isProfilingResponseForScope(resp, { agentId: 'claude_manager', rangeDays: 30, project: 'all', model: 'all' }),
+    false,
+  );
+  assert.equal(
+    isProfilingResponseForScope(resp, { agentId: 'codex', rangeDays: 90, project: 'all', model: 'all' }),
+    false,
+  );
+  assert.equal(
+    isProfilingResponseForScope(resp, { agentId: 'codex', rangeDays: 30, project: 'other-proj', model: 'all' }),
+    false,
+  );
+  assert.equal(
+    isProfilingResponseForScope(resp, { agentId: 'codex', rangeDays: 30, project: 'all', model: 'other-model' }),
+    false,
+  );
+  assert.equal(
+    isProfilingResponseForScope(null, { agentId: 'codex', rangeDays: 30, project: 'all', model: 'all' }),
+    false,
+  );
 });
 
 test('aggregates daily series into 7-day weekly buckets accurately', () => {

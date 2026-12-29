@@ -2,23 +2,27 @@
 //! (skipping all 40K+ screenshot/step artifacts!) and optionally backfills exact tokens
 //! from the existing `antigravity_token_usage` overview/snapshot without double-counting.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::Instant;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
 use crate::modules::antigravity_token_usage::audit::infer_workspace_from_transcript;
+use crate::modules::antigravity_token_usage::scanner::{decode_workspace_uris, UNASSIGNED_WORKSPACE_KEY};
 
 use super::codex_adapter::{file_mtime_ms, parse_rfc3339_or_epoch_ms, ChunkBudget, DiscoveredFile};
-use super::schema::{extract_project_name, file_anchor, hash_path_64};
+use super::schema::{extract_project_name, file_anchor, hash_path_64, resolve_repo_root_name};
 use super::state_machine::{
     apply_event, commit_chunk_atomic, is_doc_path, is_test_command_text, record_parse_error,
     ChunkDelta, SessionParserState,
 };
-use super::types::{ConsentPauseWindow, DataFidelity, NormalizedEvent, METRIC_VERSION};
+use super::types::{
+    ConsentPauseWindow, DataFidelity, NormalizedEvent, ProjectTrust, ToolOutcome, METRIC_VERSION,
+};
 
 const MAX_LINE_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -75,10 +79,83 @@ pub fn discover_antigravity_transcripts() -> Vec<DiscoveredFile> {
     out
 }
 
+/// Load high-trust `conversation_id -> (workspace_path, workspace_name)` mappings
+/// read-only from `conversation_summaries.db` (zero writes/locks inside `~/.gemini/antigravity`).
+pub fn load_antigravity_workspace_map(ag_root: &Path) -> HashMap<String, (String, String)> {
+    let mut map = HashMap::new();
+    let db_path = ag_root.join("conversation_summaries.db");
+    if !db_path.is_file() {
+        return map;
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY.union(OpenFlags::SQLITE_OPEN_NO_MUTEX);
+    let Ok(conn) = Connection::open_with_flags(&db_path, flags) else {
+        return map;
+    };
+    let Ok(mut stmt) =
+        conn.prepare("SELECT conversation_id, workspace_uris FROM conversation_summaries")
+    else {
+        return map;
+    };
+    let Ok(rows) = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+        ))
+    }) else {
+        return map;
+    };
+    for row in rows.flatten() {
+        let (conv_id, uris) = row;
+        if conv_id.trim().is_empty() || uris.trim().is_empty() {
+            continue;
+        }
+        let ws = decode_workspace_uris(&uris);
+        if ws.workspace_key != UNASSIGNED_WORKSPACE_KEY
+            && !ws.workspace_name.trim().is_empty()
+            && ws.workspace_name != "(Unassigned)"
+        {
+            map.insert(conv_id, (ws.workspace_path, ws.workspace_name));
+        }
+    }
+    map
+}
+
+pub fn load_default_antigravity_workspace_map() -> HashMap<String, (String, String)> {
+    let mut out = HashMap::new();
+    let Some(home) = dirs::home_dir() else {
+        return out;
+    };
+    for root in [
+        home.join(".gemini").join("antigravity"),
+        home.join(".gemini").join("antigravity-cli"),
+    ] {
+        for (k, v) in load_antigravity_workspace_map(&root) {
+            out.entry(k).or_insert(v);
+        }
+    }
+    out
+}
+
+fn infer_repo_root_from_tool_paths(paths: &[String]) -> Option<(String, String)> {
+    let mut counts: HashMap<(String, String), usize> = HashMap::new();
+    for p in paths {
+        if let Some(root) = resolve_repo_root_name(p) {
+            *counts.entry(root).or_insert(0) += 1;
+        }
+    }
+    // Only infer when >= 2 tool actions point to the same verified git repository root.
+    counts
+        .into_iter()
+        .filter(|(_, c)| *c >= 2)
+        .max_by_key(|(_, c)| *c)
+        .map(|(k, _)| k)
+}
+
 fn extract_agy_events(
     line: &str,
     _default_sid: &str,
     fallback_ts_ms: i64,
+    collected_tool_paths: &mut Vec<String>,
     out: &mut Vec<NormalizedEvent>,
 ) {
     let Ok(val) = serde_json::from_str::<Value>(line) else {
@@ -94,6 +171,8 @@ fn extract_agy_events(
         "USER_INPUT" | "USER_MESSAGE" => {
             out.push(NormalizedEvent::UserPrompt {
                 timestamp_ms: ts_ms,
+                source: "agy_input",
+                text_hash: None,
                 dedup_key: step_idx.map(|i| format!("up:{i}:{ts_ms}")),
             });
         }
@@ -157,6 +236,9 @@ fn extract_agy_events(
                     let mut is_doc = false;
                     for k in ["Path", "path", "TargetFile", "file_path"] {
                         if let Some(p) = args.get(k).and_then(Value::as_str) {
+                            if collected_tool_paths.len() < 24 {
+                                collected_tool_paths.push(p.to_string());
+                            }
                             target_hash = Some(hash_path_64(p));
                             target_base = extract_project_name(p);
                             is_doc = is_doc_path(p);
@@ -170,6 +252,7 @@ fn extract_agy_events(
                         .is_some_and(is_test_command_text);
                     out.push(NormalizedEvent::ToolCall {
                         timestamp_ms: ts_ms,
+                        call_id: None,
                         tool_name: name,
                         target_path_hash: target_hash,
                         target_basename: target_base,
@@ -180,33 +263,68 @@ fn extract_agy_events(
                 }
             }
         }
-        _ => {
-            let has_err = val
-                .get("error")
-                .is_some_and(|e| !e.is_null() && e.as_str().is_none_or(|s| !s.is_empty()))
+        "GENERIC" => {
+            let status_str = val
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_uppercase();
+            let has_err = status_str == "ERROR"
+                || val
+                    .get("error")
+                    .is_some_and(|e| !e.is_null() && e.as_str().is_none_or(|s| !s.is_empty()))
                 || val
                     .get("exit_code")
                     .and_then(Value::as_i64)
                     .is_some_and(|c| c != 0);
-            if has_err || val.get("exit_code").is_some() {
-                out.push(NormalizedEvent::ToolResult {
-                    timestamp_ms: ts_ms,
-                    tool_name: val
-                        .get("source")
-                        .and_then(Value::as_str)
-                        .unwrap_or("tool")
-                        .to_string(),
-                    is_error: has_err,
-                    dedup_key: step_idx.map(|i| format!("tr:{i}:{ts_ms}")),
-                });
-            }
+            let outcome = if has_err {
+                ToolOutcome::Failed
+            } else if status_str == "DONE"
+                || val.get("exit_code").and_then(Value::as_i64) == Some(0)
+            {
+                ToolOutcome::Succeeded
+            } else {
+                ToolOutcome::Unknown
+            };
+            // Leave `tool_name: None` so the state machine pops the matching FIFO pending ToolCall
+            // and attributes outcome to the exact real tool (e.g. `run_command` / `edit_file`).
+            out.push(NormalizedEvent::ToolResult {
+                timestamp_ms: ts_ms,
+                call_id: None,
+                tool_name: None,
+                outcome,
+                dedup_key: step_idx.map(|i| format!("tr:{i}:{ts_ms}")),
+            });
         }
+        _ => {}
     }
 }
 
 pub fn index_antigravity_file(
     conn: &mut Connection,
     file: &DiscoveredFile,
+    budget: ChunkBudget,
+    pause_windows: &[ConsentPauseWindow],
+    auth_check: &dyn Fn() -> Result<(), String>,
+) -> Result<bool, String> {
+    let ws_from_root = file
+        .path
+        .ancestors()
+        .nth(4)
+        .map(load_antigravity_workspace_map)
+        .unwrap_or_default();
+    let conv_id = file
+        .file_key
+        .strip_prefix("antigravity:")
+        .unwrap_or(&file.file_key);
+    let mapped = ws_from_root.get(conv_id).map(|(p, n)| (p.as_str(), n.as_str()));
+    index_antigravity_file_with_workspace(conn, file, mapped, budget, pause_windows, auth_check)
+}
+
+pub fn index_antigravity_file_with_workspace(
+    conn: &mut Connection,
+    file: &DiscoveredFile,
+    workspace_hint: Option<(&str, &str)>,
     budget: ChunkBudget,
     pause_windows: &[ConsentPauseWindow],
     auth_check: &dyn Fn() -> Result<(), String>,
@@ -274,11 +392,21 @@ pub fn index_antigravity_file(
         }
     }
 
+    // Priority 2: conversation_summaries.db workspace mapping (`WorkspaceDb`)
+    // Priority 1: explicit workspace path inside transcript (`Explicit`)
     if state.primary_project.is_none() {
-        if let Some((_, _, ws_name)) = infer_workspace_from_transcript(&file.path) {
+        if let Some((ws_path, ws_name)) = workspace_hint {
             if !ws_name.trim().is_empty() && ws_name != "(Unassigned)" {
-                state.current_project = ws_name.clone();
-                state.primary_project = Some(ws_name);
+                state.workspace_root_path = Some(ws_path.to_string());
+                state.touch_primary_project(ws_name, ProjectTrust::WorkspaceDb);
+            }
+        }
+    }
+    if state.primary_project.is_none() {
+        if let Some((_, ws_path, ws_name)) = infer_workspace_from_transcript(&file.path) {
+            if !ws_name.trim().is_empty() && ws_name != "(Unassigned)" {
+                state.workspace_root_path = Some(ws_path);
+                state.touch_primary_project(&ws_name, ProjectTrust::Explicit);
             }
         }
     }
@@ -292,6 +420,7 @@ pub fn index_antigravity_file(
     let started = Instant::now();
     let mut delta = ChunkDelta::default();
     let mut events_buf = Vec::new();
+    let mut collected_tool_paths = Vec::new();
     let mut processed_events = 0usize;
     let mut line_bytes = Vec::new();
     let mut discard_rest = false;
@@ -348,12 +477,74 @@ pub fn index_antigravity_file(
             continue;
         }
         events_buf.clear();
-        extract_agy_events(line, &conv_id, file.mtime_ms, &mut events_buf);
+        extract_agy_events(line, &conv_id, file.mtime_ms, &mut collected_tool_paths, &mut events_buf);
         for ev in events_buf.drain(..) {
             apply_event(&mut state, &mut delta, ev, pause_windows);
             processed_events += 1;
         }
     };
+
+    // Priority 3/4 fallback: only infer a git repo root when >= 2 tool actions point to it.
+    if state.primary_project.is_none() && !collected_tool_paths.is_empty() {
+        if let Some((repo_root, repo_name)) = infer_repo_root_from_tool_paths(&collected_tool_paths) {
+            state.workspace_root_path = Some(repo_root);
+            state.touch_primary_project(&repo_name, ProjectTrust::Inferred);
+            // Backfill empty project inside this chunk's freshly emitted rows so they don't split.
+            let old_buckets = std::mem::take(&mut delta.buckets);
+            for (mut k, mut v) in old_buckets {
+                if k.project.is_empty() {
+                    k.project = repo_name.clone();
+                    v.project_trust = ProjectTrust::Inferred.as_str().to_string();
+                }
+                let e = delta.buckets.entry(k).or_default();
+                e.prompts += v.prompts;
+                e.turns += v.turns;
+                e.tool_calls += v.tool_calls;
+                e.tool_succeeded += v.tool_succeeded;
+                e.tool_errors += v.tool_errors;
+                e.tool_unknown += v.tool_unknown;
+                e.tests_run += v.tests_run;
+                e.docs_written += v.docs_written;
+                e.compaction_count += v.compaction_count;
+                e.user_aborts += v.user_aborts;
+                e.active_duration_ms += v.active_duration_ms;
+                e.input_tokens += v.input_tokens;
+                e.output_tokens += v.output_tokens;
+                e.thinking_tokens += v.thinking_tokens;
+                e.cache_read_tokens += v.cache_read_tokens;
+                e.cache_write_tokens += v.cache_write_tokens;
+                e.priced_tokens += v.priced_tokens;
+                e.unpriced_tokens += v.unpriced_tokens;
+                e.free_tokens += v.free_tokens;
+                e.estimated_usd += v.estimated_usd;
+                e.cache_savings_usd += v.cache_savings_usd;
+                if e.project_trust.is_empty() || e.project_trust == "unassigned" {
+                    e.project_trust = v.project_trust;
+                }
+            }
+            let old_tools = std::mem::take(&mut delta.tools);
+            for (mut k, v) in old_tools {
+                if k.project.is_empty() {
+                    k.project = repo_name.clone();
+                }
+                let e = delta.tools.entry(k).or_default();
+                e.calls += v.calls;
+                e.succeeded += v.succeeded;
+                e.errors += v.errors;
+                e.unknown_outcomes += v.unknown_outcomes;
+            }
+            for s in &mut delta.closed_spans {
+                if s.project.is_empty() {
+                    s.project = repo_name.clone();
+                }
+            }
+            if let Some(ref mut open) = state.open_span {
+                if open.project.is_empty() {
+                    open.project = repo_name;
+                }
+            }
+        }
+    }
 
     let anchor = file_anchor(&file.path, offset, false).unwrap_or_default();
     let status = if complete { "complete" } else { "partial" };
@@ -385,7 +576,23 @@ pub fn index_antigravity_file_or_record_error(
     pause_windows: &[ConsentPauseWindow],
     auth_check: &dyn Fn() -> Result<(), String>,
 ) -> Result<bool, String> {
-    match index_antigravity_file(conn, file, budget, pause_windows, auth_check) {
+    index_antigravity_file_with_workspace_or_record_error(conn, file, None, budget, pause_windows, auth_check)
+}
+
+pub fn index_antigravity_file_with_workspace_or_record_error(
+    conn: &mut Connection,
+    file: &DiscoveredFile,
+    workspace_hint: Option<(&str, &str)>,
+    budget: ChunkBudget,
+    pause_windows: &[ConsentPauseWindow],
+    auth_check: &dyn Fn() -> Result<(), String>,
+) -> Result<bool, String> {
+    let res = if workspace_hint.is_some() {
+        index_antigravity_file_with_workspace(conn, file, workspace_hint, budget, pause_windows, auth_check)
+    } else {
+        index_antigravity_file(conn, file, budget, pause_windows, auth_check)
+    };
+    match res {
         Ok(done) => Ok(done),
         Err(err) => {
             if auth_check().is_err() {

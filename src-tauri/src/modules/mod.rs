@@ -360,6 +360,7 @@ pub mod qoder_usage;
 pub mod client_extensions;
 pub(crate) mod main_window_theme;
 pub mod remote_environment;
+pub mod privacy_change_plan;
 pub mod privacy_vault;
 pub mod privacy_dlp_hook;
 pub mod privacy_file_guard;

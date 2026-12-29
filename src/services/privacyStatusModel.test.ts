@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   computePrivacyPillStatus,
   evaluateAccountNetworkStatus,
+  evaluatePrivacyOverview,
 } from './privacyStatusModel';
 
 test('computePrivacyPillStatus never returns green unless backend connected and all required items verified', () => {
@@ -101,4 +102,66 @@ test('evaluateAccountNetworkStatus flags Claude SOCKS5, dedicated IP conflict, a
   });
   assert.equal(standardShared.state, 'shared_normal');
   assert.equal(standardShared.tone, 'info');
+});
+
+test('evaluatePrivacyOverview separates disconnected, self-test vs client verify, and incomplete MCP', () => {
+  const base = {
+    backendConnected: true,
+    scanned: true,
+    selectedAgent: 'codex' as const,
+    hookInstalled: true,
+    hookOtherCount: 1,
+    hookParseError: false,
+    hookSelfTestPassed: true,
+    hookClientVerified: false,
+    hookVerificationStale: false,
+    hookSupported: true,
+    workspaceSelected: true,
+    exposedFilesCount: 0,
+    claudeDenyConfigured: false,
+    codexIgnorePresent: true,
+    telemetryTotal: 6,
+    telemetryHardened: 6,
+    mcpScanned: true,
+    mcpConfigCount: 2,
+    mcpUnreadableCount: 0,
+    mcpHighRiskCount: 0,
+    mcpMediumRiskCount: 0,
+    networkObserved: false,
+    networkObservedConnections: 0,
+    networkPolicyConflictCount: 0,
+    networkUnsupportedSocksCount: 0,
+    hasPartialRestoreConflict: false,
+  };
+
+  // Disconnected MUST NEVER imply direct or protected
+  const disc = evaluatePrivacyOverview({ ...base, backendConnected: false });
+  assert.match(disc.headline, /未连接桌面端/);
+  assert.equal(disc.pillTone, 'muted');
+  assert.ok(disc.rows.every((r) => r.statusLabel === '未知'));
+
+  // Self-test passed without real client verification MUST stay "待验证"
+  const pending = evaluatePrivacyOverview(base);
+  assert.match(pending.headline, /还需在 Codex 确认发送前检查/);
+  assert.equal(pending.rows[0].statusLabel, '待验证');
+  assert.equal(pending.rows[1].statusLabel, '仅有提示');
+  assert.equal(pending.rows[4].statusLabel, '未知');
+
+  // Unreadable MCP config MUST report "检查不全" (never "无风险")
+  const inc = evaluatePrivacyOverview({
+    ...base,
+    hookClientVerified: true,
+    mcpUnreadableCount: 1,
+  });
+  assert.equal(inc.rows[3].statusLabel, '检查不全');
+  assert.match(inc.headline, /检查不全/);
+
+  // Partial restore conflict surfaces at top
+  const conflict = evaluatePrivacyOverview({
+    ...base,
+    hasPartialRestoreConflict: true,
+    conflictSummary: '已恢复 1 项，另 1 项后来被改过。',
+  });
+  assert.equal(conflict.primaryAction, 'open_history');
+  assert.match(conflict.headline, /保留|后来被改过/);
 });

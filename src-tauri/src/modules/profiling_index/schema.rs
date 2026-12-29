@@ -54,8 +54,17 @@ pub fn initialize_schema(conn: &Connection) -> Result<(), String> {
         .and_then(|s| s.parse::<u32>().ok());
 
     if stored_schema.is_some_and(|v| v != INDEX_SCHEMA_VERSION) {
-        // Recreate derived tables cleanly while preserving consent_pause_windows.
+        // Recreate derived tables and reset index-bound state keys cleanly while preserving consent_pause_windows.
         drop_derived_tables(conn)?;
+        conn.execute_batch(
+            "DELETE FROM profile_index_state WHERE key IN (
+                'codex_backfill_src_size',
+                'codex_backfill_src_mtime_ms',
+                'verified_recent_days',
+                'discovered_total_files'
+            );",
+        )
+        .map_err(|e| format!("清理旧版索引状态键失败: {e}"))?;
     }
 
     create_derived_tables(conn)?;
@@ -119,6 +128,7 @@ pub fn create_derived_tables(conn: &Connection) -> Result<(), String> {
             parent_session_id TEXT,
             title_redacted TEXT NOT NULL,
             primary_project TEXT,
+            project_trust TEXT NOT NULL DEFAULT 'unassigned',
             git_branch TEXT,
             primary_model TEXT,
             started_at_ms INTEGER,
@@ -127,7 +137,9 @@ pub fn create_derived_tables(conn: &Connection) -> Result<(), String> {
             turns INTEGER NOT NULL,
             user_prompts INTEGER NOT NULL,
             tool_calls INTEGER NOT NULL,
+            tool_succeeded INTEGER NOT NULL DEFAULT 0,
             tool_errors INTEGER NOT NULL,
+            tool_unknown INTEGER NOT NULL DEFAULT 0,
             file_reads INTEGER NOT NULL,
             file_edits INTEGER NOT NULL,
             commands_run INTEGER NOT NULL,
@@ -143,6 +155,9 @@ pub fn create_derived_tables(conn: &Connection) -> Result<(), String> {
             thinking_tokens INTEGER NOT NULL,
             cache_read_tokens INTEGER NOT NULL,
             cache_write_tokens INTEGER NOT NULL,
+            priced_tokens INTEGER NOT NULL DEFAULT 0,
+            unpriced_tokens INTEGER NOT NULL DEFAULT 0,
+            free_tokens INTEGER NOT NULL DEFAULT 0,
             estimated_usd REAL NOT NULL,
             cache_savings_usd REAL NOT NULL,
             data_fidelity TEXT NOT NULL
@@ -159,11 +174,17 @@ pub fn create_derived_tables(conn: &Connection) -> Result<(), String> {
             weekday INTEGER NOT NULL,
             hour INTEGER NOT NULL,
             project TEXT NOT NULL DEFAULT '',
+            project_trust TEXT NOT NULL DEFAULT 'unassigned',
             model TEXT NOT NULL DEFAULT '',
             prompts INTEGER NOT NULL,
             turns INTEGER NOT NULL,
             tool_calls INTEGER NOT NULL,
+            tool_succeeded INTEGER NOT NULL DEFAULT 0,
             tool_errors INTEGER NOT NULL,
+            tool_unknown INTEGER NOT NULL DEFAULT 0,
+            tests_run INTEGER NOT NULL DEFAULT 0,
+            docs_written INTEGER NOT NULL DEFAULT 0,
+            compaction_count INTEGER NOT NULL DEFAULT 0,
             user_aborts INTEGER NOT NULL,
             active_duration_ms INTEGER NOT NULL,
             input_tokens INTEGER NOT NULL,
@@ -171,25 +192,33 @@ pub fn create_derived_tables(conn: &Connection) -> Result<(), String> {
             thinking_tokens INTEGER NOT NULL,
             cache_read_tokens INTEGER NOT NULL,
             cache_write_tokens INTEGER NOT NULL,
+            priced_tokens INTEGER NOT NULL DEFAULT 0,
+            unpriced_tokens INTEGER NOT NULL DEFAULT 0,
+            free_tokens INTEGER NOT NULL DEFAULT 0,
             estimated_usd REAL NOT NULL,
             cache_savings_usd REAL NOT NULL,
             PRIMARY KEY (file_key, hour_bucket, project, model)
         );
         CREATE INDEX IF NOT EXISTS idx_buckets_day ON file_activity_buckets(day);
         CREATE INDEX IF NOT EXISTS idx_buckets_agent_day ON file_activity_buckets(agent_id, day);
+        CREATE INDEX IF NOT EXISTS idx_buckets_agent_day_model ON file_activity_buckets(agent_id, day, model);
 
         CREATE TABLE IF NOT EXISTS file_tool_rollups (
             file_key TEXT NOT NULL,
             agent_id TEXT NOT NULL,
             day TEXT NOT NULL,
             project TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
             tool_category TEXT NOT NULL,
             tool_name TEXT NOT NULL,
             calls INTEGER NOT NULL,
+            succeeded INTEGER NOT NULL DEFAULT 0,
             errors INTEGER NOT NULL,
-            PRIMARY KEY (file_key, day, project, tool_category, tool_name)
+            unknown_outcomes INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (file_key, day, project, model, tool_category, tool_name)
         );
         CREATE INDEX IF NOT EXISTS idx_tools_agent_day ON file_tool_rollups(agent_id, day);
+        CREATE INDEX IF NOT EXISTS idx_tools_agent_day_model ON file_tool_rollups(agent_id, day, model);
 
         CREATE TABLE IF NOT EXISTS file_active_spans (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -198,10 +227,13 @@ pub fn create_derived_tables(conn: &Connection) -> Result<(), String> {
             start_ms INTEGER NOT NULL,
             end_ms INTEGER NOT NULL,
             project TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
             is_open INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_spans_agent_time
             ON file_active_spans(agent_id, start_ms, end_ms);
+        CREATE INDEX IF NOT EXISTS idx_spans_agent_time_model
+            ON file_active_spans(agent_id, start_ms, end_ms, model);
         CREATE INDEX IF NOT EXISTS idx_spans_file_key ON file_active_spans(file_key);
 
         CREATE TABLE IF NOT EXISTS file_diagnostics (
@@ -209,6 +241,8 @@ pub fn create_derived_tables(conn: &Connection) -> Result<(), String> {
             file_key TEXT NOT NULL,
             agent_id TEXT NOT NULL,
             session_id TEXT NOT NULL,
+            project TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
             kind TEXT NOT NULL,
             severity TEXT NOT NULL,
             detected_at_ms INTEGER NOT NULL,
@@ -217,6 +251,8 @@ pub fn create_derived_tables(conn: &Connection) -> Result<(), String> {
         );
         CREATE INDEX IF NOT EXISTS idx_diag_agent_time
             ON file_diagnostics(agent_id, detected_at_ms);
+        CREATE INDEX IF NOT EXISTS idx_diag_agent_time_pm
+            ON file_diagnostics(agent_id, detected_at_ms, project, model);
         CREATE INDEX IF NOT EXISTS idx_diag_file_key ON file_diagnostics(file_key);
         ",
     )
@@ -396,6 +432,149 @@ pub fn hash_path_64(raw: &str) -> u64 {
     hasher.update(raw.trim().to_ascii_lowercase().as_bytes());
     let digest = hasher.finalize();
     u64::from_le_bytes(digest[..8].try_into().unwrap_or([0; 8]))
+}
+
+/// Hash normalized prompt text (whitespace-collapsed) into a 64-bit SHA-256 digest
+/// for cross-source deduplication without storing any raw prompt text.
+pub fn hash_text_64(raw: &str) -> u64 {
+    use sha2::{Digest, Sha256};
+    let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut hasher = Sha256::new();
+    hasher.update(normalized.as_bytes());
+    let digest = hasher.finalize();
+    u64::from_le_bytes(digest[..8].try_into().unwrap_or([0; 8]))
+}
+
+/// Normalize a local file/directory path string for cross-OS prefix comparison.
+pub fn normalize_fs_path_for_match(raw: &str) -> String {
+    let mut s = raw
+        .trim()
+        .trim_start_matches("file:///")
+        .trim_start_matches("file://")
+        .replace('/', "\\");
+    // Strip leading backslash before Windows drive letter if any (`\C:\...`).
+    if s.len() >= 3 && s.starts_with('\\') && s.as_bytes()[2] == b':' {
+        s.remove(0);
+    }
+    while s.len() > 3 && s.ends_with('\\') {
+        s.pop();
+    }
+    if cfg!(windows) {
+        s.to_ascii_lowercase()
+    } else {
+        s
+    }
+}
+
+/// Return true if `child_raw` equals or lives strictly inside `root_raw`.
+pub fn is_subdir_of_workspace(child_raw: &str, root_raw: &str) -> bool {
+    let child = normalize_fs_path_for_match(child_raw);
+    let root = normalize_fs_path_for_match(root_raw);
+    if child.is_empty() || root.is_empty() {
+        return false;
+    }
+    if child == root {
+        return true;
+    }
+    child
+        .strip_prefix(&root)
+        .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+/// Walk upward from `raw_path` to locate the enclosing `.git` repository root (cached).
+/// Returns `Some((canonical_root_path, display_project_name))` only when the path exists
+/// on disk inside an actual git repository.
+pub fn resolve_repo_root_name(raw_path: &str) -> Option<(String, String)> {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<(String, String)>>>> = OnceLock::new();
+    let trimmed = raw_path
+        .trim()
+        .trim_start_matches("file:///")
+        .trim_start_matches("file://");
+    if trimmed.is_empty() {
+        return None;
+    }
+    let start = PathBuf::from(trimmed);
+    let probe = if start.is_file() {
+        start.parent()?.to_path_buf()
+    } else if start.is_dir() {
+        start
+    } else {
+        // Non-existent path (pruned dir or synthetic unit test path): do not fabricate a repo root.
+        return None;
+    };
+
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&probe) {
+            return hit.clone();
+        }
+    }
+
+    let mut found = None;
+    let mut cur = probe.as_path();
+    for _ in 0..16 {
+        if cur.join(".git").exists() {
+            if let Some(name) = cur.file_name().and_then(|n| n.to_str()).filter(|s| !s.is_empty()) {
+                found = Some((cur.to_string_lossy().to_string(), name.to_string()));
+            }
+            break;
+        }
+        match cur.parent() {
+            Some(p) if p != cur => cur = p,
+            _ => break,
+        }
+    }
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 2048 {
+            guard.clear();
+        }
+        guard.insert(probe, found.clone());
+    }
+    found
+}
+
+/// Best-effort decoder for Claude Code's encoded project directory name
+/// (e.g. `C--Projects-songsong-charge` -> `songsong-charge`, `C--Users-...-scratch-...` -> `None`).
+pub fn decode_claude_project_dir_name(dir_name: &str) -> Option<String> {
+    let trimmed = dir_name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Skip Claude desktop internal scratch workspace folders so they stay Unassigned.
+    if trimmed.to_ascii_lowercase().contains("scratch-workspaces") {
+        return None;
+    }
+    // Try to reconstruct real path on disk for Windows drive-prefixed encoded names (`C--Projects-foo`).
+    let stripped = if let Some((drive, rest)) = trimmed.split_once("--") {
+        let candidate_slash = format!("{}:\\{}", drive, rest.replace('-', "\\"));
+        if let Some((_, repo_name)) = resolve_repo_root_name(&candidate_slash) {
+            return Some(repo_name);
+        }
+        rest
+    } else {
+        trimmed
+    };
+    // Common folder containers: take everything after `Projects-` / `Project-` / `repos-` / `code-`.
+    let lower = stripped.to_ascii_lowercase();
+    for marker in ["projects-", "project-", "workspaces-", "workspace-", "repos-", "code-"] {
+        if let Some(idx) = lower.find(marker) {
+            let tail = &stripped[idx + marker.len()..];
+            if !tail.is_empty() {
+                return Some(tail.to_string());
+            }
+        }
+    }
+    let cleaned = stripped.trim_matches(['-', '_', ' ']);
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.to_string())
+    }
 }
 
 /// Compute a head+tail SHA-256 anchor over the first/last 1KB of a file at `offset`

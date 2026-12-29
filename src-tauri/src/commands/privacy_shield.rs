@@ -66,6 +66,7 @@ pub struct TelemetrySwitchStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceAudit {
+    pub workspace_selected: bool,
     pub workspace_path: String,
     pub os_username: String,
     pub exposes_username_in_path: bool,
@@ -335,6 +336,14 @@ fn read_codex_toml_bool(doc: &Document, section: &str, key: &str) -> Option<bool
         .and_then(|v| v.as_bool())
 }
 
+fn read_codex_toml_str(doc: &Document, section: &str, key: &str) -> Option<String> {
+    doc.get(section)
+        .and_then(|s| s.as_table())
+        .and_then(|t| t.get(key))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
 fn read_json_value(path: &Path) -> Option<serde_json::Value> {
     let content = fs::read_to_string(path).ok()?;
     serde_json::from_str(&content).ok()
@@ -410,6 +419,21 @@ fn collect_local_ids_and_telemetry(
             exists: codex_cfg.exists(),
             key: format!("{section}.{key}"),
             value: val_str,
+            hardened,
+        });
+    }
+    // 1:1 parity with apply_codex_hardening_to_dir: check all 3 explicit OTLP exporters too.
+    for key in ["exporter", "metrics_exporter", "trace_exporter"] {
+        let raw = codex_doc
+            .as_ref()
+            .and_then(|d| read_codex_toml_str(d, "otel", key));
+        let hardened = raw.as_deref() == Some("none");
+        switches.push(TelemetrySwitchStatus {
+            agent: "Codex".to_string(),
+            path: codex_cfg.display().to_string(),
+            exists: codex_cfg.exists(),
+            key: format!("otel.{key}"),
+            value: raw.unwrap_or_else(|| "default (unset)".to_string()),
             hardened,
         });
     }
@@ -576,6 +600,7 @@ fn scan_workspace(workspace_path: &Path, os_username: &str) -> WorkspaceAudit {
     let has_codexignore = workspace_path.join(".codexignore").exists();
 
     WorkspaceAudit {
+        workspace_selected: true,
         workspace_path: path_str,
         os_username: os_username.to_string(),
         exposes_username_in_path,
@@ -662,12 +687,26 @@ pub fn privacy_scan_audit(workspace_path: Option<String>) -> Result<PrivacyAudit
         .or_else(|_| std::env::var("USER"))
         .unwrap_or_default();
 
-    let effective_workspace = workspace_path
+    // NEVER treat user home directory as the selected project workspace!
+    let explicit_ws = workspace_path
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| home.clone());
-    let workspace = scan_workspace(&effective_workspace, &os_username);
+        .filter(|p| p != &home);
+    let workspace = match explicit_ws {
+        Some(ref ws_path) if ws_path.is_dir() => scan_workspace(ws_path, &os_username),
+        _ => WorkspaceAudit {
+            workspace_selected: false,
+            workspace_path: String::new(),
+            os_username: os_username.clone(),
+            exposes_username_in_path: false,
+            git_remote_urls: Vec::new(),
+            git_remote_has_risk: false,
+            sensitive_files_found: Vec::new(),
+            has_gitignore: false,
+            has_codexignore: false,
+        },
+    };
 
     let antiprobe_path = home.join(".codex").join("privacy-guard.md");
     let antiprobe_installed = antiprobe_path.exists();
@@ -1383,17 +1422,155 @@ pub fn privacy_vault_delete_secret(key: String) -> Result<bool, String> {
 #[tauri::command]
 pub fn privacy_install_prompt_hooks(
     mode: Option<String>,
+    target_platform: Option<String>,
 ) -> Result<crate::modules::privacy_dlp_hook::HookInstallResult, String> {
     let home = dirs::home_dir().ok_or_else(|| "Cannot resolve home directory".to_string())?;
     let hook_dir = crate::modules::privacy_vault::app_privacy_dir()?.join("hooks");
     let claude_cfg = home.join(".claude").join("settings.json");
     let codex_hooks = home.join(".codex").join("hooks.json");
+
+    let target = target_platform
+        .as_deref()
+        .unwrap_or("all")
+        .trim()
+        .to_ascii_lowercase();
+    let (claude_opt, codex_opt) = match target.as_str() {
+        "codex" => (None, Some(codex_hooks.as_path())),
+        "claude" | "claude_manager" | "claude_code" => (Some(claude_cfg.as_path()), None),
+        "all" | "" => (Some(claude_cfg.as_path()), Some(codex_hooks.as_path())),
+        other => return Err(format!("不支持自动写入发送前检查的平台：{other}")),
+    };
+
     crate::modules::privacy_dlp_hook::install_prompt_hooks_to(
         &hook_dir,
         mode.as_deref().unwrap_or("standard"),
-        Some(&claude_cfg),
-        Some(&codex_hooks),
+        claude_opt,
+        codex_opt,
     )
+}
+
+#[tauri::command]
+pub fn privacy_uninstall_prompt_hook(target_platform: String) -> Result<bool, String> {
+    let home = dirs::home_dir().ok_or_else(|| "Cannot resolve home directory".to_string())?;
+    let target = target_platform.trim().to_ascii_lowercase();
+    let path = match target.as_str() {
+        "codex" => home.join(".codex").join("hooks.json"),
+        "claude" | "claude_manager" | "claude_code" => home.join(".claude").join("settings.json"),
+        other => return Err(format!("不支持自动卸载发送前检查的平台：{other}")),
+    };
+    crate::modules::privacy_dlp_hook::uninstall_songsong_hook_from_json_settings(&path)
+}
+
+#[tauri::command]
+pub fn privacy_record_client_hook_verification(
+    client: String,
+    note: Option<String>,
+) -> Result<crate::modules::privacy_dlp_hook::ClientHookVerificationRecord, String> {
+    let hook_dir = crate::modules::privacy_vault::app_privacy_dir()?.join("hooks");
+    let script_path = hook_dir.join(crate::modules::privacy_dlp_hook::HOOK_SCRIPT_NAME);
+    let script_bytes = fs::read(&script_path)
+        .map_err(|e| format!("尚未安装发送前检查脚本（{e}），请先安装再记录验证。"))?;
+    let sha = crate::modules::privacy_vault::sha256_hex(&script_bytes);
+    let policy_ts = crate::modules::privacy_dlp_hook::read_dlp_policy_at(
+        &hook_dir.join(crate::modules::privacy_dlp_hook::DLP_POLICY_FILE),
+    )
+    .updated_at;
+    let ver_path = hook_dir.join(crate::modules::privacy_dlp_hook::HOOK_VERIFICATION_FILE);
+    let norm_client = match client.trim().to_ascii_lowercase().as_str() {
+        "codex" => "codex",
+        "claude" | "claude_manager" | "claude_code" => "claude_manager",
+        other => return Err(format!("未知客户端：{other}")),
+    };
+    crate::modules::privacy_dlp_hook::record_client_hook_verification_at(
+        &ver_path,
+        norm_client,
+        &sha,
+        policy_ts,
+        note.as_deref().unwrap_or(""),
+    )
+}
+
+#[tauri::command]
+pub fn privacy_build_change_plan(
+    scope: String,
+    actions: Vec<String>,
+    workspace_path: Option<String>,
+    mode: Option<String>,
+) -> Result<crate::modules::privacy_change_plan::PrivacyChangePlan, String> {
+    let home = dirs::home_dir().ok_or_else(|| "Cannot resolve home directory".to_string())?;
+    let app_dir = crate::modules::privacy_vault::app_privacy_dir()?;
+    let hook_dir = app_dir.join("hooks");
+    let ws = workspace_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    crate::modules::privacy_change_plan::build_change_plan_at(
+        &app_dir,
+        &scope,
+        &actions,
+        &home,
+        &hook_dir,
+        ws.as_deref(),
+        mode.as_deref().unwrap_or("standard"),
+    )
+}
+
+#[tauri::command]
+pub fn privacy_apply_change_plan(
+    plan_id: String,
+    expected_scope: String,
+    selected_target_ids: Vec<String>,
+    retention_days: Option<u32>,
+) -> Result<crate::modules::privacy_change_plan::PrivacyOperationRecord, String> {
+    let app_dir = crate::modules::privacy_vault::app_privacy_dir()?;
+    let hook_dir = app_dir.join("hooks");
+    crate::modules::privacy_change_plan::apply_change_plan_at(
+        &app_dir,
+        &hook_dir,
+        &plan_id,
+        &expected_scope,
+        &selected_target_ids,
+        retention_days.unwrap_or(crate::modules::privacy_change_plan::DEFAULT_BACKUP_RETENTION_DAYS),
+    )
+}
+
+#[tauri::command]
+pub fn privacy_list_operations(
+) -> Result<Vec<crate::modules::privacy_change_plan::PrivacyOperationRecord>, String> {
+    let app_dir = crate::modules::privacy_vault::app_privacy_dir()?;
+    Ok(crate::modules::privacy_change_plan::load_operations_at(&app_dir))
+}
+
+#[tauri::command]
+pub fn privacy_restore_operation(
+    op_id: String,
+    target_ids: Option<Vec<String>>,
+    force_overwrite: Option<bool>,
+) -> Result<crate::modules::privacy_change_plan::PrivacyOperationRecord, String> {
+    let app_dir = crate::modules::privacy_vault::app_privacy_dir()?;
+    crate::modules::privacy_change_plan::restore_operation_at(
+        &app_dir,
+        &op_id,
+        target_ids.as_deref(),
+        force_overwrite.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub fn privacy_get_backup_summary(
+    retention_days: Option<u32>,
+) -> Result<crate::modules::privacy_change_plan::BackupRetentionSummary, String> {
+    let app_dir = crate::modules::privacy_vault::app_privacy_dir()?;
+    Ok(crate::modules::privacy_change_plan::get_backup_retention_summary_at(
+        &app_dir,
+        retention_days.unwrap_or(crate::modules::privacy_change_plan::DEFAULT_BACKUP_RETENTION_DAYS),
+    ))
+}
+
+#[tauri::command]
+pub fn privacy_cleanup_backups(expired_only: bool) -> Result<usize, String> {
+    let app_dir = crate::modules::privacy_vault::app_privacy_dir()?;
+    crate::modules::privacy_change_plan::cleanup_backups_at(&app_dir, expired_only)
 }
 
 #[tauri::command]
@@ -1480,15 +1657,17 @@ pub fn privacy_add_dlp_allowlist(
     category_id: String,
     sample_snippet: String,
     note: Option<String>,
+    ttl_days: Option<u32>,
 ) -> Result<crate::modules::privacy_dlp_hook::DlpPolicyConfig, String> {
     let policy_path = crate::modules::privacy_vault::app_privacy_dir()?
         .join("hooks")
         .join(crate::modules::privacy_dlp_hook::DLP_POLICY_FILE);
-    crate::modules::privacy_dlp_hook::add_dlp_allowlist_entry_at(
+    crate::modules::privacy_dlp_hook::add_dlp_allowlist_entry_with_ttl_at(
         &policy_path,
         &category_id,
         &sample_snippet,
         note.as_deref(),
+        ttl_days,
     )
 }
 
@@ -1701,17 +1880,17 @@ pub async fn privacy_verify_kill_switch(
     match probe_res {
         Err(_) => checks.push(KillSwitchCheckItem {
             id: "dead_proxy_probe".to_string(),
-            label: "断网防回退直连实测".to_string(),
+            label: "松松测试请求阻断实测".to_string(),
             passed: true,
             severity: "ok".to_string(),
-            detail: format!("向已关闭的本地代理端口 127.0.0.1:{dead_port} 发请求时已立刻报错阻断，未偷偷回退直连。"),
+            detail: format!("向已关闭的本地端口 127.0.0.1:{dead_port} 发起松松测试请求时已报错阻断；本项未覆盖各 AI 客户端自身行为。"),
         }),
         Ok(resp) => checks.push(KillSwitchCheckItem {
             id: "dead_proxy_probe".to_string(),
-            label: "断网防回退直连实测".to_string(),
+            label: "松松测试请求阻断实测".to_string(),
             passed: false,
             severity: "risk".to_string(),
-            detail: format!("警告：代理端口已关闭但仍收到响应（HTTP {}），请检查环境变量或透明代理设置。", resp.status()),
+            detail: format!("警告：代理端口已关闭但测试请求仍收到响应（HTTP {}），请检查透明代理或环境变量。", resp.status()),
         }),
     }
 

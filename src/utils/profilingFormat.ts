@@ -166,7 +166,9 @@ export const DIAGNOSTIC_KIND_META: Record<
   repeated_file_read: { label: '短时重复读取', tone: 'warn' },
   bloated_context: { label: '超长高耗会话', tone: 'warn' },
   high_abort_rate: { label: '高频主动中止', tone: 'warn' },
-  frequent_compaction: { label: '频繁上下文压缩', tone: 'info' },
+  compaction_heavy: { label: '高频上下文压缩', tone: 'info' },
+  frequent_compaction: { label: '高频上下文压缩', tone: 'info' },
+  high_cost_low_interaction: { label: '高消耗低交互', tone: 'info' },
 };
 
 export function formatDiagnosticHeadline(kind: string, count: number): string {
@@ -179,8 +181,11 @@ export function formatDiagnosticHeadline(kind: string, count: number): string {
       return `会话长达 ${formatExactInt(count)} 轮`;
     case 'high_abort_rate':
       return `主动中止 ${formatExactInt(count)} 次`;
+    case 'compaction_heavy':
     case 'frequent_compaction':
       return `上下文压缩 ${formatExactInt(count)} 次`;
+    case 'high_cost_low_interaction':
+      return `低交互消耗 ${formatTokensSafe(count)} Token`;
     default:
       return `${kind} (${formatExactInt(count)})`;
   }

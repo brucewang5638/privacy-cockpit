@@ -2,6 +2,7 @@ import type { AnnotatedMetric, PeriodDelta } from '../../../services/profilingIn
 import {
   VALUE_STATE_META,
   formatDeltaPct,
+  formatDurationMsSafe,
   formatExactInt,
   formatLargeNumber,
   formatPctSafe,
@@ -9,7 +10,7 @@ import {
 } from '../../../utils/profilingFormat';
 import { MetricCredibilityBadge } from './MetricBadge';
 
-export type MetricFormatKind = 'count' | 'tokens' | 'usd' | 'pct' | 'ratio' | 'days';
+export type MetricFormatKind = 'count' | 'tokens' | 'usd' | 'pct' | 'ratio' | 'days' | 'duration';
 
 interface MetricKpiCardProps {
   label: string;
@@ -35,6 +36,8 @@ function renderFormatted(val: number, format: MetricFormatKind): { text: string;
       return { text: val.toFixed(1), title: `精确值：${val.toFixed(3)}` };
     case 'days':
       return { text: `${formatExactInt(val)} 天`, title: `精确天数：${formatExactInt(val)}` };
+    case 'duration':
+      return { text: formatDurationMsSafe(val), title: `精确估算：${formatDurationMsSafe(val)}` };
   }
 }
 

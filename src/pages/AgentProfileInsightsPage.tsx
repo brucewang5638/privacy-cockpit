@@ -19,6 +19,7 @@ import { subscribeAmbient } from '../services/songsongAmbient';
 import {
   StaleProfilingRequestGuard,
   getCachedProfilingQuery,
+  isProfilingResponseForScope,
   isTauriRuntime,
   pauseProfilingIndexSync,
   queryProfilingIndex,
@@ -28,10 +29,6 @@ import {
   type ProfilingQueryResponse,
   type ProfilingViewId,
 } from '../services/profilingIndexService';
-import {
-  loadObjectProfileSnapshot,
-  type ObjectProfileSnapshot,
-} from '../services/objectProfilingService';
 import { useAgentTreeStore } from '../stores/useAgentTreeStore';
 import { useSelfPrivacyStore } from '../stores/useSelfPrivacyStore';
 import { readChartPalette, type ChartPalette } from '../components/charts/EChartBox';
@@ -41,18 +38,18 @@ import {
   AgentVerificationBadge,
 } from '../components/common/AgentVerificationBadge';
 import { OverviewProfileTab } from '../components/profiling/OverviewProfileTab';
+import { UsageCostView } from '../components/profiling/UsageCostView';
+import { ProjectActivityView } from '../components/profiling/ProjectActivityView';
+import { CollabStyleView } from '../components/profiling/CollabStyleView';
+import { HabitRhythmView } from '../components/profiling/HabitRhythmView';
+import { GrowthReviewView } from '../components/profiling/GrowthReviewView';
+import { DiagnosisView } from '../components/profiling/DiagnosisView';
 import {
   IndexHealthyPill,
   IndexStatusBanner,
   isIndexHealthyAndComplete,
 } from '../components/profiling/shared/IndexStatusBanner';
 import { DataFidelityBadge } from '../components/profiling/shared/MetricBadge';
-import { ValueCostTab } from '../components/profiling/ValueCostTab';
-import { WorkOutcomeTab } from '../components/profiling/WorkOutcomeTab';
-import { CollabEfficiencyTab } from '../components/profiling/CollabEfficiencyTab';
-import { HabitPersonalityTab } from '../components/profiling/HabitPersonalityTab';
-import { GrowthReviewTab } from '../components/profiling/GrowthReviewTab';
-import { DiagnosisOptimizeTab } from '../components/profiling/DiagnosisOptimizeTab';
 import './AgentProfileInsightsPage.css';
 
 const RANGE_OPTIONS: Array<{ value: 7 | 30 | 90; label: string }> = [
@@ -102,12 +99,12 @@ export function AgentProfileInsightsPage({
   const [queryError, setQueryError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // Legacy snapshot state for the 6 views pending M2 Phase 2 migration.
-  const [legacyProfile, setLegacyProfile] = useState<ObjectProfileSnapshot | null>(null);
   const [palette, setPalette] = useState<ChartPalette>(readChartPalette);
 
   const guardRef = useRef(new StaleProfilingRequestGuard());
+  const indexStatusRef = useRef<ProfilingIndexStatus | null>(null);
   const lastProgressRefreshRef = useRef(0);
+  indexStatusRef.current = indexStatus;
 
   useEffect(() => {
     void hydrateConsentFromBackend();
@@ -162,6 +159,17 @@ export function AgentProfileInsightsPage({
       if (cached) {
         setIndexData(cached);
         setIndexStatus(cached.status);
+      } else if (!opts?.silent) {
+        setIndexData((prev) =>
+          isProfilingResponseForScope(prev, {
+            agentId: selectedAgent,
+            rangeDays,
+            project: projectFilter,
+            model: modelFilter,
+          })
+            ? prev
+            : null,
+        );
       }
 
       const token = guardRef.current.next();
@@ -187,9 +195,13 @@ export function AgentProfileInsightsPage({
     [basicUsageStatsEnabled, modelFilter, projectFilter, rangeDays, selectedAgent],
   );
 
-  // Cache-first query + prioritized background incremental sync.
+  // Cache-first SQLite index query on scope/filter/range changes.
   useEffect(() => {
     void runIndexQuery();
+  }, [runIndexQuery]);
+
+  // Trigger background incremental sync on mount / consent enable only (decoupled from switching).
+  useEffect(() => {
     if (!basicUsageStatsEnabled || !isTauriRuntime()) return;
     void startProfilingIndexSync({
       priorityAgent: selectedAgent === 'all' ? null : selectedAgent,
@@ -199,7 +211,23 @@ export function AgentProfileInsightsPage({
       .catch(() => {
         // Error surface handled by query/status banner; never fabricate fallback data.
       });
-  }, [basicUsageStatsEnabled, rangeDays, runIndexQuery, selectedAgent]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [basicUsageStatsEnabled]);
+
+  // Only reprioritize/backfill on switch when actively indexing or missing required coverage.
+  useEffect(() => {
+    if (!basicUsageStatsEnabled || !isTauriRuntime()) return;
+    const st = indexStatusRef.current;
+    if (!st) return;
+    if (st.isIndexing || st.verifiedRecentDays < rangeDays) {
+      void startProfilingIndexSync({
+        priorityAgent: selectedAgent === 'all' ? null : selectedAgent,
+        rangeDays,
+      })
+        .then((next) => setIndexStatus(next))
+        .catch(() => {});
+    }
+  }, [basicUsageStatsEnabled, rangeDays, selectedAgent]);
 
   // Progressive UI updates while background index runs.
   useEffect(() => {
@@ -225,49 +253,18 @@ export function AgentProfileInsightsPage({
     };
   }, [basicUsageStatsEnabled, runIndexQuery]);
 
-  // Keep secondary 6 tabs working smoothly during M2 Phase 1 (before Phase 2 migration).
-  useEffect(() => {
-    if (activeView === 'overview' || !basicUsageStatsEnabled) return;
-    let cancelled = false;
-    void loadObjectProfileSnapshot({
-      selectedAgent,
-      selectedAccountId: null,
-      rangeDays,
-      accounts: [],
-      scopeLabel: scopeTitle,
-      platformLabel,
-      accountLabel: null,
-      filters: { project: projectFilter, taskId: 'all', model: modelFilter },
-      localSemanticEnabled,
-    }).then((snap) => {
-      if (!cancelled) setLegacyProfile(snap);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    activeView,
-    basicUsageStatsEnabled,
-    localSemanticEnabled,
-    modelFilter,
-    platformLabel,
-    projectFilter,
-    rangeDays,
-    scopeTitle,
-    selectedAgent,
-  ]);
-
   const handlePauseSync = () => {
     void pauseProfilingIndexSync().then(() => {
       setIndexStatus((prev) => (prev ? { ...prev, isIndexing: false, isPaused: true } : prev));
     });
   };
 
-  const handleResumeSync = () => {
+  const handleResumeSync = (force = false) => {
     if (!basicUsageStatsEnabled || !isTauriRuntime()) return;
     void startProfilingIndexSync({
       priorityAgent: selectedAgent === 'all' ? null : selectedAgent,
       rangeDays,
+      force,
     }).then((status) => setIndexStatus(status));
   };
 
@@ -281,7 +278,16 @@ export function AgentProfileInsightsPage({
   };
 
   const hasExtraFilters = projectFilter !== 'all' || modelFilter !== 'all';
-  const effectiveStatus = indexStatus ?? indexData?.status ?? null;
+  const scopeRenderKey = `${selectedAgent}:${rangeDays}:${projectFilter}:${modelFilter}`;
+  const currentIndexData = isProfilingResponseForScope(indexData, {
+    agentId: selectedAgent,
+    rangeDays,
+    project: projectFilter,
+    model: modelFilter,
+  })
+    ? indexData
+    : null;
+  const effectiveStatus = indexStatus ?? currentIndexData?.status ?? null;
   const indexHealthy = isIndexHealthyAndComplete(effectiveStatus, rangeDays);
 
   return (
@@ -307,9 +313,9 @@ export function AgentProfileInsightsPage({
             {selectedAgent !== 'all' && (
               <AgentVerificationBadge platformId={selectedAgent} variant="pill" />
             )}
-            <Eli5Tip text="基于本地统一增量索引（SQLite）秒开查询，默认不持久化对话正文、完整命令和代码内容。所有指标均标注数据可信度与覆盖状态。" />
-            {indexData ? (
-              <DataFidelityBadge fidelity={indexData.dataFidelity} />
+            <Eli5Tip text="所有分析均在本地完成，默认不保存对话正文、完整命令和代码内容。每项数据都会标明是实测、计算还是估算。" />
+            {currentIndexData ? (
+              <DataFidelityBadge fidelity={currentIndexData.dataFidelity} />
             ) : (
               <span className="dt-tag">{loading ? '读取缓存中…' : '本地真实日志'}</span>
             )}
@@ -357,7 +363,7 @@ export function AgentProfileInsightsPage({
               disabled={loading}
               onClick={() => {
                 void runIndexQuery();
-                handleResumeSync();
+                handleResumeSync(true);
               }}
             >
               <RefreshCw size={13} className={loading ? 'spin' : undefined} />
@@ -395,7 +401,7 @@ export function AgentProfileInsightsPage({
               onChange={(e) => setProjectFilter(e.target.value)}
             >
               <option value="all">全部项目</option>
-              {(indexData?.availableProjects ?? []).map((p) => (
+              {(currentIndexData?.availableProjects ?? []).map((p) => (
                 <option key={p} value={p}>
                   {p}
                 </option>
@@ -409,7 +415,7 @@ export function AgentProfileInsightsPage({
               onChange={(e) => setModelFilter(e.target.value)}
             >
               <option value="all">全部模型</option>
-              {(indexData?.availableModels ?? []).map((m) => (
+              {(currentIndexData?.availableModels ?? []).map((m) => (
                 <option key={m} value={m}>
                   {m}
                 </option>
@@ -519,62 +525,85 @@ export function AgentProfileInsightsPage({
           </section>
         )}
 
-        {basicUsageStatsEnabled && !queryError && activeView === 'overview' && indexData && (
-          <OverviewProfileTab
-            data={indexData}
-            palette={palette}
-            resolveAgentLabel={resolveAgentLabel}
-            onSelectView={setActiveView}
-            onSelectAgent={(id) => setSelectedAgent(id as PlatformId | 'all')}
-            onSelectProject={(proj) => setProjectFilter(proj)}
-            onSelectModel={(model) => setModelFilter(model)}
-          />
-        )}
-
-        {basicUsageStatsEnabled && !queryError && activeView !== 'overview' && (
-          <>
-            <div className="oc-phase-banner">
-              当前视图正在分阶段接入统一索引引擎（M2 Phase 1 已优先完成「综合画像」与 7 视图共用组件）。
-            </div>
-            {legacyProfile && legacyProfile.hasData ? (
-              <>
-                {activeView === 'usage-cost' && (
-                  <ValueCostTab profile={legacyProfile} palette={palette} />
-                )}
-                {activeView === 'projects' && (
-                  <WorkOutcomeTab profile={legacyProfile} palette={palette} />
-                )}
-                {activeView === 'collab' && (
-                  <CollabEfficiencyTab profile={legacyProfile} palette={palette} />
-                )}
-                {activeView === 'habits' && (
-                  <HabitPersonalityTab
-                    profile={legacyProfile}
-                    palette={palette}
-                    localSemanticEnabled={localSemanticEnabled}
-                  />
-                )}
-                {activeView === 'growth' && (
-                  <GrowthReviewTab profile={legacyProfile} palette={palette} />
-                )}
-                {activeView === 'diagnosis' && <DiagnosisOptimizeTab profile={legacyProfile} />}
-              </>
-            ) : (
-              <section className="dt-group oc-card" role="status">
-                <div className="oc-card-head">
-                  <span className="oc-card-title">
-                    {effectiveStatus?.isIndexing ? '正在分析本机日志…' : `「${scopeTitle}」该时段暂无记录`}
-                  </span>
-                  <span className="oc-pill is-muted">
-                    {effectiveStatus?.isIndexing ? '正在分析' : '该时段暂无记录'}
-                  </span>
-                </div>
-                <p className="oc-body-text">
-                  严禁以演示数据或固定比例填充视图；索引完成后将自动呈现真实数据。
-                </p>
-              </section>
-            )}
-          </>
+        {basicUsageStatsEnabled && !queryError && (
+          currentIndexData ? (
+            <>
+              {activeView === 'overview' && (
+                <OverviewProfileTab
+                  key={scopeRenderKey}
+                  data={currentIndexData}
+                  palette={palette}
+                  resolveAgentLabel={resolveAgentLabel}
+                  onSelectView={setActiveView}
+                  onSelectAgent={(id) => setSelectedAgent(id as PlatformId | 'all')}
+                  onSelectProject={(proj) => setProjectFilter(proj)}
+                  onSelectModel={(model) => setModelFilter(model)}
+                />
+              )}
+              {activeView === 'usage-cost' && (
+                <UsageCostView
+                  key={scopeRenderKey}
+                  data={currentIndexData}
+                  palette={palette}
+                  resolveAgentLabel={resolveAgentLabel}
+                  onSelectAgent={(id) => setSelectedAgent(id as PlatformId | 'all')}
+                  onSelectProject={(proj) => setProjectFilter(proj)}
+                  onSelectModel={(model) => setModelFilter(model)}
+                />
+              )}
+              {activeView === 'projects' && (
+                <ProjectActivityView
+                  key={scopeRenderKey}
+                  data={currentIndexData}
+                  palette={palette}
+                  resolveAgentLabel={resolveAgentLabel}
+                  onSelectProject={(proj) => setProjectFilter(proj)}
+                />
+              )}
+              {activeView === 'collab' && (
+                <CollabStyleView
+                  key={scopeRenderKey}
+                  data={currentIndexData}
+                  palette={palette}
+                  resolveAgentLabel={resolveAgentLabel}
+                  onSelectAgent={(id) => setSelectedAgent(id as PlatformId | 'all')}
+                />
+              )}
+              {activeView === 'habits' && (
+                <HabitRhythmView
+                  key={scopeRenderKey}
+                  data={currentIndexData}
+                  palette={palette}
+                />
+              )}
+              {activeView === 'growth' && (
+                <GrowthReviewView
+                  key={scopeRenderKey}
+                  data={currentIndexData}
+                  palette={palette}
+                  resolveAgentLabel={resolveAgentLabel}
+                />
+              )}
+              {activeView === 'diagnosis' && (
+                <DiagnosisView
+                  key={scopeRenderKey}
+                  data={currentIndexData}
+                  resolveAgentLabel={resolveAgentLabel}
+                  onSelectProject={(proj) => setProjectFilter(proj)}
+                />
+              )}
+            </>
+          ) : loading ? (
+            <section className="dt-group oc-card" role="status">
+              <div className="oc-card-head">
+                <span className="oc-card-title">正在加载「{scopeTitle}」数据…</span>
+                <span className="oc-pill is-info">加载中</span>
+              </div>
+              <p className="oc-body-text">
+                正在读取当前对象的本地统计结果，请稍候。
+              </p>
+            </section>
+          ) : null
         )}
 
         <footer className="oc-footer-bar">

@@ -1,68 +1,62 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   ArrowLeft,
   Blocks,
-  Check,
   ChevronLeft,
   ChevronRight,
+  Download,
   FileCode2,
-  FolderOpen,
   Globe2,
+  Pin,
   PlugZap,
   Plus,
-  Power,
   Puzzle,
   RefreshCw,
   Search,
   Send,
   Server,
   Terminal,
-  Trash2,
   X,
 } from 'lucide-react';
 import type { PlatformId } from '../types/platform';
 import { getPlatformLabel, renderPlatformIcon } from '../utils/platformMeta';
 import { isTauriRuntime } from '../services/privacyShieldService';
-import { openAgentDataPath } from '../services/dataManagerService';
-import * as api from '../services/clientExtensionsService';
 import { useAgentTreeStore } from '../stores/useAgentTreeStore';
+import { useCapabilityMetaStore } from '../stores/useCapabilityMetaStore';
 import { useExtensionCoverage } from '../services/extensionCoverageService';
 import { useSideNavEntries } from '../components/layout/useSideNavEntries';
-import { useInventory } from '../components/client-extensions/useInventory';
+import { useInventory, type Save } from '../components/client-extensions/useInventory';
 import { reloadQueues, useReloadNotices } from '../components/client-extensions/reloadStore';
 import {
-  buildPlan,
   byPlatform,
   menuOrder,
   rowsFor,
-  unknownServer,
   type Kind,
   type Row,
-  type SkillOrder,
   type Target,
 } from '../components/client-extensions/matrix';
-import { targetName, targetPath } from '../components/client-extensions/Elements';
 import {
-  classifyExtensionOrigin,
-  cleanDisplayPath,
-  computeExtensionsKpis,
-  filterExtensionRows,
+  CAPABILITY_CATEGORIES,
+  suggestAlternativeQueries,
+  type CapabilityCategoryId,
+} from '../components/extensions/capabilityCatalog';
+import {
+  buildCapabilityItems,
   filterTargetsForAgent,
-  getBuiltinSourceLabel,
-  getMcpEndpointPreview,
-  getRowAgentChips,
-  isRowActiveInTargets,
-  parentDirOf,
-  sortExtensionRows,
-  splitRowsByScopedStatus,
+  rankAndFilterCapabilities,
+  resolveAgentPlatformId,
+  type CapabilityItem,
+  type CapabilityKindFilter,
+  type CapabilitySearchGroup,
+  type CapabilitySortOrder,
+  type CapabilityStatusFilter,
   type ExtensionOrigin,
-  type ExtensionStatusFilter,
-  type ExtensionTransportFilter,
 } from '../components/extensions/extensionsModel';
 import { ExtensionDetailDrawer } from '../components/extensions/ExtensionDetailDrawer';
 import {
+  ImportFromAgentModal,
   NativeDeployModal,
   NativeMcpEditorModal,
   NativeRemoveConfirmModal,
@@ -74,292 +68,438 @@ import './ExtensionsHubPage.css';
 
 type ActiveModal =
   | { type: 'mcp'; editor: McpEditorState }
-  | { type: 'skills' }
-  | { type: 'deploy'; rows: Row[]; replace?: boolean; sourceTargetId?: string }
-  | { type: 'remove'; row: Row; site: Target | null };
+  | { type: 'skills'; initialTab?: 'local' | 'market' | 'repos'; initialQuery?: string }
+  | { type: 'import_from_agent' }
+  | { type: 'deploy'; items: CapabilityItem[]; replace?: boolean; sourceTargetId?: string; preselectCurrent?: boolean }
+  | { type: 'remove'; kind: Kind; row: Row; site: Target | null };
 
 const EMPTY_TARGETS: Target[] = [];
 const PAGE_SIZE = 30;
 
-export function ExtensionsHubPage({ initialKind = 'mcp' }: { initialKind?: Kind }) {
+export function ExtensionsHubPage({
+  initialKind = 'all',
+}: {
+  initialKind?: CapabilityKindFilter;
+}) {
   const { t } = useTranslation();
   const inTauri = isTauriRuntime();
-  const [kind, setKind] = useState<Kind>(initialKind);
+
+  const [kindFilter, setKindFilter] = useState<CapabilityKindFilter>(initialKind);
   const [originTab, setOriginTab] = useState<ExtensionOrigin>('user');
+  const [categoryFilter, setCategoryFilter] = useState<CapabilityCategoryId | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<CapabilityStatusFilter>('all');
+  const [sortOrder, setSortOrder] = useState<CapabilitySortOrder>('recommended');
   const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<ExtensionStatusFilter>('all');
-  const [transportFilter, setTransportFilter] = useState<ExtensionTransportFilter>('all');
-  const [skillOrder, setSkillOrder] = useState<SkillOrder>('platforms');
   const [page, setPage] = useState(0);
-  const [checkedIds, setCheckedIds] = useState<string[]>([]);
-  const [drawerRowId, setDrawerRowId] = useState<string | null>(null);
-  const [showScopedPaths, setShowScopedPaths] = useState(false);
+  const [checkedUids, setCheckedUids] = useState<string[]>([]);
+  const [drawerUid, setDrawerUid] = useState<string | null>(null);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [modal, setModal] = useState<ActiveModal | null>(null);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
 
   const selectedAgent = useAgentTreeStore((s) => s.selectedAgent);
   const setSelectedAgent = useAgentTreeStore((s) => s.setSelectedAgent);
+  const metaByUid = useCapabilityMetaStore((s) => s.metaByUid);
   const coverage = useExtensionCoverage();
   const { sidebarMenuEntries, moreMenuEntries } = useSideNavEntries();
 
-  const { data, reading, busy, error, dialogError, refresh, save, clearDialogError, clearError } =
-    useInventory(kind);
-  const reloadNotices = useReloadNotices((s) => s[kind]);
+  const mcpInv = useInventory('mcp');
+  const skillsInv = useInventory('skills');
+  const mcpReloadNotices = useReloadNotices((s) => s.mcp);
+  const skillsReloadNotices = useReloadNotices((s) => s.skills);
 
-  const isMcp = kind === 'mcp';
+  const prevAgentRef = useRef(selectedAgent);
+  const addMenuRef = useRef<HTMLDivElement>(null);
+  const filterMenuRef = useRef<HTMLDivElement>(null);
   const isScopedAgent = selectedAgent !== 'all';
+  const selectedAgentLabel =
+    selectedAgent !== 'all' ? getPlatformLabel(selectedAgent, t) : '';
 
   useEffect(() => {
-    setOriginTab('user');
-    setCheckedIds([]);
-    setDrawerRowId(null);
-    setShowScopedPaths(false);
-    setTransportFilter('all');
-    setStatusFilter('all');
-    setPage(0);
-  }, [kind, selectedAgent]);
-
-  useEffect(() => {
-    setPage(0);
-  }, [originTab, query, statusFilter, transportFilter, skillOrder]);
-
-  useEffect(() => {
-    setKind(initialKind);
+    setKindFilter(initialKind);
   }, [initialKind]);
 
-  const allTargets = data?.targets ?? EMPTY_TARGETS;
-  const columns = useMemo(
+  // Clear cross-page selection when switching Agent scope and notify user clearly
+  useEffect(() => {
+    if (prevAgentRef.current !== selectedAgent) {
+      prevAgentRef.current = selectedAgent;
+      setDrawerUid(null);
+      setOriginTab('user');
+      setStatusFilter('all');
+      setPage(0);
+      setCheckedUids((prev) => {
+        if (prev.length > 0) {
+          setNotice({
+            text: `已切换工具范围，原已选的 ${prev.length} 项已清空。`,
+          });
+        }
+        return [];
+      });
+    }
+  }, [selectedAgent]);
+
+  useEffect(() => {
+    setPage(0);
+  }, [kindFilter, originTab, categoryFilter, statusFilter, sortOrder, query]);
+
+  useEffect(() => {
+    if (!addMenuOpen && !filterOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (addMenuOpen && addMenuRef.current && !addMenuRef.current.contains(e.target as Node)) {
+        setAddMenuOpen(false);
+      }
+      if (filterOpen && filterMenuRef.current && !filterMenuRef.current.contains(e.target as Node)) {
+        setFilterOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [addMenuOpen, filterOpen]);
+
+  const mcpTargets = mcpInv.data?.targets ?? EMPTY_TARGETS;
+  const skillTargets = skillsInv.data?.targets ?? EMPTY_TARGETS;
+  const allTargetsMerged = useMemo(() => {
+    const map = new Map<string, Target>();
+    for (const site of [...skillTargets, ...mcpTargets]) {
+      map.set(site.targetId, site);
+    }
+    return [...map.values()];
+  }, [skillTargets, mcpTargets]);
+
+  const columns = useMemo(() => {
+    const order = menuOrder(sidebarMenuEntries, moreMenuEntries);
+    const mcpCols = byPlatform(mcpTargets, 'mcp', order);
+    const skCols = byPlatform(skillTargets, 'skills', order);
+    const seen = new Set<string>();
+    const combined = [...mcpCols, ...skCols].filter((c) => {
+      if (seen.has(c.key)) return false;
+      seen.add(c.key);
+      return true;
+    });
+    return combined.map((col) =>
+      col.key === 'plugin_cache' ? { ...col, title: '插件自带缓存' } : col,
+    );
+  }, [mcpTargets, skillTargets, sidebarMenuEntries, moreMenuEntries]);
+
+  const mcpRows = useMemo(() => rowsFor(mcpInv.data, 'name'), [mcpInv.data]);
+  const skillRows = useMemo(() => rowsFor(skillsInv.data, 'platforms'), [skillsInv.data]);
+
+  const reloadFailedTargetIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const [tid, list] of mcpReloadNotices.entries()) {
+      if (list.some((x) => x.state === 'failed')) set.add(tid);
+    }
+    for (const [tid, list] of skillsReloadNotices.entries()) {
+      if (list.some((x) => x.state === 'failed')) set.add(tid);
+    }
+    return set;
+  }, [mcpReloadNotices, skillsReloadNotices]);
+
+  const allItems = useMemo(
     () =>
-      byPlatform(allTargets, kind, menuOrder(sidebarMenuEntries, moreMenuEntries)).map((col) =>
-        col.key === 'plugin_cache' ? { ...col, title: '插件自带缓存' } : col,
-      ),
-    [allTargets, kind, sidebarMenuEntries, moreMenuEntries],
+      buildCapabilityItems({
+        mcpRows,
+        skillRows,
+        mcpTargets,
+        skillTargets,
+        selectedAgent,
+        selectedAgentLabel,
+        userMetaByUid: metaByUid,
+        reloadFailedTargetIds,
+      }),
+    [
+      mcpRows,
+      skillRows,
+      mcpTargets,
+      skillTargets,
+      selectedAgent,
+      selectedAgentLabel,
+      metaByUid,
+      reloadFailedTargetIds,
+    ],
   );
 
-  const rawRows = useMemo(() => rowsFor(data, isMcp ? 'name' : skillOrder), [data, isMcp, skillOrder]);
+  const userItems = useMemo(
+    () => allItems.filter((i) => i.origin === 'user'),
+    [allItems],
+  );
+  const builtinItems = useMemo(
+    () => allItems.filter((i) => i.origin === 'builtin'),
+    [allItems],
+  );
 
-  const { userRows, builtinRows } = useMemo(() => {
-    const user: Row[] = [];
-    const builtin: Row[] = [];
-    for (const row of rawRows) {
-      if (classifyExtensionOrigin(row, allTargets, kind) === 'user') {
-        user.push(row);
-      } else {
-        builtin.push(row);
+  const attentionCount = useMemo(
+    () => userItems.filter((i) => i.status.needsAttention).length,
+    [userItems],
+  );
+  const diffCount = useMemo(
+    () => userItems.filter((i) => i.hasMeaningfulDiff).length,
+    [userItems],
+  );
+
+  const activeOriginPool = originTab === 'user' ? userItems : builtinItems;
+  const scopedPool = useMemo(
+    () =>
+      isScopedAgent
+        ? activeOriginPool.filter((i) => i.isActiveInScope || i.status.needsAttention)
+        : activeOriginPool,
+    [activeOriginPool, isScopedAgent],
+  );
+
+  // Always reflect the selected tool's real inventory count (never jumps from 45 to 155 on search!)
+  const scopeCounts = useMemo(() => {
+    const base = isScopedAgent
+      ? userItems.filter((i) => i.isActiveInScope || i.status.needsAttention)
+      : userItems;
+    const skills = base.filter((i) => i.kind === 'skills').length;
+    const mcp = base.filter((i) => i.kind === 'mcp').length;
+    return { all: base.length, skills, mcp };
+  }, [userItems, isScopedAgent]);
+
+  const activeFilterCount =
+    Number(originTab !== 'user') +
+    Number(categoryFilter !== 'all') +
+    Number(statusFilter !== 'all');
+
+  const otherAgentSources = useMemo(() => {
+    if (!isScopedAgent) return [];
+    const excluded = resolveAgentPlatformId(selectedAgent);
+    const map = new Map<string, { id: string; label: string; count: number }>();
+    for (const item of userItems) {
+      if (item.isActiveInScope) continue;
+      for (const chip of item.coveredAgents) {
+        if (chip.platformId === excluded) continue;
+        const prev = map.get(chip.platformId);
+        if (prev) prev.count++;
+        else map.set(chip.platformId, { id: chip.platformId, label: chip.displayName, count: 1 });
       }
     }
-    return {
-      userRows: sortExtensionRows(user, kind, skillOrder),
-      builtinRows: sortExtensionRows(builtin, kind, skillOrder),
-    };
-  }, [rawRows, allTargets, kind, skillOrder]);
+    return [...map.values()].sort((a, b) => b.count - a.count);
+  }, [isScopedAgent, selectedAgent, userItems]);
 
-  const activeOriginRows = originTab === 'user' ? userRows : builtinRows;
-
-  const scopedTargets = useMemo(
-    () => filterTargetsForAgent(allTargets, selectedAgent, kind),
-    [allTargets, selectedAgent, kind],
-  );
-
-  const kpis = useMemo(
+  const filteredItems = useMemo(
     () =>
-      computeExtensionsKpis({
-        kind,
-        userRows,
-        builtinRows,
-        allTargets,
-        scopedTargets,
+      rankAndFilterCapabilities({
+        items: allItems,
+        kindFilter,
+        originTab,
+        categoryFilter,
+        statusFilter,
+        sortOrder,
+        query,
         isScopedAgent,
       }),
-    [kind, userRows, builtinRows, allTargets, scopedTargets, isScopedAgent],
+    [
+      allItems,
+      kindFilter,
+      originTab,
+      categoryFilter,
+      statusFilter,
+      sortOrder,
+      query,
+      isScopedAgent,
+    ],
   );
 
-  const filteredRows = useMemo(
-    () =>
-      filterExtensionRows({
-        rows: activeOriginRows,
-        query,
-        statusFilter: originTab === 'builtin' ? 'all' : statusFilter,
-        transportFilter: isMcp ? transportFilter : 'all',
-        scopedTargets: isScopedAgent ? scopedTargets : null,
-      }),
-    [activeOriginRows, originTab, query, statusFilter, transportFilter, isMcp, isScopedAgent, scopedTargets],
+  const suggestions = useMemo(
+    () => (query.trim() && filteredItems.length === 0 ? suggestAlternativeQueries(query) : []),
+    [query, filteredItems.length],
   );
 
-  const scopedSplit = useMemo(
-    () =>
-      isScopedAgent && statusFilter === 'all' && originTab === 'user'
-        ? splitRowsByScopedStatus(filteredRows, scopedTargets)
-        : null,
-    [isScopedAgent, statusFilter, originTab, filteredRows, scopedTargets],
-  );
-
-  const orderedRows = useMemo(
-    () =>
-      scopedSplit
-        ? [...scopedSplit.activeInScope, ...scopedSplit.inactiveInScope]
-        : filteredRows,
-    [scopedSplit, filteredRows],
-  );
-
-  const totalPages = Math.max(1, Math.ceil(orderedRows.length / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(filteredItems.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
-  const displayedRows = useMemo(
-    () => orderedRows.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE),
-    [orderedRows, safePage],
+  const displayedItems = useMemo(
+    () => filteredItems.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE),
+    [filteredItems, safePage],
   );
 
-  const displayedActiveSet = useMemo(() => {
-    if (!scopedSplit) return null;
-    return new Set(scopedSplit.activeInScope.map((r) => r.id));
-  }, [scopedSplit]);
-
-  const displayedGroups = useMemo(() => {
-    if (!scopedSplit || !displayedActiveSet) {
+  const groupedDisplay = useMemo(() => {
+    const hasQuery = query.trim().length > 0;
+    if (!isScopedAgent || !hasQuery) {
       return [
         {
-          key: 'all',
+          key: 'main',
           label:
             originTab === 'builtin'
-              ? `工具自带（${filteredRows.length}）`
+              ? `工具自带（${filteredItems.length}）`
               : isScopedAgent
-                ? `${getPlatformLabel(selectedAgent, t)}（${filteredRows.length}）`
-                : `我的列表（${filteredRows.length}）`,
-          rows: displayedRows,
+                ? `${selectedAgentLabel} 能力（${filteredItems.length}）`
+                : `全部能力（${filteredItems.length}）`,
+          items: displayedItems,
           isFirst: true,
         },
       ];
     }
-    const agentLabel = selectedAgent !== 'all' ? getPlatformLabel(selectedAgent, t) : '';
-    const activeRows = displayedRows.filter((r) => displayedActiveSet.has(r.id));
-    const inactiveRows = displayedRows.filter((r) => !displayedActiveSet.has(r.id));
-    const groups: Array<{
+
+    const defs: Array<{ key: CapabilitySearchGroup; label: string }> = [
+      { key: 'other_tools', label: '其他工具可添加' },
+      { key: 'current', label: `${selectedAgentLabel} 已有` },
+      { key: 'library', label: '仅本机库' },
+      { key: 'builtin', label: '工具自带' },
+    ];
+    const out: Array<{
       key: string;
       label: string;
-      rows: Row[];
+      items: CapabilityItem[];
+      maxScore: number;
       isFirst: boolean;
     }> = [];
-    if (activeRows.length > 0) {
-      groups.push({
-        key: 'active',
-        label: `${agentLabel} ${isMcp ? '已开启' : '已安装'}（${scopedSplit.activeInScope.length}）`,
-        rows: activeRows,
-        isFirst: true,
-      });
+    for (const def of defs) {
+      const groupItems = displayedItems.filter((i) => i.searchGroup === def.key);
+      const totalInGroup = filteredItems.filter((i) => i.searchGroup === def.key).length;
+      if (groupItems.length > 0) {
+        const maxScore = Math.max(...groupItems.map((i) => i.searchScore ?? 0));
+        out.push({
+          key: def.key,
+          label: `${def.label}（${totalInGroup}）`,
+          items: groupItems,
+          maxScore,
+          isFirst: false,
+        });
+      }
     }
-    if (inactiveRows.length > 0) {
-      groups.push({
-        key: 'inactive',
-        label: `${agentLabel} ${isMcp ? '未开启' : '未安装'}（${scopedSplit.inactiveInScope.length}）`,
-        rows: inactiveRows,
-        isFirst: groups.length === 0,
-      });
-    }
-    return groups;
+    // Order groups by highest relevance score so a top cross-tool match isn't buried
+    out.sort((a, b) => b.maxScore - a.maxScore);
+    if (out.length > 0) out[0].isFirst = true;
+    return out;
   }, [
-    scopedSplit,
-    displayedActiveSet,
-    displayedRows,
-    originTab,
-    filteredRows.length,
     isScopedAgent,
-    selectedAgent,
-    t,
-    isMcp,
+    query,
+    originTab,
+    selectedAgentLabel,
+    filteredItems,
+    displayedItems,
   ]);
 
-  const drawerRow = useMemo(
-    () => (drawerRowId ? rawRows.find((r) => r.id === drawerRowId) ?? null : null),
-    [drawerRowId, rawRows],
+  const drawerItem = useMemo(
+    () => (drawerUid ? allItems.find((i) => i.uid === drawerUid) ?? null : null),
+    [drawerUid, allItems],
   );
 
-  const selectedRows = useMemo(() => {
-    const idSet = new Set(checkedIds);
-    return filteredRows.filter((r) => idSet.has(r.id));
-  }, [checkedIds, filteredRows]);
+  const checkedItems = useMemo(() => {
+    const set = new Set(checkedUids);
+    return allItems.filter((i) => set.has(i.uid));
+  }, [allItems, checkedUids]);
 
-  const activeCoverage =
-    selectedAgent !== 'all' ? coverage.byAgent[selectedAgent] : undefined;
+  const reading = mcpInv.reading || skillsInv.reading;
+  const busy = mcpInv.busy || skillsInv.busy;
+  const scanError = mcpInv.error || skillsInv.error;
+  const hasLoadedOnce = Boolean(mcpInv.data || skillsInv.data);
+  const scanFailedWithoutData = Boolean(scanError && !hasLoadedOnce);
+  const hasReloadBanner = mcpReloadNotices.size > 0 || skillsReloadNotices.size > 0;
+  const reloadFailed = reloadFailedTargetIds.size > 0;
 
-  const mcpCount = coverage.mcpTotal || (isMcp ? userRows.length : 0);
-  const skillsCount = coverage.skillsTotal || (!isMcp ? userRows.length : 0);
+  const saveKind = useCallback(
+    (kind: Kind, run: Parameters<Save>[0], inDialog = false) =>
+      kind === 'mcp' ? mcpInv.save(run, inDialog) : skillsInv.save(run, inDialog),
+    [mcpInv.save, skillsInv.save],
+  );
+
+  const refreshBoth = useCallback(async () => {
+    await Promise.all([mcpInv.refresh(), skillsInv.refresh()]);
+    coverage.reload();
+  }, [mcpInv.refresh, skillsInv.refresh, coverage.reload]);
 
   const showNotice = useCallback((text: string, isErr = false) => {
     setNotice({ text, error: isErr });
   }, []);
 
-  const handleOpenAdd = () => {
-    clearDialogError();
-    setModal(isMcp ? { type: 'mcp', editor: { create: true } } : { type: 'skills' });
-  };
-
-  const handleRefresh = () => {
+  const clearErrors = () => {
     setNotice(null);
-    void refresh();
-    coverage.reload();
+    mcpInv.clearError();
+    skillsInv.clearError();
   };
 
-  const handleQuickEnable = async (row: Row, site: Target) => {
-    const plan = buildPlan([row], [site], new Map(), false);
-    if (plan.shared.length || plan.missing.length || plan.unavailable) {
-      clearDialogError();
-      setModal({ type: 'deploy', rows: [row], replace: false });
-      return;
-    }
-    await save(() => (isMcp ? api.syncMcp(plan.mcp) : api.syncSkill(plan.skills)));
+  const clearDialogErrors = () => {
+    mcpInv.clearDialogError();
+    skillsInv.clearDialogError();
   };
 
-  const handleOpenTargetDir = async (rawPath: string | null | undefined) => {
-    const dir = parentDirOf(rawPath);
-    if (!dir) return;
-    try {
-      await openAgentDataPath(dir);
-    } catch (err) {
-      showNotice(`无法打开目录：${err instanceof Error ? err.message : String(err)}`, true);
-    }
-  };
-
-  const toggleChecked = (id: string) => {
-    setCheckedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+  const toggleChecked = (uid: string) => {
+    setCheckedUids((prev) =>
+      prev.includes(uid) ? prev.filter((x) => x !== uid) : [...prev, uid],
     );
   };
 
-  const toggleSelectAll = () => {
-    if (selectedRows.length === displayedRows.length && displayedRows.length > 0) {
-      setCheckedIds([]);
+  const toggleSelectPage = () => {
+    const pageIds = displayedItems.map((i) => i.uid);
+    const allPageSelected =
+      pageIds.length > 0 && pageIds.every((id) => checkedUids.includes(id));
+    if (allPageSelected) {
+      const set = new Set(pageIds);
+      setCheckedUids((prev) => prev.filter((id) => !set.has(id)));
     } else {
-      setCheckedIds(displayedRows.map((r) => r.id));
+      setCheckedUids((prev) => [...new Set([...prev, ...pageIds])]);
     }
   };
 
   const resetFilters = () => {
     setQuery('');
+    setCategoryFilter('all');
     setStatusFilter('all');
-    setTransportFilter('all');
+    setKindFilter('all');
+    setOriginTab('user');
   };
 
   const closeModal = () => {
-    clearDialogError();
+    clearDialogErrors();
     setModal(null);
   };
 
-  const hasReloadBanner = reloadNotices.size > 0;
-  const reloadFailed = [...reloadNotices.values()].some((arr) =>
-    arr.some((x) => x.state === 'failed'),
-  );
+  const handlePrimaryAction = (item: CapabilityItem) => {
+    if (item.status.needsAttention) {
+      setDrawerUid(item.uid);
+      return;
+    }
+    if (isScopedAgent) {
+      if (item.isActiveInScope) {
+        setDrawerUid(item.uid);
+        return;
+      }
+      clearDialogErrors();
+      setModal({
+        type: 'deploy',
+        items: [item],
+        replace: false,
+        preselectCurrent: true,
+      });
+      return;
+    }
+    if (item.status.kind === 'library_only') {
+      clearDialogErrors();
+      setModal({ type: 'deploy', items: [item], replace: false });
+      return;
+    }
+    clearDialogErrors();
+    setModal({
+      type: 'deploy',
+      items: [item],
+      replace: false,
+    });
+  };
+
+  const activeDialogError = mcpInv.dialogError || skillsInv.dialogError;
+
+  const scopedPreselectIds = useMemo(() => {
+    if (!isScopedAgent) return [];
+    return [
+      ...filterTargetsForAgent(mcpTargets, selectedAgent, 'mcp'),
+      ...filterTargetsForAgent(skillTargets, selectedAgent, 'skills'),
+    ].map((t) => t.targetId);
+  }, [isScopedAgent, mcpTargets, skillTargets, selectedAgent]);
 
   return (
     <div className="dt-page">
-      {/* Native 46px Window Toolbar */}
+      {/* Compact 46px Native Toolbar */}
       <header className="dt-toolbar">
         <div className="dt-toolbar-left">
           {isScopedAgent ? (
             <button
               type="button"
               className="dt-btn dt-btn-icon"
-              title="返回全部"
-              aria-label="返回全部"
+              title="返回全部工具"
+              aria-label="返回全部工具"
               onClick={() => setSelectedAgent('all')}
             >
               <ArrowLeft size={14} />
@@ -369,83 +509,145 @@ export function ExtensionsHubPage({ initialKind = 'mcp' }: { initialKind?: Kind 
           )}
           {isScopedAgent && renderPlatformIcon(selectedAgent, 16)}
           <h1 className="dt-toolbar-title">
-            {isScopedAgent
-              ? `${getPlatformLabel(selectedAgent, t)} · 技能与 MCP`
-              : '技能与 MCP'}
+            {isScopedAgent ? selectedAgentLabel : '技能与 MCP'}
           </h1>
-          <span className="dt-tag">
-            {isScopedAgent && activeCoverage
-              ? `${activeCoverage.mcpInstalled} 个 MCP · ${activeCoverage.skillsInstalled} 个技能`
-              : `${mcpCount} 个 MCP · ${skillsCount} 个技能`}
-          </span>
-          <Eli5Tip text="MCP 是给 AI 用的外接工具，Skills 是给 AI 看的操作说明书。默认只显示你自己安装或启用的内容，工具内置与插件自带的单独放在「工具自带」里。" />
+          {inTauri && !scanFailedWithoutData && (
+            <span className="dt-tag">
+              已有 {scopeCounts.all} 项 · {scopeCounts.skills} 技能 {scopeCounts.mcp} MCP
+            </span>
+          )}
+          {inTauri && !scanFailedWithoutData && attentionCount > 0 && (
+            <button
+              type="button"
+              className="ex-pill is-warn ex-toolbar-alert"
+              onClick={() => {
+                setOriginTab('user');
+                setStatusFilter((prev) => (prev === 'attention' ? 'all' : 'attention'));
+              }}
+            >
+              <AlertTriangle size={11} />
+              <span>待处理 {attentionCount}</span>
+            </button>
+          )}
+          <Eli5Tip text="技能教 AI 怎么做一件事，MCP 让 AI 连接并操作外部服务。输入中文用途就能一起找到，点条目即可看怎么用和复制示例。" />
         </div>
 
         <div className="dt-toolbar-right">
           <button
             type="button"
-            className="dt-btn"
+            className="dt-btn dt-btn-icon"
+            title={reading ? '扫描中…' : '刷新'}
+            aria-label="刷新"
             disabled={!inTauri || reading || busy}
-            onClick={handleRefresh}
+            onClick={() => {
+              clearErrors();
+              void refreshBoth();
+            }}
           >
-            <RefreshCw size={13} className={reading ? 'ex-spin' : undefined} />
-            <span>{reading ? '读取中…' : '刷新'}</span>
+            <RefreshCw size={14} className={reading ? 'ex-spin' : undefined} />
           </button>
-          <button
-            type="button"
-            className="dt-btn-primary"
-            disabled={!inTauri || busy}
-            onClick={handleOpenAdd}
-          >
-            <Plus size={13} />
-            <span>{isMcp ? '添加工具 (MCP)' : '添加技能'}</span>
-          </button>
+
+          {isScopedAgent && inTauri && otherAgentSources.length > 0 && (
+            <button
+              type="button"
+              className="dt-btn"
+              disabled={busy}
+              onClick={() => {
+                clearDialogErrors();
+                setModal({ type: 'import_from_agent' });
+              }}
+            >
+              <Download size={13} />
+              <span>从其他工具添加</span>
+            </button>
+          )}
+
+          <div className="ex-add-menu-wrap" ref={addMenuRef}>
+            <button
+              type="button"
+              className="dt-btn-primary"
+              disabled={!inTauri || busy}
+              onClick={() => setAddMenuOpen((v) => !v)}
+            >
+              <Plus size={13} />
+              <span>添加</span>
+            </button>
+            {addMenuOpen && (
+              <div className="ex-add-menu" role="menu">
+                {isScopedAgent && otherAgentSources.length > 0 && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAddMenuOpen(false);
+                      clearDialogErrors();
+                      setModal({ type: 'import_from_agent' });
+                    }}
+                  >
+                    <Download size={13} />
+                    <span>从其他工具添加</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    clearDialogErrors();
+                    setModal({ type: 'skills', initialTab: 'local' });
+                  }}
+                >
+                  <Blocks size={13} />
+                  <span>导入技能</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    clearDialogErrors();
+                    setModal({ type: 'mcp', editor: { create: true } });
+                  }}
+                >
+                  <PlugZap size={13} />
+                  <span>连接 MCP 服务</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
-      {/* Native Underline Sub-Tab Bar */}
-      <nav className="ex-tabs" aria-label="扩展类型">
-        <button
-          type="button"
-          className={`ex-tab-btn${isMcp ? ' is-active' : ''}`}
-          aria-current={isMcp ? 'page' : undefined}
-          onClick={() => setKind('mcp')}
-        >
-          <PlugZap size={13} />
-          <span>MCP 服务</span>
-          {mcpCount > 0 && <span className="dt-tag">{mcpCount}</span>}
-        </button>
-        <button
-          type="button"
-          className={`ex-tab-btn${!isMcp ? ' is-active' : ''}`}
-          aria-current={!isMcp ? 'page' : undefined}
-          onClick={() => setKind('skills')}
-        >
-          <Blocks size={13} />
-          <span>Skills 技能</span>
-          {skillsCount > 0 && <span className="dt-tag">{skillsCount}</span>}
-        </button>
-      </nav>
-
-      {/* Native Scrollable Content Body */}
+      {/* Main Content Body (No 4-cell KPI strip) */}
       <div className="dt-body">
-        {(notice || error) && (
+        {(notice || scanError) && (
           <div
-            className={`dt-notice${notice?.error || error ? ' is-error' : ''}`}
+            className={`dt-notice${notice?.error || scanError ? ' is-error' : ''}`}
             role="status"
           >
-            <span>{notice?.text || error}</span>
-            <button
-              type="button"
-              className="dt-btn-ghost dt-btn-icon"
-              aria-label="关闭提示"
-              onClick={() => {
-                setNotice(null);
-                clearError();
-              }}
-            >
-              <X size={13} />
-            </button>
+            <span>{notice?.text || scanError}</span>
+            <div className="ex-inline-actions">
+              {scanError && inTauri && (
+                <button
+                  type="button"
+                  className="dt-btn ex-mini-btn"
+                  onClick={() => {
+                    clearErrors();
+                    void refreshBoth();
+                  }}
+                >
+                  重新扫描
+                </button>
+              )}
+              <button
+                type="button"
+                className="dt-btn-ghost dt-btn-icon"
+                aria-label="关闭提示"
+                onClick={clearErrors}
+              >
+                <X size={13} />
+              </button>
+            </div>
           </div>
         )}
 
@@ -453,7 +655,7 @@ export function ExtensionsHubPage({ initialKind = 'mcp' }: { initialKind?: Kind 
           <div className={`dt-notice${reloadFailed ? ' is-error' : ''}`} role="status">
             <span>
               {reloadFailed
-                ? '配置已保存，但部分客户端自动刷新失败，重启对应软件即可生效。'
+                ? '配置已保存，但部分工具自动刷新失败，请手动重载或重启对应客户端。'
                 : '配置已保存，已通知相关 AI 工具刷新（不支持热刷新的工具重启后生效）。'}
             </span>
             <div className="ex-inline-actions">
@@ -461,16 +663,22 @@ export function ExtensionsHubPage({ initialKind = 'mcp' }: { initialKind?: Kind 
                 <button
                   type="button"
                   className="dt-btn ex-mini-btn"
-                  onClick={reloadQueues[kind].retry}
+                  onClick={() => {
+                    reloadQueues.mcp.retry();
+                    reloadQueues.skills.retry();
+                  }}
                 >
-                  重试
+                  重试刷新
                 </button>
               )}
               <button
                 type="button"
                 className="dt-btn-ghost dt-btn-icon"
                 aria-label="关闭提示"
-                onClick={reloadQueues[kind].dismiss}
+                onClick={() => {
+                  reloadQueues.mcp.dismiss();
+                  reloadQueues.skills.dismiss();
+                }}
               >
                 <X size={13} />
               </button>
@@ -483,161 +691,35 @@ export function ExtensionsHubPage({ initialKind = 'mcp' }: { initialKind?: Kind 
             <div className="dt-row ex-empty-state">
               <Puzzle size={22} className="ex-empty-icon" aria-hidden="true" />
               <div>
-                <strong>浏览器预览模式无法读取本机 MCP 与 Skills 配置</strong>
-                <p>请在桌面端打开本页，查看真实的本机配置与开关状态。</p>
+                <strong>当前环境无法访问本机配置</strong>
+                <p>请在松松工作台桌面端打开本页，查看真实的本机技能与 MCP 服务。</p>
               </div>
+            </div>
+          </div>
+        ) : scanFailedWithoutData ? (
+          <div className="dt-group">
+            <div className="dt-row ex-empty-state">
+              <AlertTriangle size={22} className="ex-empty-icon" />
+              <div>
+                <strong>读取本机配置失败</strong>
+                <p>未展示空数量以免误导。请检查配置文件权限或点击重新扫描。</p>
+              </div>
+              <button
+                type="button"
+                className="dt-btn-primary"
+                onClick={() => {
+                  clearErrors();
+                  void refreshBoth();
+                }}
+              >
+                重新扫描
+              </button>
             </div>
           </div>
         ) : (
           <>
-            {/* 4-Cell Native Hairline KPI Strip (clean user counts only) */}
-            <section className="dt-kpi-strip" aria-label="概览统计">
-              <div className="dt-kpi-cell">
-                <span className="dt-kpi-label">
-                  {isMcp ? '我的 MCP 服务' : '我的技能'}
-                </span>
-                <span className="dt-kpi-value">{kpis.total}</span>
-                <span className="dt-kpi-sub">仅统计你安装或启用的内容</span>
-              </div>
-
-              <div className="dt-kpi-cell">
-                <span className="dt-kpi-label">
-                  {isScopedAgent
-                    ? isMcp
-                      ? '当前工具已开启'
-                      : '当前工具已安装'
-                    : isMcp
-                      ? '已开启'
-                      : '已安装'}
-                </span>
-                <span
-                  className="dt-kpi-value"
-                  style={{ color: kpis.activeCount > 0 ? 'var(--dt-ok)' : undefined }}
-                >
-                  {kpis.activeCount}
-                </span>
-                <span className="dt-kpi-sub">
-                  已接入 {kpis.detectedTargetCount} 个 AI 工具
-                </span>
-              </div>
-
-              {isMcp ? (
-                <div className="dt-kpi-cell">
-                  <span className="dt-kpi-label">联网服务</span>
-                  <span className="dt-kpi-value">{kpis.remoteCount}</span>
-                  <span className="dt-kpi-sub">仅统计连接外网的服务（不含本机端口）</span>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className={`dt-kpi-cell ex-kpi-btn${originTab === 'builtin' ? ' is-active-info' : ''}`}
-                  onClick={() => setOriginTab((p) => (p === 'builtin' ? 'user' : 'builtin'))}
-                >
-                  <span className="dt-kpi-label">工具自带</span>
-                  <span className="dt-kpi-value">{kpis.builtinCount}</span>
-                  <span className="dt-kpi-sub">
-                    {originTab === 'builtin' ? '点击切回「我的」' : '内置与插件自带，点击查看'}
-                  </span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                className={`dt-kpi-cell ex-kpi-btn${statusFilter === 'diff' ? ' is-active' : ''}`}
-                onClick={() => {
-                  setOriginTab('user');
-                  setStatusFilter((prev) => (prev === 'diff' ? 'all' : 'diff'));
-                }}
-              >
-                <span className="dt-kpi-label">
-                  {isMcp ? '多端不一致' : '内容不一致'}
-                </span>
-                <span
-                  className="dt-kpi-value"
-                  style={{ color: kpis.diffCount > 0 ? 'var(--dt-warn)' : undefined }}
-                >
-                  {kpis.diffCount}
-                </span>
-                <span className="dt-kpi-sub">
-                  {kpis.diffCount > 0 ? '点击查看并统一配置' : '各工具配置保持一致'}
-                </span>
-              </button>
-            </section>
-
-            {/* Scoped Agent Config Paths (collapsible) */}
-            {isScopedAgent && scopedTargets.length > 0 && (
-              <section className="dt-section">
-                <div className="dt-section-head">
-                  <h2 className="dt-section-label">
-                    {getPlatformLabel(selectedAgent, t)} 配置文件位置（{scopedTargets.length}）
-                  </h2>
-                  <button
-                    type="button"
-                    className="dt-btn-ghost ex-mini-btn"
-                    onClick={() => setShowScopedPaths((v) => !v)}
-                  >
-                    <span>{showScopedPaths ? '收起配置文件路径' : '查看配置文件路径'}</span>
-                  </button>
-                </div>
-                {showScopedPaths && (
-                  <div className="dt-group">
-                    {scopedTargets.map((site) => {
-                      const rawPath = targetPath(site, kind);
-                      const displayPath = cleanDisplayPath(rawPath);
-                      const ro = isMcp ? site.mcpReadOnly : site.skillsReadOnly;
-                      return (
-                        <div key={site.targetId} className="dt-row">
-                          <div className="dt-row-info">
-                            <div className="ex-title-line">
-                              <span className="dt-row-label">{targetName(site, columns)}</span>
-                              {ro && <span className="dt-tag">只读</span>}
-                              {!site.detected && <span className="dt-tag">未检测到</span>}
-                            </div>
-                            <span className="dt-row-mono" title={site.readError || displayPath}>
-                              {site.readError || displayPath || '—'}
-                            </span>
-                          </div>
-                          {rawPath && (
-                            <button
-                              type="button"
-                              className="dt-btn ex-mini-btn"
-                              onClick={() => void handleOpenTargetDir(rawPath)}
-                            >
-                              <FolderOpen size={12} />
-                              <span>打开目录</span>
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            )}
-
-            {/* Filter & Origin Bar */}
-            <div className="ex-filter-bar">
-              <div className="dt-segmented" role="tablist" aria-label="来源分类">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={originTab === 'user'}
-                  className={`dt-seg-btn${originTab === 'user' ? ' is-active' : ''}`}
-                  onClick={() => setOriginTab('user')}
-                >
-                  我的 {userRows.length}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={originTab === 'builtin'}
-                  className={`dt-seg-btn${originTab === 'builtin' ? ' is-active' : ''}`}
-                  onClick={() => setOriginTab('builtin')}
-                >
-                  工具自带 {builtinRows.length}
-                </button>
-              </div>
-
+            {/* Single-Row Unified Search & Filter Bar */}
+            <div className="ex-filter-bar ex-filter-single-row">
               <div className="ex-search-wrap">
                 <Search size={13} className="ex-search-icon" aria-hidden="true" />
                 <input
@@ -645,187 +727,326 @@ export function ExtensionsHubPage({ initialKind = 'mcp' }: { initialKind?: Kind 
                   className="ex-search-input"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder={isMcp ? '搜索服务名、命令或网址…' : '搜索技能名或简介…'}
-                  aria-label="搜索"
+                  placeholder="搜索用途、名称或命令，如：审代码、查 PR、Blender…"
+                  aria-label="搜索技能或 MCP 服务"
                 />
               </div>
 
-              {originTab === 'user' && (
-                <div className="dt-segmented" role="tablist" aria-label="状态筛选">
+              <div className="dt-segmented ex-no-shrink" role="tablist" aria-label="类型筛选">
+                {(
+                  [
+                    ['all', '全部'],
+                    ['skills', '技能'],
+                    ['mcp', 'MCP 服务'],
+                  ] as const
+                ).map(([k, lbl]) => (
                   <button
+                    key={k}
                     type="button"
                     role="tab"
-                    aria-selected={statusFilter === 'all'}
-                    className={`dt-seg-btn${statusFilter === 'all' ? ' is-active' : ''}`}
-                    onClick={() => setStatusFilter('all')}
+                    aria-selected={kindFilter === k}
+                    className={`dt-seg-btn${kindFilter === k ? ' is-active' : ''}`}
+                    onClick={() => setKindFilter(k)}
                   >
-                    全部
+                    {lbl}
                   </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={statusFilter === 'active'}
-                    className={`dt-seg-btn${statusFilter === 'active' ? ' is-active' : ''}`}
-                    onClick={() => setStatusFilter('active')}
-                  >
-                    {isMcp ? '已开启' : '已安装'}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={statusFilter === 'inactive'}
-                    className={`dt-seg-btn${statusFilter === 'inactive' ? ' is-active' : ''}`}
-                    onClick={() => setStatusFilter('inactive')}
-                  >
-                    {isMcp ? '未开启' : '未安装'}
-                  </button>
-                </div>
-              )}
+                ))}
+              </div>
 
-              {isMcp ? (
-                <select
-                  className="ex-select"
-                  aria-label="按运行方式筛选"
-                  value={transportFilter}
-                  onChange={(e) => setTransportFilter(e.target.value as ExtensionTransportFilter)}
-                >
-                  <option value="all">全部方式</option>
-                  <option value="local_cmd">本机程序</option>
-                  <option value="local_http">本机服务</option>
-                  <option value="remote_http">联网服务</option>
-                </select>
-              ) : (
-                <select
-                  className="ex-select"
-                  aria-label="技能排序"
-                  value={skillOrder}
-                  onChange={(e) => setSkillOrder(e.target.value as SkillOrder)}
-                >
-                  <option value="platforms">常用优先</option>
-                  <option value="installed">已安装优先</option>
-                  <option value="name">按名称 A–Z</option>
-                </select>
-              )}
-
-              {originTab === 'user' && kpis.diffCount > 0 && (
+              <div className="ex-add-menu-wrap ex-no-shrink" ref={filterMenuRef}>
                 <button
                   type="button"
-                  className={`dt-btn ex-diff-btn${statusFilter === 'diff' ? ' is-active' : ''}`}
-                  onClick={() =>
-                    setStatusFilter((prev) => (prev === 'diff' ? 'all' : 'diff'))
-                  }
+                  className={`dt-btn${activeFilterCount > 0 ? ' is-filter-active' : ''}`}
+                  onClick={() => setFilterOpen((v) => !v)}
                 >
-                  <AlertTriangle size={12} />
-                  <span>不一致 {kpis.diffCount}</span>
+                  <span>筛选</span>
+                  {activeFilterCount > 0 && (
+                    <span className="ex-filter-badge">{activeFilterCount}</span>
+                  )}
                 </button>
-              )}
+                {filterOpen && (
+                  <div className="ex-filter-popover" role="dialog" aria-label="筛选条件">
+                    <div className="ex-field">
+                      <span>来源</span>
+                      <div className="dt-segmented">
+                        <button
+                          type="button"
+                          className={`dt-seg-btn${originTab === 'user' ? ' is-active' : ''}`}
+                          onClick={() => setOriginTab('user')}
+                        >
+                          我的
+                        </button>
+                        <button
+                          type="button"
+                          className={`dt-seg-btn${originTab === 'builtin' ? ' is-active' : ''}`}
+                          onClick={() => setOriginTab('builtin')}
+                        >
+                          工具自带 ({builtinItems.length})
+                        </button>
+                      </div>
+                    </div>
+                    <label className="ex-field">
+                      <span>用途分类</span>
+                      <select
+                        className="ex-select"
+                        value={categoryFilter}
+                        onChange={(e) => setCategoryFilter(e.target.value as CapabilityCategoryId | 'all')}
+                      >
+                        <option value="all">全部分类</option>
+                        {CAPABILITY_CATEGORIES.map((cat) => (
+                          <option key={cat.id} value={cat.id}>
+                            {cat.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="ex-field">
+                      <span>状态</span>
+                      <select
+                        className="ex-select"
+                        value={statusFilter}
+                        onChange={(e) => setStatusFilter(e.target.value as CapabilityStatusFilter)}
+                      >
+                        <option value="all">全部状态</option>
+                        <option value="installed">已添加</option>
+                        {isScopedAgent && <option value="available_elsewhere">可从其他工具添加</option>}
+                        <option value="library_only">仅本机库</option>
+                        {attentionCount > 0 && <option value="attention">待处理 ({attentionCount})</option>}
+                        {diffCount > 0 && <option value="diff">配置不同 ({diffCount})</option>}
+                      </select>
+                    </label>
+                    {activeFilterCount > 0 && (
+                      <button
+                        type="button"
+                        className="dt-btn-ghost ex-mini-btn"
+                        style={{ alignSelf: 'flex-end' }}
+                        onClick={() => {
+                          setOriginTab('user');
+                          setCategoryFilter('all');
+                          setStatusFilter('all');
+                        }}
+                      >
+                        重置筛选
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <select
+                className="ex-select ex-no-shrink"
+                aria-label="排序方式"
+                value={sortOrder}
+                onChange={(e) => setSortOrder(e.target.value as CapabilitySortOrder)}
+              >
+                <option value="recommended">{query.trim() ? '按相关性排序' : '默认推荐'}</option>
+                <option value="platforms">覆盖工具最多</option>
+                <option value="name">按名称 A–Z</option>
+              </select>
             </div>
 
             {originTab === 'builtin' && (
               <div className="ex-origin-note">
-                这里集中存放 AI 工具内置、插件缓存或工作台自带的只读内容，默认不混入「我的」列表。如需给其他 AI 使用，点击右侧「同步到其他工具」即可。
+                这里集中存放 AI 工具内置、插件缓存或工作台自带的只读内容，不混入「我的」列表。如需在其他工具中使用，点击右侧「添加到其他工具」即可。
               </div>
             )}
 
-            {/* Batch Action Bar */}
-            {selectedRows.length > 0 && (
+            {/* Cross-page Mixed Batch Bar */}
+            {checkedItems.length > 0 && (
               <div className="ex-batch-bar">
-                <span>已选 {selectedRows.length} 项</span>
+                <span>
+                  已选 {checkedItems.length} 项（跨页选择已保留 ·{' '}
+                  {checkedItems.filter((i) => i.kind === 'skills').length} 技能 /{' '}
+                  {checkedItems.filter((i) => i.kind === 'mcp').length} MCP）
+                </span>
                 <div className="ex-inline-actions">
                   <button
                     type="button"
                     className="dt-btn-primary ex-mini-btn"
                     disabled={busy}
                     onClick={() => {
-                      clearDialogError();
-                      setModal({ type: 'deploy', rows: selectedRows, replace: false });
+                      clearDialogErrors();
+                      setModal({ type: 'deploy', items: checkedItems, replace: false });
                     }}
                   >
                     <Send size={12} />
-                    <span>批量同步到其他工具</span>
+                    <span>添加到其他工具</span>
                   </button>
                   <button
                     type="button"
                     className="dt-btn-ghost ex-mini-btn"
-                    onClick={() => setCheckedIds([])}
+                    onClick={() => setCheckedUids([])}
                   >
-                    取消选择
+                    清空选择
                   </button>
                 </div>
               </div>
             )}
 
-            {/* Main Native List */}
-            {isScopedAgent && scopedTargets.length === 0 ? (
-              <div className="dt-group">
-                <div className="dt-row ex-empty-state">
-                  <Puzzle size={22} className="ex-empty-icon" />
-                  <div>
-                    <strong>
-                      暂未检测到 {getPlatformLabel(selectedAgent, t)} 的本地配置
-                    </strong>
-                    <p>请先安装并打开一次该客户端，再点击右上角「刷新」。</p>
-                  </div>
-                  <button
-                    type="button"
-                    className="dt-btn"
-                    onClick={() => setSelectedAgent('all')}
-                  >
-                    返回全部
-                  </button>
-                </div>
-              </div>
-            ) : !data && reading ? (
+            {/* Main List / Empty / Zero-Result States */}
+            {!hasLoadedOnce && reading ? (
               <div className="dt-group">
                 <div className="dt-row ex-empty-state">
                   <RefreshCw size={16} className="ex-spin" />
-                  <span>正在读取本机 {isMcp ? 'MCP 服务' : 'Skills 技能'} 配置…</span>
+                  <span>正在扫描本机技能与 MCP 服务…</span>
                 </div>
               </div>
-            ) : activeOriginRows.length === 0 ? (
+            ) : userItems.length === 0 && builtinItems.length === 0 ? (
+              /* Scene D: Empty machine */
+              <div className="ex-empty-cards">
+                <button
+                  type="button"
+                  className="ex-empty-card"
+                  onClick={() => {
+                    clearDialogErrors();
+                    setModal({ type: 'skills', initialTab: 'local' });
+                  }}
+                >
+                  <Blocks size={20} />
+                  <strong>导入技能</strong>
+                  <span>教 AI 按固定方法做事，例如「按检查清单审查本地代码改动」。</span>
+                </button>
+                <button
+                  type="button"
+                  className="ex-empty-card"
+                  onClick={() => {
+                    clearDialogErrors();
+                    setModal({ type: 'mcp', editor: { create: true } });
+                  }}
+                >
+                  <PlugZap size={20} />
+                  <strong>连接 MCP 服务</strong>
+                  <span>让 AI 读取或操作外部工具，例如「读取指定 GitHub PR 的改动」。</span>
+                </button>
+              </div>
+            ) : isScopedAgent &&
+              !query.trim() &&
+              originTab === 'user' &&
+              statusFilter === 'all' &&
+              scopedPool.length === 0 ? (
+              /* Scene D: New empty AI tool with reusable items elsewhere */
               <div className="dt-group">
                 <div className="dt-row ex-empty-state">
-                  {isMcp ? (
-                    <PlugZap size={22} className="ex-empty-icon" />
-                  ) : (
-                    <Blocks size={22} className="ex-empty-icon" />
-                  )}
+                  <Download size={22} className="ex-empty-icon" />
                   <div>
-                    <strong>
-                      {originTab === 'user'
-                        ? `还没有你自己的 ${isMcp ? 'MCP 工具' : 'Skills 技能'}`
-                        : '没有检测到工具自带或插件缓存项目'}
-                    </strong>
+                    <strong>{selectedAgentLabel} 还没有添加任何技能或 MCP</strong>
                     <p>
-                      {originTab === 'user'
-                        ? '点击右上角按钮添加，或切到「工具自带」里同步到其他工具。'
-                        : '当前所有项目都已在「我的」列表中管理。'}
+                      {otherAgentSources.length > 0
+                        ? `可直接从 ${otherAgentSources.map((s) => `${s.label}（${s.count}）`).join('、')} 挑选复用，跳过已共享项目并保留原有差异。`
+                        : '可以从本机导入技能或连接 MCP 服务开始。'}
                     </p>
                   </div>
-                  {originTab === 'user' && (
-                    <button type="button" className="dt-btn-primary" onClick={handleOpenAdd}>
-                      <Plus size={13} />
-                      <span>{isMcp ? '添加工具 (MCP)' : '添加技能'}</span>
-                    </button>
-                  )}
+                  <div className="ex-inline-actions">
+                    {otherAgentSources.length > 0 ? (
+                      <button
+                        type="button"
+                        className="dt-btn-primary"
+                        onClick={() => {
+                          clearDialogErrors();
+                          setModal({ type: 'import_from_agent' });
+                        }}
+                      >
+                        <Download size={13} />
+                        <span>从其他工具添加</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="dt-btn-primary"
+                        onClick={() => {
+                          clearDialogErrors();
+                          setModal({ type: 'skills', initialTab: 'local' });
+                        }}
+                      >
+                        <Plus size={13} />
+                        <span>导入技能</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
-            ) : filteredRows.length === 0 ? (
+            ) : filteredItems.length === 0 ? (
+              /* Scene D: Zero search hits */
               <div className="dt-group">
                 <div className="dt-row ex-empty-state">
                   <Search size={20} className="ex-empty-icon" />
                   <div>
-                    <strong>没有匹配当前筛选条件的条目</strong>
-                    <p>试试更换搜索词或清空筛选条件。</p>
+                    <strong>
+                      {query.trim()
+                        ? `本地未找到与「${query.trim()}」直接匹配的能力（0 条）`
+                        : '当前筛选条件下没有条目'}
+                    </strong>
+                    <p>
+                      你可以清除筛选、查看全部工具、从文件导入，或手动去外部市场搜索（发送关键词前会再次提示）。
+                    </p>
+                    {suggestions.length > 0 && (
+                      <div className="ex-suggest-row">
+                        <span>想改搜相关词吗？</span>
+                        {suggestions.map((sug) => (
+                          <button
+                            key={sug}
+                            type="button"
+                            className="ex-cat-chip"
+                            onClick={() => setQuery(sug)}
+                          >
+                            改搜「{sug}」
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  <button type="button" className="dt-btn" onClick={resetFilters}>
-                    重置筛选
-                  </button>
+                  <div className="ex-inline-actions">
+                    {query.trim() && (
+                      <button type="button" className="dt-btn" onClick={() => setQuery('')}>
+                        清空搜索
+                      </button>
+                    )}
+                    {isScopedAgent && (
+                      <button
+                        type="button"
+                        className="dt-btn"
+                        onClick={() => setSelectedAgent('all')}
+                      >
+                        查看全部工具
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="dt-btn"
+                      onClick={() => {
+                        clearDialogErrors();
+                        setModal({ type: 'skills', initialTab: 'local' });
+                      }}
+                    >
+                      从文件导入
+                    </button>
+                    {query.trim() && (
+                      <button
+                        type="button"
+                        className="dt-btn-primary"
+                        onClick={() => {
+                          clearDialogErrors();
+                          setModal({
+                            type: 'skills',
+                            initialTab: 'market',
+                            initialQuery: query.trim(),
+                          });
+                        }}
+                      >
+                        去市场搜索「{query.trim()}」
+                      </button>
+                    )}
+                    {!query.trim() && (
+                      <button type="button" className="dt-btn" onClick={resetFilters}>
+                        重置筛选
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             ) : (
               <>
-                {displayedGroups.map((group) => (
+                {groupedDisplay.map((group) => (
                   <section key={group.key} className="dt-section">
                     <div className="dt-section-head">
                       {group.isFirst ? (
@@ -834,10 +1055,10 @@ export function ExtensionsHubPage({ initialKind = 'mcp' }: { initialKind?: Kind 
                             type="checkbox"
                             className="ex-checkbox"
                             checked={
-                              selectedRows.length === displayedRows.length &&
-                              displayedRows.length > 0
+                              displayedItems.length > 0 &&
+                              displayedItems.every((i) => checkedUids.includes(i.uid))
                             }
-                            onChange={toggleSelectAll}
+                            onChange={toggleSelectPage}
                           />
                           <span className="dt-section-label">{group.label}</span>
                         </label>
@@ -846,31 +1067,17 @@ export function ExtensionsHubPage({ initialKind = 'mcp' }: { initialKind?: Kind 
                       )}
                       {group.isFirst && (
                         <span className="dt-row-desc">
-                          {isMcp
-                            ? '点击条目查看完整命令、联网情况与各 AI 状态'
-                            : '点击条目查看技能说明书与各 AI 状态'}
+                          点击条目查看怎么用、可复制示例与各工具状态
                         </span>
                       )}
                     </div>
 
                     <div className="dt-group ex-list">
-                      {group.rows.map((row) => {
-                        const checked = checkedIds.includes(row.id);
-                        const mcpEntry = 'serverId' in row.entry ? row.entry : null;
-                        const preview = mcpEntry
-                          ? getMcpEndpointPreview(mcpEntry.canonicalSpec)
-                          : null;
-                        const chips = !isScopedAgent
-                          ? getRowAgentChips(row, allTargets)
-                          : [];
-                        const activeHere = isScopedAgent
-                          ? isRowActiveInTargets(row, scopedTargets)
-                          : row.activeCount > 0;
-                        const builtinLabel =
-                          originTab === 'builtin'
-                            ? getBuiltinSourceLabel(row, allTargets)
-                            : '';
-                        const RowIcon = row.entry.isBuiltin
+                      {group.items.map((item) => {
+                        const checked = checkedUids.includes(item.uid);
+                        const isMcp = item.kind === 'mcp';
+                        const preview = item.mcpPreview;
+                        const RowIcon = item.row.entry.isBuiltin
                           ? PlugZap
                           : preview?.kind === 'local_cmd'
                             ? Terminal
@@ -880,284 +1087,115 @@ export function ExtensionsHubPage({ initialKind = 'mcp' }: { initialKind?: Kind 
                                 ? Globe2
                                 : FileCode2;
 
+                        const statusToneClass =
+                          item.status.tone === 'safe'
+                            ? 'is-safe'
+                            : item.status.tone === 'info'
+                              ? 'is-info'
+                              : item.status.tone === 'warn'
+                                ? 'is-warn'
+                                : item.status.tone === 'err'
+                                  ? 'is-err'
+                                  : 'is-muted';
+
+                        const globalCoverageLine = !isScopedAgent
+                          ? item.coveredAgents.length > 0
+                            ? `${item.coveredAgents.map((c) => c.displayName).slice(0, 3).join('、')}${
+                                item.coveredAgents.length > 3
+                                  ? ` 等 ${item.coveredAgents.length} 个工具`
+                                  : ''
+                              }${item.isSharedInScope ? ' · 共用一份' : ''}`
+                            : item.row.entry.inLibrary
+                              ? '仅本机库 · 尚未添加到任何 AI'
+                              : ''
+                          : '';
+
+                        const primaryLabel = item.status.needsAttention
+                          ? item.status.nextActionLabel || '去处理'
+                          : isScopedAgent
+                            ? item.isActiveInScope
+                              ? '看用法'
+                              : `预览添加至 ${selectedAgentLabel}`
+                            : item.status.kind === 'library_only'
+                              ? '选择工具'
+                              : '添加到其他工具';
+
+                        const isPrimaryAccent =
+                          item.status.needsAttention ||
+                          (isScopedAgent && !item.isActiveInScope) ||
+                          item.status.kind === 'library_only';
+
                         return (
                           <div
-                            key={row.id}
-                            className={`ex-item${checked ? ' is-checked' : ''}${!activeHere ? ' is-inactive' : ''}`}
+                            key={item.uid}
+                            className={`ex-item${checked ? ' is-checked' : ''}${
+                              isScopedAgent && !item.isActiveInScope && !item.status.needsAttention
+                                ? ' is-inactive'
+                                : ''
+                            }`}
                           >
                             <input
                               type="checkbox"
                               className="ex-checkbox"
                               checked={checked}
-                              aria-label={`选择 ${row.title}`}
-                              onChange={() => toggleChecked(row.id)}
+                              aria-label={`选择 ${item.displayTitle}`}
+                              onChange={() => toggleChecked(item.uid)}
                             />
 
                             <button
                               type="button"
                               className="ex-item-main"
-                              onClick={() => setDrawerRowId(row.id)}
+                              onClick={() => setDrawerUid(item.uid)}
                             >
                               <span className="ex-item-icon">
                                 <RowIcon size={16} />
                               </span>
                               <div className="ex-item-info">
+                                {/* Line 1: Purpose title + original name + type + concise honest status */}
                                 <div className="ex-title-line">
-                                  <strong className="ex-item-title">{row.title}</strong>
-                                  {isScopedAgent && originTab === 'user' && (
-                                    activeHere ? (
-                                      <span className="ex-pill is-safe">
-                                        ● {isMcp ? '已开启' : '已安装'}
-                                      </span>
-                                    ) : (
-                                      <span className="ex-pill is-muted">
-                                        {isMcp ? '未开启' : '未安装'}
-                                      </span>
-                                    )
+                                  {item.pinned && (
+                                    <Pin size={11} className="ex-pin-icon" aria-label="已置顶" />
                                   )}
-                                  {preview && (
-                                    <span
-                                      className={`ex-pill ${
-                                        preview.kind === 'remote_http'
-                                          ? 'is-info'
-                                          : preview.kind === 'local_http'
-                                            ? 'is-local-svc'
-                                            : 'is-safe'
-                                      }`}
-                                    >
-                                      {preview.badge}
-                                    </span>
+                                  <strong className="ex-item-title">{item.displayTitle}</strong>
+                                  {item.zhTitle && item.zhTitle !== item.rawName && (
+                                    <span className="ex-raw-name">{item.rawName}</span>
                                   )}
-                                  {originTab === 'builtin' && builtinLabel && (
-                                    <span className="dt-tag">{builtinLabel}</span>
+                                  <span className="dt-tag">{isMcp ? 'MCP' : '技能'}</span>
+                                  <span className={`ex-pill ${statusToneClass}`}>
+                                    {item.status.label}
+                                  </span>
+                                  {item.origin === 'builtin' && item.builtinSourceLabel && (
+                                    <span className="dt-tag">{item.builtinSourceLabel}</span>
                                   )}
-                                  {originTab === 'user' && !row.entry.isBuiltin && row.entry.inLibrary && (
-                                    <span className="dt-tag">公共库</span>
-                                  )}
-                                  {row.differs && originTab === 'user' && (
-                                    <span className="ex-pill is-warn">
-                                      <AlertTriangle size={10} /> 不一致
-                                    </span>
+                                  {item.hasMeaningfulDiff && (
+                                    <span className="ex-pill is-warn">配置不同</span>
                                   )}
                                 </div>
-                                <span
-                                  className="ex-item-sub"
-                                  title={cleanDisplayPath(
-                                    preview ? preview.fullSummary : row.entry.description || '',
+
+                                {/* Line 2: One-sentence purpose + concise coverage */}
+                                <span className="ex-item-sub" title={item.summary}>
+                                  {item.summary}
+                                  {globalCoverageLine && (
+                                    <span className="ex-sub-meta"> · {globalCoverageLine}</span>
                                   )}
-                                >
-                                  {preview
-                                    ? preview.summary
-                                    : row.entry.description || '点击查看技能说明书'}
                                 </span>
                               </div>
                             </button>
 
-                            {/* Right Column */}
+                            {/* Right: AT MOST ONE primary action */}
                             <div className="ex-item-right">
-                              {!isScopedAgent ? (
-                                <>
-                                  <div className="ex-agent-chips">
-                                    {chips.length === 0 ? (
-                                      <span className="ex-chip-empty">
-                                        {originTab === 'builtin' ? '未同步' : '未开启'}
-                                      </span>
-                                    ) : (
-                                      chips.slice(0, 4).map((chip) => (
-                                        <button
-                                          key={chip.platformId}
-                                          type="button"
-                                          className={`ex-agent-chip${chip.conflict ? ' is-warn' : ''}`}
-                                          title={
-                                            chip.conflict
-                                              ? `${chip.displayName}（配置与其他 AI 不一致，点击查看）`
-                                              : `查看 ${chip.displayName}`
-                                          }
-                                          onClick={() =>
-                                            setSelectedAgent(chip.platformId as PlatformId)
-                                          }
-                                        >
-                                          {renderPlatformIcon(chip.platformId as PlatformId, 12)}
-                                          <span>{chip.displayName}</span>
-                                        </button>
-                                      ))
-                                    )}
-                                    {chips.length > 4 && (
-                                      <span className="dt-tag">+{chips.length - 4}</span>
-                                    )}
-                                  </div>
-
-                                  <div className="ex-item-actions">
-                                    <button
-                                      type="button"
-                                      className="dt-btn ex-mini-btn"
-                                      disabled={busy}
-                                      onClick={() => {
-                                        clearDialogError();
-                                        setModal({ type: 'deploy', rows: [row], replace: row.differs });
-                                      }}
-                                    >
-                                      <Send size={11} />
-                                      <span>{row.differs ? '同步统一' : '同步到其他工具'}</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="dt-btn-ghost ex-mini-btn"
-                                      onClick={() => setDrawerRowId(row.id)}
-                                    >
-                                      详情
-                                    </button>
-                                  </div>
-                                </>
-                              ) : (
-                                <div className="ex-scoped-controls">
-                                  {scopedTargets.map((site) => {
-                                    const placement = row.sites.get(site.targetId);
-                                    const locked = isMcp ? site.mcpReadOnly : site.skillsReadOnly;
-                                    const unknown = Boolean(
-                                      site.readError || unknownServer(placement),
-                                    );
-                                    const siteLabel =
-                                      scopedTargets.length > 1
-                                        ? targetName(site, columns)
-                                        : '';
-                                    const inherited =
-                                      placement && 'skillPath' in placement
-                                        ? placement.inheritedFrom
-                                        : null;
-
-                                    if (unknown) {
-                                      return (
-                                        <span key={site.targetId} className="ex-pill is-err">
-                                          解析异常
-                                        </span>
-                                      );
-                                    }
-
-                                    if (isMcp && placement && 'enabled' in placement) {
-                                      return (
-                                        <div key={site.targetId} className="ex-site-ctrl">
-                                          {siteLabel && (
-                                            <span className="dt-row-desc">{siteLabel}</span>
-                                          )}
-                                          {locked ? (
-                                            placement.enabled ? (
-                                              <span className="ex-pill is-safe">
-                                                <Check size={11} /> 已开启
-                                              </span>
-                                            ) : (
-                                              <span className="dt-tag">只读</span>
-                                            )
-                                          ) : placement.enabled ? (
-                                            <button
-                                              type="button"
-                                              className="dt-btn ex-mini-btn ex-remove-btn"
-                                              aria-label={`关闭 ${targetName(site, columns)} · ${row.title}`}
-                                              disabled={busy}
-                                              onClick={() => {
-                                                void save(() =>
-                                                  api.toggleMcp({
-                                                    serverId: row.id,
-                                                    targetId: site.targetId,
-                                                    enabled: false,
-                                                  }),
-                                                );
-                                              }}
-                                            >
-                                              <Power size={11} />
-                                              <span>关闭</span>
-                                            </button>
-                                          ) : (
-                                            <button
-                                              type="button"
-                                              className="dt-btn-primary ex-mini-btn"
-                                              aria-label={`开启 ${targetName(site, columns)} · ${row.title}`}
-                                              disabled={busy}
-                                              onClick={() => {
-                                                void save(() =>
-                                                  api.toggleMcp({
-                                                    serverId: row.id,
-                                                    targetId: site.targetId,
-                                                    enabled: true,
-                                                  }),
-                                                );
-                                              }}
-                                            >
-                                              <Plus size={11} />
-                                              <span>开启</span>
-                                            </button>
-                                          )}
-                                        </div>
-                                      );
-                                    }
-
-                                    if (!isMcp && placement) {
-                                      return (
-                                        <div key={site.targetId} className="ex-site-ctrl">
-                                          {siteLabel && (
-                                            <span className="dt-row-desc">{siteLabel}</span>
-                                          )}
-                                          {locked ? (
-                                            <span className="ex-pill is-safe">
-                                              <Check size={11} /> 已装
-                                            </span>
-                                          ) : (
-                                            <button
-                                              type="button"
-                                              className="dt-btn ex-mini-btn ex-remove-btn"
-                                              disabled={busy}
-                                              onClick={() => {
-                                                clearDialogError();
-                                                setModal({
-                                                  type: 'remove',
-                                                  row,
-                                                  site: inherited
-                                                    ? allTargets.find((x) => x.targetId === inherited) ?? site
-                                                    : site,
-                                                });
-                                              }}
-                                            >
-                                              <Trash2 size={11} />
-                                              <span>移除</span>
-                                            </button>
-                                          )}
-                                        </div>
-                                      );
-                                    }
-
-                                    if (locked) {
-                                      return (
-                                        <span key={site.targetId} className="dt-tag">
-                                          {siteLabel ? `${siteLabel} · ` : ''}只读
-                                        </span>
-                                      );
-                                    }
-
-                                    return (
-                                      <button
-                                        key={site.targetId}
-                                        type="button"
-                                        className="dt-btn-primary ex-mini-btn"
-                                        disabled={busy}
-                                        onClick={() => void handleQuickEnable(row, site)}
-                                      >
-                                        <Plus size={11} />
-                                        <span>
-                                          {siteLabel ? `${siteLabel} ` : ''}
-                                          {isMcp ? '开启' : '安装'}
-                                        </span>
-                                      </button>
-                                    );
-                                  })}
-                                  <button
-                                    type="button"
-                                    className="dt-btn-ghost ex-mini-btn"
-                                    onClick={() => setDrawerRowId(row.id)}
-                                  >
-                                    详情
-                                  </button>
-                                </div>
-                              )}
+                              <button
+                                type="button"
+                                className={
+                                  isPrimaryAccent
+                                    ? 'dt-btn-primary ex-mini-btn'
+                                    : 'dt-btn ex-mini-btn'
+                                }
+                                disabled={busy}
+                                onClick={() => handlePrimaryAction(item)}
+                              >
+                                {primaryLabel}
+                              </button>
                             </div>
                           </div>
                         );
@@ -1166,11 +1204,12 @@ export function ExtensionsHubPage({ initialKind = 'mcp' }: { initialKind?: Kind 
                   </section>
                 ))}
 
-                {/* Clean Pagination */}
                 {totalPages > 1 && (
                   <div className="ex-pager">
                     <span className="dt-row-desc">
-                      第 {safePage * PAGE_SIZE + 1}–{Math.min((safePage + 1) * PAGE_SIZE, orderedRows.length)} 条，共 {orderedRows.length} 条
+                      第 {safePage * PAGE_SIZE + 1}–
+                      {Math.min((safePage + 1) * PAGE_SIZE, filteredItems.length)} 条，共{' '}
+                      {filteredItems.length} 条
                     </span>
                     <div className="ex-inline-actions">
                       <button
@@ -1203,91 +1242,111 @@ export function ExtensionsHubPage({ initialKind = 'mcp' }: { initialKind?: Kind 
         )}
       </div>
 
-      {/* Native Detail Drawer */}
+      {/* Detail Drawer (usage-first) */}
       <ExtensionDetailDrawer
-        kind={kind}
-        row={drawerRow}
-        targets={allTargets.filter((t) => (isMcp ? t.supportsMcp : t.supportsSkills))}
+        item={drawerItem}
+        targets={allTargetsMerged}
         columns={columns}
+        scopedAgentLabel={isScopedAgent ? selectedAgentLabel : undefined}
         busy={busy}
-        save={save}
-        onClose={() => setDrawerRowId(null)}
+        saveKind={saveKind}
+        onClose={() => setDrawerUid(null)}
         onEditMcp={(editor) => {
-          clearDialogError();
+          clearDialogErrors();
           setModal({ type: 'mcp', editor });
         }}
-        onRequestRemove={(row, site) => {
-          clearDialogError();
-          setModal({ type: 'remove', row, site });
+        onRequestRemove={(kind, row, site) => {
+          clearDialogErrors();
+          setModal({ type: 'remove', kind, row, site });
         }}
-        onOpenDeploy={(deployRows, replace, sourceTargetId) => {
-          clearDialogError();
-          setModal({ type: 'deploy', rows: deployRows, replace, sourceTargetId });
+        onOpenDeploy={(deployItems, replace, sourceTargetId) => {
+          clearDialogErrors();
+          setModal({ type: 'deploy', items: deployItems, replace, sourceTargetId });
         }}
         onJumpAgent={(pid) => {
-          setDrawerRowId(null);
+          setDrawerUid(null);
           setSelectedAgent(pid as PlatformId);
         }}
         onNotice={showNotice}
       />
 
-      {/* Native Modals */}
+      {/* Modals */}
       {modal?.type === 'mcp' && (
         <NativeMcpEditorModal
           editor={modal.editor}
-          targets={allTargets}
+          targets={mcpTargets}
           columns={columns}
-          busy={busy}
-          error={dialogError}
-          clearError={clearDialogError}
-          save={save}
+          busy={mcpInv.busy}
+          error={mcpInv.dialogError}
+          clearError={mcpInv.clearDialogError}
+          save={mcpInv.save}
           onClose={closeModal}
         />
       )}
 
       {modal?.type === 'skills' && (
         <NativeSkillImportModal
+          initialTab={modal.initialTab}
+          initialQuery={modal.initialQuery}
+          busy={skillsInv.busy}
+          error={skillsInv.dialogError}
+          clearError={skillsInv.clearDialogError}
+          save={skillsInv.save}
+          onClose={closeModal}
+        />
+      )}
+
+      {modal?.type === 'import_from_agent' && isScopedAgent && (
+        <ImportFromAgentModal
+          destAgentId={selectedAgent}
+          destAgentLabel={selectedAgentLabel}
+          allItems={allItems}
+          allMcpTargets={mcpTargets}
+          allSkillTargets={skillTargets}
+          allMcpRows={mcpRows}
+          allSkillRows={skillRows}
+          columns={columns}
           busy={busy}
-          error={dialogError}
-          clearError={clearDialogError}
-          save={save}
+          error={activeDialogError}
+          saveKind={saveKind}
+          onRefreshBoth={refreshBoth}
+          onOpenUsage={(uid) => setDrawerUid(uid)}
           onClose={closeModal}
         />
       )}
 
       {modal?.type === 'deploy' && (
         <NativeDeployModal
-          kind={kind}
-          rows={modal.rows}
-          initialTargetIds={
-            isScopedAgent
-              ? scopedTargets
-                  .filter((t) => !(isMcp ? t.mcpReadOnly : t.skillsReadOnly))
-                  .map((t) => t.targetId)
-              : []
-          }
+          items={modal.items}
+          allItems={allItems}
+          initialTargetIds={modal.preselectCurrent ? scopedPreselectIds : []}
           replace={modal.replace}
           sourceTargetId={modal.sourceTargetId}
-          targets={allTargets}
+          allMcpTargets={mcpTargets}
+          allSkillTargets={skillTargets}
+          allMcpRows={mcpRows}
+          allSkillRows={skillRows}
           columns={columns}
           busy={busy}
-          error={dialogError}
-          save={save}
+          error={activeDialogError}
+          saveKind={saveKind}
+          onRefreshBoth={refreshBoth}
+          onOpenUsage={(uid) => setDrawerUid(uid)}
           onClose={closeModal}
-          onApplied={() => setCheckedIds([])}
+          onApplied={() => setCheckedUids([])}
         />
       )}
 
       {modal?.type === 'remove' && (
         <NativeRemoveConfirmModal
-          kind={kind}
+          kind={modal.kind}
           row={modal.row}
           site={modal.site}
-          targets={allTargets}
+          targets={modal.kind === 'mcp' ? mcpTargets : skillTargets}
           columns={columns}
-          busy={busy}
-          error={dialogError}
-          save={save}
+          busy={modal.kind === 'mcp' ? mcpInv.busy : skillsInv.busy}
+          error={modal.kind === 'mcp' ? mcpInv.dialogError : skillsInv.dialogError}
+          save={modal.kind === 'mcp' ? mcpInv.save : skillsInv.save}
           onClose={closeModal}
         />
       )}
