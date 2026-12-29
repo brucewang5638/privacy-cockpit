@@ -237,6 +237,7 @@ jobs:
         uses: ./.github/actions/host-build-cache
         with:
           target: windows
+          scope: release
 
       - name: ⚙️ Node.js setup
         uses: actions/setup-node@v5

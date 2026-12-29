@@ -191,10 +191,24 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: "⚡ Enable bundled rust-lld linker (Windows x64)"
+        if: runner.os == 'Windows' && matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $sysroot = (rustc --print sysroot).Trim()
+          $lld = (Join-Path $sysroot "lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe") -replace '\\', '/'
+          if (!(Test-Path $lld)) {
+            throw "Bundled rust-lld.exe not found at $lld"
+          }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Using rust-lld linker: $lld"
+
       - name: 💾 Host build cache
         uses: ./.github/actions/host-build-cache
         with:
           target: ${{ matrix.cache_target }}
+          scope: ci
+          cache-tauri-tools: "false"
 
       - name: "📥 Reuse shared frontend"
         uses: actions/download-artifact@v8
@@ -205,24 +219,27 @@ jobs:
       - name: "🧪 Workspace core & CLI tests"
         shell: bash
         run: |
-          cargo test --locked --package cockpit-core
-          cargo test --locked --package cockpit-cli --test codex_local
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-core --no-default-features --lib --timings
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-cli --test codex_local --timings
+          cargo check --locked --profile ci --target "${{ matrix.target }}" --package cockpit-core --features desktop --timings
 
       - name: "🧪 Full Privacy Cockpit Rust library tests (Linux)"
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          cargo test --locked --package cockpit-tools --lib -- --test-threads=2
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-tools --lib --timings -- --test-threads=2
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-tools --test profiling_index_m1 --timings
 
       - name: "🧪 Privacy Cockpit & Windows-native Rust library tests"
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          cargo test --locked --package cockpit-tools --lib -- \
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-tools --lib --timings -- \
             privacy_ agent_data_manager vault_migration data_paths external_import \
             announcement remote_config codex_model_catalog update_checker \
             wsl_service account_storage_tests interrupted_detail_delete \
             --test-threads=2
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-tools --test profiling_index_m1 --timings
 
       - name: "🧪 Reset credit harness tests"
         if: matrix.platform == 'ubuntu-22.04'
@@ -231,7 +248,7 @@ jobs:
       - name: "🧱 Compile and link application"
         run: |
           echo "::group::Cargo build (${{ matrix.target }})"
-          cargo build --locked --profile ci -p cockpit-tools --bin cockpit-tools --target ${{ matrix.target }}
+          cargo build --locked --profile ci -p cockpit-tools --bin cockpit-tools --target ${{ matrix.target }} --timings
           echo "::endgroup::"
 
       - name: "✅ Verify executable"
@@ -242,6 +259,20 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/release/verify-windows-runtime.ps1 -Executable "${{ matrix.executable }}"
+
+      - name: "📊 Upload Cargo timings"
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cargo-timings-${{ matrix.cache_target }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: target/cargo-timings/*.html
+
+      - name: "🧹 Clean Cargo timings before cache save"
+        if: always()
+        shell: bash
+        run: rm -rf target/cargo-timings
 
       - name: "🧾 Publish build summary"
         if: always()
@@ -322,6 +353,8 @@ jobs:
         uses: ./.github/actions/host-build-cache
         with:
           target: ${{ matrix.cache_target }}
+          scope: ci
+          cache-tauri-tools: "false"
 
       - name: "📥 Reuse shared frontend"
         uses: actions/download-artifact@v8
@@ -333,8 +366,8 @@ jobs:
         if: matrix.cache_target == 'macos-aarch64'
         shell: bash
         run: |
-          cargo test --locked --package cockpit-cli --test codex_local
-          cargo test --locked --package cockpit-core --no-default-features --lib -- \
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-cli --test codex_local
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-core --no-default-features --lib -- \
             profile_commit::tests switch_write_tests --test-threads=2
 
       - name: "🧱 Compile and link application"

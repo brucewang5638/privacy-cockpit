@@ -57,7 +57,7 @@ muda = { path = "vendor/muda" }
 tao = { path = "vendor/tao" }
 
 [profile.dev]
-debug = "line-tables-only"
+debug = 0
 
 [profile.dev.package.cockpit-tools]
 # Keep macOS rebuilds from retaining a fresh set of .rcgu.o files (rust-lang/rust#161824).
@@ -75,7 +75,9 @@ debug = 0
 lto = "off"
 codegen-units = 256
 incremental = false
-panic = "abort"
+# Match cargo test's unwind strategy so CI test and build steps share dependency artifacts
+# while keeping inherits = "release" (debug-assertions = false) for Tauri's frontend guard.
+panic = "unwind"
 
 [profile.ci.package.cockpit-tools]
 # Do not inherit the release override above.

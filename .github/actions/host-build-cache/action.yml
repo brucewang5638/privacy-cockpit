@@ -4,13 +4,21 @@ inputs:
   target:
     description: Stable platform and target identifier, shared by CI and release jobs.
     required: true
+  scope:
+    description: Cache namespace isolating ci vs release.
+    required: false
+    default: release
+  cache-tauri-tools:
+    description: Whether to cache Tauri bundler tools.
+    required: false
+    default: "true"
 runs:
   using: composite
   steps:
     - name: Rust dependencies
       uses: Swatinem/rust-cache@v2
       with:
-        shared-key: host-release-v2-${{ inputs.target }}
+        shared-key: host-${{ inputs.scope }}-v3-${{ inputs.target }}
         workspaces: ". -> target"
         cache-workspace-crates: "false"
         save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
@@ -18,7 +26,7 @@ runs:
     # macOS embeds create-dmg under target/.../bundle/share; it does not
     # populate ~/Library/Caches/tauri. Only Windows/Linux download tools here.
     - name: Tauri bundler tools
-      if: runner.os != 'macOS'
+      if: runner.os != 'macOS' && inputs.cache-tauri-tools == 'true'
       uses: actions/cache@v6
       with:
         path: ${{ runner.os == 'Windows' && '~/AppData/Local/tauri' || '~/.cache/tauri' }}
