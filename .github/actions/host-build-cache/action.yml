@@ -19,7 +19,7 @@ runs:
     # populate ~/Library/Caches/tauri. Only Windows/Linux download tools here.
     - name: Tauri bundler tools
       if: runner.os != 'macOS'
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ${{ runner.os == 'Windows' && '~/AppData/Local/tauri' || '~/.cache/tauri' }}
         key: tauri-tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'package-lock.json') }}

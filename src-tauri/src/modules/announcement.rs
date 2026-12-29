@@ -971,6 +971,7 @@ async fn load_announcements_raw(force: bool) -> Result<AnnouncementResponse, Str
         logger::log_info("[Announcement] 上游公告与推广源已断开，跳过远端刷新");
     }
     Ok(AnnouncementResponse {
+        version: String::new(),
         announcements: Vec::new(),
         force_refresh_versions: Vec::new(),
         api_relay_enabled: false,

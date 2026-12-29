@@ -495,19 +495,20 @@ test('task shortcuts respect actual platform capabilities, aliases, page links a
   assert.ok(!has('codex:instances') && !has('claude_manager:instances') && !has('antigravity:instances'));
   assert.ok(!has('2fa') && !has('proxy-management'));
   assert.ok(has('privacy-shield') && has('extensions-hub'));
-  assert.ok(has('workbuddy:sessions') && has('codebuddy:sessions') && has('codebuddy_cn:sessions'));
-  assert.ok(has('orca:usage') && has('t3code:usage'));
+  assert.ok(!has('workbuddy:sessions') && !has('codebuddy:sessions') && !has('codebuddy_cn:sessions'));
+  assert.ok(!has('codex:sessions') && !has('orca:usage') && !has('t3code:usage'));
   assert.equal(calls.length, 0);
-  commands.find(item => item.id === 'workbuddy:sessions')!.open();
-  assert.deepEqual(context.requestedLink.current, { owner: 'workbuddy', key: 'sessions' });
+  assert.ok(has('codex:providers'));
+  commands.find(item => item.id === 'codex:providers')!.open();
+  assert.deepEqual(context.requestedLink.current, { owner: 'codex', key: 'providers' });
   context.pageLinks.current.set('codex', [
-    { key: 'sessions', label: '', icon: null, active: false, open: () => calls.push('tab') },
+    { key: 'providers', label: '', icon: null, active: false, open: () => calls.push('tab') },
   ]);
-  commands.find(item => item.id === 'codex:sessions')!.open();
+  commands.find(item => item.id === 'codex:providers')!.open();
   assert.equal(context.requestedLink.current, null);
   commands.find(item => item.id === 'antigravity:warmup')!.open();
   commands.find(item => item.id === 'antigravity:usage-forecast')!.open();
-  assert.deepEqual(calls, ['workbuddy', 'tab', 'codex', 'warmup', 'usage-forecast']);
+  assert.deepEqual(calls, ['codex', 'tab', 'codex', 'warmup', 'usage-forecast']);
   const env = environment.useRemoteEnvironmentStore.getInitialState();
   try {
     env.activeEnvironmentId = 'remote-test';
@@ -679,8 +680,8 @@ test('SSH hides the local service entry and unavailable Antigravity routes witho
     assert.doesNotMatch(codexPage(), /class="codex-shelf\b/);
     env.activeEnvironmentId = environment.LOCAL_ENVIRONMENT_ID;
     const header = agHeader();
-    assert.doesNotMatch(header, /data-workspace-tab="instances"/);
-    assert.match(header, /data-workspace-tab="wakeup".*data-workspace-tab="verification".*data-workspace-tab="antigravity-forecast"/);
+    assert.doesNotMatch(header, /data-workspace-tab="(instances|wakeup|verification|antigravity-forecast)"/);
+    assert.match(header, /class="account-page-header workspace-platform-header"/);
     assert.doesNotMatch(header, /installed-version-badge/);
     assert.match(codexPage(), /class="codex-shelf codex-service-card\b/);
   } finally {
@@ -748,7 +749,7 @@ test('Antigravity forecast has an independent route and never appears below the 
       assert.doesNotMatch(render(h(Workspace, { view })), /ag-quota-forecast/);
     }
     const html = render(h(ForecastPage, { onNavigate: noop }));
-    assert.match(html, /data-workspace-tab="antigravity-forecast"[^>]*aria-current="page"/);
+    assert.doesNotMatch(html, /data-workspace-tab="(instances|wakeup|verification)"/);
     assert.match(html, /class="ag-quota-forecast"[^>]*aria-busy="true"/);
     assert.doesNotMatch(html, /installed-version-badge|ag-token-usage-panel|antigravityTokenUsage\./);
   } finally {

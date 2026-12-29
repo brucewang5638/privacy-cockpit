@@ -86,7 +86,10 @@ test('unknown target and code fall back instead of leaking raw codes', () => {
 
 test('every locale defines the inject keys used by the formatter', () => {
   const files = fs.readdirSync(LOCALES_DIR).filter((name: string) => name.endsWith('.json'));
-  assert.ok(files.length >= 18, '语言包数量异常: ' + files.length);
+  assert.ok(files.length >= 3, '语言包数量异常: ' + files.length);
+  for (const requiredLocale of ['en.json', 'en-US.json', 'zh-CN.json']) {
+    assert.ok(files.includes(requiredLocale), '缺少受支持语言包: ' + requiredLocale);
+  }
   const required = [
     'codebuddyCn.injectToEditors',
     'codebuddyCn.injectToVSCodeExt',

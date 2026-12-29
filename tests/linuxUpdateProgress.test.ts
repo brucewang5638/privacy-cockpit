@@ -213,7 +213,7 @@ test('Windows portable updates always point to the matching ZIP, even when metad
   assert.equal(canInstallUpdateInAppForRuntime(portable, true), false);
   for (const release of ['1.6.4', 'v1.6.4']) {
     assert.equal(resolveUpdaterDownloadUrl(release, raw, portable.windows_portable),
-      'https://github.com/jlcodes99/cockpit-tools/releases/download/v1.6.4/Cockpit.Tools_1.6.4_x64-portable.zip');
+      'https://github.com/brucewang5638/privacy-cockpit/releases/download/v1.6.4/Privacy.Cockpit_1.6.4_x64-portable.zip');
   }
   for (const updater_target of ['windows-x86_64-nsis', 'windows-aarch64-nsis', 'windows-x86_64-msi']) {
     const installed = { ...windows, updater_target, windows_portable: false };

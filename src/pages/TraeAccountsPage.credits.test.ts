@@ -34,8 +34,9 @@ before(async () => {
     optimizeDeps: { noDiscovery: true, include: [] },
     appType: 'custom',
   });
-  const { initI18n } = await server.ssrLoadModule('/src/i18n/index.ts');
+  const { default: i18n, initI18n } = await server.ssrLoadModule('/src/i18n/index.ts');
   await initI18n();
+  await i18n.changeLanguage('en');
   ({ WorkspaceProvider } = await server.ssrLoadModule('/src/components/workspace/WorkspaceProvider.tsx'));
   ({ TraeAccountsPage } = await server.ssrLoadModule('/src/pages/TraeAccountsPage.tsx'));
   ({ useTraeAccountStore: store } = await server.ssrLoadModule('/src/stores/useTraeAccountStore.ts'));

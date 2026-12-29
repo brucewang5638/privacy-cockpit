@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { deferred } from '../../tests/helpers/reactHookHarness';
-import { initI18n } from '../i18n';
+import i18n, { initI18n } from '../i18n';
 import { createPlatformInstanceService } from '../services/platform/createPlatformInstanceService';
 import { createTraeInstanceService } from '../services/traeInstanceService';
 import type { InstanceProfile } from '../types/instance';
@@ -30,6 +30,11 @@ test('list timeouts keep the last snapshot and localize both direct and platform
   const store = createInstanceStore(createTraeInstanceService('trae_cn'), 'trae_cn');
   store.setState({ instances: [profile] });
   assert.deepEqual(await store.getState().refreshInstances(), [profile]);
+  // Default language is zh-cn.
+  assert.match(store.getState().error ?? '', /超时/);
+  await i18n.changeLanguage('en');
+  t.after(() => { void i18n.changeLanguage('zh-cn'); });
+  await store.getState().refreshInstances();
   assert.match(store.getState().error ?? '', /instance list took too long/i);
   await assert.rejects(createPlatformInstanceService('claude').listInstances(), /instance list took too long/i);
   timeout = false;

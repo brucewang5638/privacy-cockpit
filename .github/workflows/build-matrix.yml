@@ -4,6 +4,12 @@ run-name: "🚀 PR build matrix · ${{ github.ref_name }}"
 
 on:
   workflow_dispatch:
+    inputs:
+      all_platforms:
+        description: "Run extended cross-platform matrix (macOS arm64/x64, Linux arm64, Windows ARM64)"
+        required: false
+        type: boolean
+        default: false
   pull_request:
     branches:
       - "main"
@@ -11,8 +17,6 @@ on:
     branches:
       # Trusted default-branch builds seed caches readable by future tags.
       - "main"
-      - "feature/build-matrix*"
-      - "feature/build-matrix/**"
 
 concurrency:
   group: build-matrix-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -104,10 +108,10 @@ jobs:
       contents: read
     steps:
       - name: 📥 Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: ⚙️ Node.js setup
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: "npm"
@@ -125,7 +129,6 @@ jobs:
       - name: 🧪 Release script tests
         run: npm run test:release
 
-
   preflight-ts-windows:
     name: "🪟 Preflight: TypeScript Tests"
     runs-on: windows-latest
@@ -133,10 +136,10 @@ jobs:
       contents: read
     steps:
       - name: 📥 Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: ⚙️ Node.js setup
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: "npm"
@@ -147,53 +150,30 @@ jobs:
       - name: 🧪 TypeScript regression tests
         run: npm test
 
+  # Daily matrix: Windows x64 + Linux x64 with full Rust unit tests & shared cache.
   build:
     name: "${{ matrix.icon }} ${{ matrix.label }}"
     needs: [prepare, preflight-tests, preflight-ts-windows]
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
-          - label: macOS arm64
-            cache_target: "macos-aarch64"
-            icon: "🍎"
-            platform: macos-latest
-            target: aarch64-apple-darwin
-            executable: target/aarch64-apple-darwin/ci/cockpit-tools
-          - label: macOS x64
-            cache_target: "macos-x86_64"
-            icon: "🍎"
-            platform: macos-latest
-            target: x86_64-apple-darwin
-            executable: target/x86_64-apple-darwin/ci/cockpit-tools
           - label: Ubuntu 22.04 x64
             cache_target: "linux-x86_64"
             icon: "🐧"
             platform: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             executable: target/x86_64-unknown-linux-gnu/ci/cockpit-tools
-          - label: Ubuntu 24.04 arm64
-            cache_target: "linux-aarch64"
-            icon: "🐧"
-            platform: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            executable: target/aarch64-unknown-linux-gnu/ci/cockpit-tools
           - label: Windows x64
             cache_target: "windows"
             icon: "🪟"
             platform: windows-latest
             target: x86_64-pc-windows-msvc
             executable: target/x86_64-pc-windows-msvc/ci/cockpit-tools.exe
-          - label: Windows ARM64
-            cache_target: "windows-aarch64"
-            icon: "🪟"
-            platform: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            executable: target/aarch64-pc-windows-msvc/ci/cockpit-tools.exe
-
     steps:
       - name: "📥 Checkout repository"
         uses: actions/checkout@v5
@@ -222,44 +202,20 @@ jobs:
           name: build-inputs
           path: .
 
-      - name: "🧪 Standalone account profile regression tests"
-        if: matrix.cache_target == 'linux-x86_64' || matrix.cache_target == 'windows' || matrix.cache_target == 'macos-aarch64'
+      - name: "🧪 Workspace core & CLI tests"
         shell: bash
         run: |
+          cargo test --locked --package cockpit-core
           cargo test --locked --package cockpit-cli --test codex_local
-          cargo test --locked --package cockpit-core --no-default-features --lib -- \
-            profile_commit::tests switch_write_tests --test-threads=2
 
-      - name: "🧪 Windows profile handoff and recovery"
-        if: matrix.cache_target == 'windows'
+      - name: "🧪 Full Privacy Cockpit Rust library tests"
         shell: bash
         run: |
-          cargo test --locked --package cockpit-tools --lib -- \
-            wsl_service account_storage_tests interrupted_detail_delete --test-threads=2
+          cargo test --locked --package cockpit-tools --lib -- --test-threads=2
 
-      - name: "🧪 Test account, proxy, usage and gateway regressions"
+      - name: "🧪 Reset credit harness tests"
         if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          cargo test --locked --package cockpit-tools --lib -- \
-            account_storage_tests account_export:: provider_account_deletion:: codex_account::discovery:: \
-            delete_recovery_keeps_terminal_selection workbuddy_session_transfer:: workbuddy_account::switch_source_tests wsl_service \
-            pool_history_is_indexed budget_storage:: reset_credit_details_match \
-            spacing_keeps_multiline path_lock_registry \
-            codebuddy_session_transfer antigravity_token_usage:: \
-            antigravity_oauth_tests account_auto_switch_groups:: new_antigravity_model_tests:: \
-            native_antigravity_refresh managed_speed_tests speed_catalog_tests official_model_sync_tests \
-            acp_instance_tests cn_provider_tests windows_store_launch_path_tests \
-            desktop_session_cookie_encryption_tests deepseek_compaction \
-            codex_proxy_dotenv startup_minimized_tests commands::logs::tests \
-            codex_native_api::bootstrap::official_handshake_tests \
-            available_alternate_wins_before_capacity_fallback_for_http_and_sse \
-            codex_native_api::websocket::retry_tests:: \
-            native_owner_quota_tests:: native_quota_window_tests:: \
-            native_pool_exhaustion_has_terminal_quota_type_and_known_reset_time \
-            native_cooldown_hints_only_schedule_waits_within_the_retry_budget \
-            parity22_runtime_compact_cooldown_matches_default_go_conductor \
-            generated_device_tests --test-threads=3
-          cargo test --locked --manifest-path tests/reset-credit-harness/Cargo.toml
+        run: cargo test --locked --manifest-path tests/reset-credit-harness/Cargo.toml
 
       - name: "🧱 Compile and link application"
         run: |
@@ -289,9 +245,98 @@ jobs:
               echo "| Check | Result |"
               echo "| --- | --- |"
               printf '| Target | `%s` |\n' "${{ matrix.target }}"
+              echo "| Rust unit tests | ✅ Passed |"
               echo "| Compile and link | ✅ Complete |"
               echo "| Executable verification | ✅ Passed |"
             else
-              printf '❌ Build did not complete for `%s`.\n' "${{ matrix.target }}"
+              printf '❌ Build or tests did not complete for `%s`.\n' "${{ matrix.target }}"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Extended cross-platform matrix: triggered manually before formal cross-platform releases.
+  build-extended:
+    name: "${{ matrix.icon }} ${{ matrix.label }}"
+    if: github.event_name == 'workflow_dispatch' && inputs.all_platforms == true
+    needs: [prepare, preflight-tests, preflight-ts-windows]
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS arm64
+            cache_target: "macos-aarch64"
+            icon: "🍎"
+            platform: macos-latest
+            target: aarch64-apple-darwin
+            executable: target/aarch64-apple-darwin/ci/cockpit-tools
+          - label: macOS x64
+            cache_target: "macos-x86_64"
+            icon: "🍎"
+            platform: macos-latest
+            target: x86_64-apple-darwin
+            executable: target/x86_64-apple-darwin/ci/cockpit-tools
+          - label: Ubuntu 24.04 arm64
+            cache_target: "linux-aarch64"
+            icon: "🐧"
+            platform: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            executable: target/aarch64-unknown-linux-gnu/ci/cockpit-tools
+          - label: Windows ARM64
+            cache_target: "windows-aarch64"
+            icon: "🪟"
+            platform: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            executable: target/aarch64-pc-windows-msvc/ci/cockpit-tools.exe
+    steps:
+      - name: "📥 Checkout repository"
+        uses: actions/checkout@v5
+
+      - name: "🐧 Install Linux build dependencies"
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libssl-dev libnm-dev patchelf
+
+      - name: "🦀 Set up Rust"
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: 💾 Host build cache
+        uses: ./.github/actions/host-build-cache
+        with:
+          target: ${{ matrix.cache_target }}
+
+      - name: "📥 Reuse shared frontend"
+        uses: actions/download-artifact@v8
+        with:
+          name: build-inputs
+          path: .
+
+      - name: "🧪 Standalone account profile regression tests"
+        if: matrix.cache_target == 'macos-aarch64'
+        shell: bash
+        run: |
+          cargo test --locked --package cockpit-cli --test codex_local
+          cargo test --locked --package cockpit-core --no-default-features --lib -- \
+            profile_commit::tests switch_write_tests --test-threads=2
+
+      - name: "🧱 Compile and link application"
+        run: |
+          echo "::group::Cargo build (${{ matrix.target }})"
+          cargo build --locked --profile ci -p cockpit-tools --bin cockpit-tools --target ${{ matrix.target }}
+          echo "::endgroup::"
+
+      - name: "✅ Verify executable"
+        shell: bash
+        run: test -f "${{ matrix.executable }}"
+
+      - name: Check Windows runtime imports
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/release/verify-windows-runtime.ps1 -Executable "${{ matrix.executable }}"

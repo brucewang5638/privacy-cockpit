@@ -215,8 +215,10 @@ test('a hidden overview stays hidden across hydration and can be restored from e
   assert.deepEqual(writes, []);
 });
 
-test('the wakeup switch references the visible network and account risk notice', () => {
-  const page = readFileSync(new URL('../../pages/WakeupTasksPage.tsx', import.meta.url), 'utf8');
-  assert.match(page, /<input\s+type="checkbox"\s+checked=\{wakeupEnabled\}[^>]*aria-describedby="wakeup-network-notice"/);
-  assert.match(page, /<p className="wakeup-hint" id="wakeup-network-notice">\{t\('wakeup\.networkNotice'\)\}<\/p>/);
+test('removed wakeup page does not leave wakeup schedulers starting in the backend', () => {
+  const libRs = readFileSync(new URL('../../../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  assert.doesNotMatch(libRs, /wakeup_scheduler::restore_state_from_disk\s*\(/);
+  assert.doesNotMatch(libRs, /wakeup_scheduler::ensure_started\s*\(/);
+  assert.doesNotMatch(libRs, /codex_wakeup_scheduler::ensure_started\s*\(/);
+  assert.doesNotMatch(libRs, /codex_wakeup_scheduler::trigger_startup_tasks_if_needed\s*\(/);
 });
