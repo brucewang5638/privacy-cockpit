@@ -1,0 +1,65 @@
+.ex-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.ex-cov-wrap {
+  padding: 16px 24px 0;
+  width: 100%;
+  max-width: 960px;
+  margin-inline: auto;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.ex-cov-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 0;
+  overflow: hidden;
+}
+
+.ex-cov-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 0;
+  border-right: 1px solid var(--dt-border);
+  border-bottom: 1px solid var(--dt-border);
+  background: transparent;
+  color: var(--dt-fg);
+  font-family: var(--dt-font);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.ex-cov-card:hover {
+  background: var(--dt-hover);
+}
+
+.ex-cov-card-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ex-cov-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ex-cov-meta {
+  font-family: var(--dt-mono);
+  font-size: 11px;
+  color: var(--dt-fg-3);
+  font-variant-numeric: tabular-nums;
+}

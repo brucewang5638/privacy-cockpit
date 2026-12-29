@@ -1,0 +1,9 @@
+.ss-set-path-input {
+  width: min(360px, 56%);
+}
+
+@media (max-width: 720px) {
+  .ss-set-path-input {
+    width: 100%;
+  }
+}

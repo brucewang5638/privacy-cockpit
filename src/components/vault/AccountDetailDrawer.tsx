@@ -1,0 +1,338 @@
+import { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Download,
+  Play,
+  RefreshCw,
+  ShieldCheck,
+  Tag,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {
+  AccountAuthStatus,
+  AccountResourceStatus,
+  AccountSyncStatus,
+  UnifiedVaultAccount,
+} from '../../services/vault/vaultTypes';
+
+const AUTH_LABELS: Record<AccountAuthStatus, { text: string; cls: string }> = {
+  ok: { text: '认证正常', cls: 'is-ok' },
+  reauth_required: { text: '需重新登录', cls: 'is-err' },
+  verification_required: { text: '需身份验证', cls: 'is-err' },
+  pending_oauth: { text: '待授权登录', cls: 'is-warn' },
+  banned: { text: '已封禁/受限', cls: 'is-err' },
+  disabled: { text: '已停用', cls: 'is-err' },
+  unknown: { text: '未知', cls: 'is-muted' },
+};
+
+const RESOURCE_LABELS: Record<AccountResourceStatus, { text: string; cls: string }> = {
+  healthy: { text: '额度充足', cls: 'is-ok' },
+  low: { text: '额度偏低', cls: 'is-warn' },
+  exhausted: { text: '额度耗尽', cls: 'is-err' },
+  expired: { text: '订阅过期', cls: 'is-err' },
+  overdue: { text: '存在欠费', cls: 'is-err' },
+  unknown: { text: '待刷新', cls: 'is-muted' },
+};
+
+const SYNC_LABELS: Record<AccountSyncStatus, { text: string; cls: string }> = {
+  ok: { text: '同步成功', cls: 'is-ok' },
+  syncing: { text: '同步中', cls: 'is-info' },
+  stale: { text: '缓存过期', cls: 'is-warn' },
+  error: { text: '同步失败', cls: 'is-err' },
+  never: { text: '未同步', cls: 'is-muted' },
+};
+
+interface AccountDetailDrawerProps {
+  account: UnifiedVaultAccount | null;
+  onClose: () => void;
+  onSwitch: (account: UnifiedVaultAccount) => void;
+  onRefresh: (account: UnifiedVaultAccount) => void;
+  onRefreshSubscription: (account: UnifiedVaultAccount) => void;
+  onOpenPrivacy: (account: UnifiedVaultAccount) => void;
+  onExportSafe: (account: UnifiedVaultAccount) => void;
+  onDelete: (account: UnifiedVaultAccount) => void;
+  onSaveTags: (account: UnifiedVaultAccount, tags: string[]) => Promise<void>;
+  onSaveNote: (account: UnifiedVaultAccount, note: string) => Promise<void>;
+}
+
+export function AccountDetailDrawer({
+  account,
+  onClose,
+  onSwitch,
+  onRefresh,
+  onRefreshSubscription,
+  onOpenPrivacy,
+  onExportSafe,
+  onDelete,
+  onSaveTags,
+  onSaveNote,
+}: AccountDetailDrawerProps) {
+  const [tagsDraft, setTagsDraft] = useState('');
+  const [noteDraft, setNoteDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!account) return;
+    setTagsDraft(account.extras.tags.join(', '));
+    setNoteDraft(account.extras.note);
+    setMsg(null);
+  }, [account]);
+
+  if (!account) return null;
+
+  const authMeta = AUTH_LABELS[account.authStatus];
+  const resMeta = RESOURCE_LABELS[account.resourceStatus];
+  const syncMeta = SYNC_LABELS[account.syncStatus];
+
+  const handleSaveMeta = async () => {
+    setSaving(true);
+    setMsg(null);
+    try {
+      const nextTags = tagsDraft
+        .split(/[,，\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const tasks: Promise<void>[] = [];
+      if (account.capabilities.supportsTags) tasks.push(onSaveTags(account, nextTags));
+      if (account.capabilities.supportsNotes && noteDraft !== account.extras.note) {
+        tasks.push(onSaveNote(account, noteDraft));
+      }
+      await Promise.all(tasks);
+      setMsg('已保存标签与备注。');
+    } catch (err) {
+      setMsg(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="ss-vault-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <aside className="ss-acc-drawer" role="dialog" aria-modal="true" aria-label="账号详情">
+        <header className="ss-acc-drawer-head">
+          <div>
+            <strong>{account.label}</strong>
+            <div className="ss-acc-drawer-sub">
+              <span>{account.capabilities.label}</span>
+              {account.planBadge && <span className="ss-acc-pill is-plan">{account.planBadge}</span>}
+              {account.active && <span className="ss-acc-pill is-ok">当前使用中</span>}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="ss-drawer-close"
+            onClick={onClose}
+            aria-label="关闭详情"
+          >
+            <X size={15} />
+          </button>
+        </header>
+
+        <div className="ss-acc-drawer-body">
+          {/* 3 Independent Status Axes */}
+          <section className="ss-drawer-sec">
+            <h3 className="ss-drawer-title">三维独立状态</h3>
+            <div className="ss-status-triad">
+              <div className="ss-triad-item">
+                <span>认证状态</span>
+                <span className={`ss-acc-pill ${authMeta.cls}`}>{authMeta.text}</span>
+              </div>
+              <div className="ss-triad-item">
+                <span>资源状态</span>
+                <span className={`ss-acc-pill ${resMeta.cls}`}>{resMeta.text}</span>
+              </div>
+              <div className="ss-triad-item">
+                <span>同步状态</span>
+                <span className={`ss-acc-pill ${syncMeta.cls}`}>{syncMeta.text}</span>
+              </div>
+            </div>
+          </section>
+
+          {/* Persistent Alerts */}
+          {account.alerts.length > 0 && (
+            <section className="ss-drawer-sec">
+              <h3 className="ss-drawer-title">异常与提醒</h3>
+              <div className="ss-drawer-alerts">
+                {account.alerts.map((al) => (
+                  <div key={al.key} className={`ss-drawer-alert is-${al.severity}`}>
+                    <AlertTriangle size={13} aria-hidden="true" />
+                    <div>
+                      <strong>{al.label}</strong>
+                      {al.detail && <div className="ss-drawer-alert-detail">{al.detail}</div>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* ALL Quota Metrics (zero truncation) */}
+          <section className="ss-drawer-sec">
+            <h3 className="ss-drawer-title">全部配额与资源（共 {account.quotaMetrics.length} 项）</h3>
+            {account.quotaMetrics.length > 0 ? (
+              <div className="ss-drawer-quotas">
+                {account.quotaMetrics.map((m) => (
+                  <div className="ss-drawer-q-row" key={m.key}>
+                    <div className="ss-q-top">
+                      <span className="ss-q-label">
+                        <span>{m.label}</span>
+                        {m.tag && <span className="ss-q-tag">{m.tag}</span>}
+                      </span>
+                      <span className={`ss-q-val is-${m.tone}`}>{m.valueText}</span>
+                    </div>
+                    {m.showProgress !== false && (
+                      <div className="ss-q-track">
+                        <div
+                          className={`ss-q-fill is-${m.tone}`}
+                          style={{ width: `${m.percentage}%` }}
+                        />
+                      </div>
+                    )}
+                    {(m.subText || m.hintText) && (
+                      <div className="ss-q-sub">{m.subText || m.hintText}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="ss-vault-help">暂无配额数据，可点击下方「刷新额度」获取最新状态。</p>
+            )}
+          </section>
+
+          {/* Platform Specific Detail Fields */}
+          {account.extras.detailFields.length > 0 && (
+            <section className="ss-drawer-sec">
+              <h3 className="ss-drawer-title">平台专属信息</h3>
+              <dl className="ss-drawer-dl">
+                {account.extras.detailFields.map((f) => (
+                  <div className="ss-drawer-dl-row" key={f.key}>
+                    <dt>{f.label}</dt>
+                    <dd className={f.mono ? 'is-mono' : undefined}>{f.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          )}
+
+          {/* Tags & Notes */}
+          <section className="ss-drawer-sec">
+            <h3 className="ss-drawer-title">
+              <Tag size={12} aria-hidden="true" /> 标签与备注
+            </h3>
+            <label className="ss-vault-field">
+              <span>标签（逗号分隔）</span>
+              <input
+                type="text"
+                className="dt-input"
+                value={tagsDraft}
+                disabled={!account.capabilities.supportsTags}
+                onChange={(e) => setTagsDraft(e.target.value)}
+                placeholder="例如：主力, 工作号, 备用"
+              />
+            </label>
+            <label className="ss-vault-field" style={{ marginTop: 8 }}>
+              <span>备注（导出默认不含敏感信息）</span>
+              <textarea
+                className="dt-input"
+                rows={2}
+                value={noteDraft}
+                disabled={!account.capabilities.supportsNotes}
+                onChange={(e) => setNoteDraft(e.target.value)}
+                placeholder={
+                  account.capabilities.supportsNotes
+                    ? '记录用途或续费提醒…'
+                    : '当前平台暂不支持后端备注持久化'
+                }
+              />
+            </label>
+            <div className="ss-drawer-save-row">
+              <button
+                type="button"
+                className="dt-btn"
+                disabled={saving || (!account.capabilities.supportsTags && !account.capabilities.supportsNotes)}
+                onClick={() => void handleSaveMeta()}
+              >
+                <Check size={12} /> {saving ? '保存中…' : '保存标签与备注'}
+              </button>
+              {msg && <span className="ss-vault-help">{msg}</span>}
+            </div>
+          </section>
+
+          {/* Provenance Timeline */}
+          <section className="ss-drawer-sec">
+            <h3 className="ss-drawer-title">来源追溯</h3>
+            <dl className="ss-drawer-dl">
+              <div className="ss-drawer-dl-row">
+                <dt>添加来源</dt>
+                <dd>{account.provenance.addedSource}</dd>
+              </div>
+              {account.provenance.createdAtText && (
+                <div className="ss-drawer-dl-row">
+                  <dt>首次添加</dt>
+                  <dd>{account.provenance.createdAtText}</dd>
+                </div>
+              )}
+              {account.provenance.lastSyncedAtText && (
+                <div className="ss-drawer-dl-row">
+                  <dt>最近同步</dt>
+                  <dd>{account.provenance.lastSyncedAtText}</dd>
+                </div>
+              )}
+              {account.provenance.lastRefreshedAtText && (
+                <div className="ss-drawer-dl-row">
+                  <dt>最近刷新</dt>
+                  <dd>{account.provenance.lastRefreshedAtText}</dd>
+                </div>
+              )}
+              {account.provenance.lastSwitchedAtText && (
+                <div className="ss-drawer-dl-row">
+                  <dt>最近使用</dt>
+                  <dd>{account.provenance.lastSwitchedAtText}</dd>
+                </div>
+              )}
+              {account.provenance.lastError && (
+                <div className="ss-drawer-dl-row">
+                  <dt>最近异常</dt>
+                  <dd className="is-err">{account.provenance.lastError}</dd>
+                </div>
+              )}
+            </dl>
+          </section>
+        </div>
+
+        <footer className="ss-acc-drawer-foot">
+          {!account.active && (
+            <button type="button" className="dt-btn-primary" onClick={() => onSwitch(account)}>
+              <Play size={12} /> 切换为当前
+            </button>
+          )}
+          <button type="button" className="dt-btn" onClick={() => onRefresh(account)}>
+            <RefreshCw size={12} /> 刷新额度
+          </button>
+          {account.capabilities.supportsSubscriptionRefresh && (
+            <button type="button" className="dt-btn" onClick={() => onRefreshSubscription(account)}>
+              刷新订阅
+            </button>
+          )}
+          <button type="button" className="dt-btn" onClick={() => onOpenPrivacy(account)}>
+            <ShieldCheck size={12} /> 网络隐私
+          </button>
+          <button type="button" className="dt-btn" onClick={() => onExportSafe(account)}>
+            <Download size={12} /> 安全导出
+          </button>
+          <button type="button" className="dt-btn ss-btn-danger" onClick={() => onDelete(account)}>
+            <Trash2 size={12} /> 删除
+          </button>
+        </footer>
+      </aside>
+    </div>
+  );
+}

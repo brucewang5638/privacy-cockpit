@@ -1,0 +1,301 @@
+.ss-ambient {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  -webkit-app-region: no-drag;
+}
+
+.ss-ambient-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--dt-border);
+  background: var(--dt-surface-alt);
+  color: var(--dt-fg);
+  font-family: var(--dt-font);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.ss-ambient-trigger:hover,
+.ss-ambient-trigger.is-open {
+  background: var(--dt-selected);
+  border-color: var(--dt-border-strong);
+}
+
+.ss-ambient-trigger:focus-visible {
+  outline: 2px solid var(--dt-accent);
+  outline-offset: 1px;
+}
+
+.ss-ambient-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dt-surface) 80%, transparent);
+}
+
+.ss-ambient-label {
+  font-variant-numeric: tabular-nums;
+}
+
+.ss-ambient-badge {
+  padding: 0 4px;
+  height: 15px;
+  line-height: 15px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 600;
+  background: var(--dt-accent-subtle);
+  color: var(--dt-accent);
+}
+
+.ss-ambient-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 1400;
+  width: 298px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--dt-surface);
+  color: var(--dt-fg);
+  border: 1px solid var(--dt-border-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  user-select: none;
+  animation: ss-pop-in 120ms ease-out;
+}
+
+@keyframes ss-pop-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.ss-ambient-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ss-ambient-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dt-fg);
+}
+
+.ss-ambient-auto-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--dt-border);
+  background: var(--dt-surface-alt);
+  color: var(--dt-fg-2);
+  font-family: var(--dt-font);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ss-ambient-auto-btn:hover {
+  color: var(--dt-fg);
+  border-color: var(--dt-border-strong);
+}
+
+.ss-ambient-auto-btn.is-active {
+  background: var(--dt-accent-subtle);
+  color: var(--dt-accent);
+  border-color: color-mix(in srgb, var(--dt-accent) 32%, transparent);
+}
+
+.ss-ambient-seasons {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--dt-surface-alt);
+  border: 1px solid var(--dt-border);
+}
+
+.ss-ambient-season-btn {
+  height: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dt-fg-2);
+  font-family: var(--dt-font);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.ss-ambient-season-btn:hover {
+  color: var(--dt-fg);
+}
+
+.ss-ambient-season-btn.is-active {
+  background: var(--dt-surface);
+  color: var(--dt-accent);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+.ss-ambient-slider-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ss-ambient-slider-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+}
+
+.ss-ambient-slider-label {
+  color: var(--dt-fg-3);
+}
+
+.ss-ambient-readout {
+  font-family: var(--dt-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--dt-fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.ss-ambient-slider {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  appearance: none;
+  background: linear-gradient(
+    90deg,
+    #1b2d42 0%,
+    #2d425c 18%,
+    #f0b37e 27%,
+    #e6eff5 48%,
+    #f0ca86 70%,
+    #d48358 78%,
+    #253852 88%,
+    #142030 100%
+  );
+  outline: none;
+  cursor: pointer;
+}
+
+.ss-ambient-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--dt-surface);
+  border: 2px solid var(--dt-accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.ss-ambient-periods {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.ss-ambient-period-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 5px 2px;
+  border-radius: 5px;
+  border: 1px solid var(--dt-border);
+  background: var(--dt-surface-alt);
+  color: var(--dt-fg-2);
+  font-family: var(--dt-font);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.ss-ambient-period-btn:hover {
+  color: var(--dt-fg);
+  border-color: var(--dt-border-strong);
+}
+
+.ss-ambient-period-btn.is-active {
+  background: var(--dt-accent-subtle);
+  color: var(--dt-accent);
+  border-color: color-mix(in srgb, var(--dt-accent) 42%, transparent);
+  font-weight: 600;
+}
+
+.ss-ambient-period-time {
+  font-family: var(--dt-mono);
+  font-size: 10px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+.ss-ambient-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dt-border);
+}
+
+.ss-ambient-whisper {
+  font-size: 11px;
+  color: var(--dt-fg-3);
+  line-height: 1.35;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ss-ambient-cycle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--dt-border);
+  background: transparent;
+  color: var(--dt-fg-2);
+  font-family: var(--dt-font);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ss-ambient-cycle-btn:hover {
+  background: var(--dt-hover);
+  color: var(--dt-fg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ss-ambient-popover {
+    animation: none !important;
+  }
+}

@@ -1,0 +1,260 @@
+import type { PlatformId } from '../../types/platform';
+
+export type QuotaTone = 'ok' | 'warn' | 'err' | 'neutral';
+
+/** Independent status axis 1: authentication / account health. */
+export type AccountAuthStatus =
+  | 'ok'
+  | 'reauth_required'
+  | 'verification_required'
+  | 'pending_oauth'
+  | 'banned'
+  | 'disabled'
+  | 'unknown';
+
+/** Independent status axis 2: quota / billing / subscription state. */
+export type AccountResourceStatus =
+  | 'healthy'
+  | 'low'
+  | 'exhausted'
+  | 'expired'
+  | 'overdue'
+  | 'unknown';
+
+/** Independent status axis 3: last sync / cache freshness state. */
+export type AccountSyncStatus =
+  | 'ok'
+  | 'syncing'
+  | 'stale'
+  | 'error'
+  | 'never';
+
+export type AlertSeverity = 'danger' | 'warning' | 'info';
+
+export interface AccountAlertBadge {
+  key: string;
+  label: string;
+  severity: AlertSeverity;
+  detail?: string;
+  /** Alerts that must never be buried inside "more" menus or collapsed rows. */
+  persistent?: boolean;
+}
+
+export interface VaultQuotaMetric {
+  key: string;
+  label: string;
+  tag?: string;
+  valueText: string;
+  percentage: number;
+  tone: QuotaTone;
+  subText?: string;
+  hintText?: string;
+  showProgress?: boolean;
+  /** Presentation tier only — underlying data is NEVER sliced or discarded. */
+  tier: 'primary' | 'secondary';
+  used?: number;
+  total?: number;
+  left?: number;
+  resetAt?: string | number | null;
+}
+
+export interface VaultQuotaWindow {
+  id: string;
+  period: string;
+  percentage: number;
+  resetText?: string;
+  tone: QuotaTone;
+  stale?: boolean;
+  blockedByWeekly?: boolean;
+}
+
+export interface VaultQuotaGroup {
+  family: 'gemini' | 'claude' | 'carbon' | 'other';
+  label: string;
+  windows: VaultQuotaWindow[];
+}
+
+export interface VaultDetailField {
+  key: string;
+  label: string;
+  value: string;
+  mono?: boolean;
+}
+
+export interface VaultAccountProvenance {
+  addedSource: string;
+  createdAtText?: string;
+  lastSyncedAtText?: string;
+  lastRefreshedAtText?: string;
+  lastSwitchedAtText?: string;
+  lastError?: string;
+}
+
+export interface VaultPlatformExtras {
+  teamName?: string;
+  orgId?: string;
+  stableAccountId?: string;
+  subscriptionExpiryText?: string;
+  subscriptionRemainingDays?: number | null;
+  subscriptionExpired?: boolean;
+  resetCreditsAvailable?: number | null;
+  resetCreditsExpiryText?: string;
+  availableCreditsText?: string;
+  loginProvider?: string;
+  userIdText?: string;
+  addOnExpiryText?: string;
+  hostedDomain?: string;
+  tags: string[];
+  note: string;
+  hasSensitiveNote?: boolean;
+  authAction?: 'verify' | 'login' | null;
+  detailFields: VaultDetailField[];
+}
+
+export interface VaultPlatformCapabilities {
+  platformId: PlatformId;
+  label: string;
+  supportsSwitch: boolean;
+  supportsSingleRefresh: boolean;
+  supportsAllRefresh: boolean;
+  supportsOAuth: boolean;
+  supportsLocalImport: boolean;
+  supportsJsonImport: boolean;
+  supportsApiKeyImport: boolean;
+  supportsExport: boolean;
+  supportsTags: boolean;
+  supportsNotes: boolean;
+  supportsCliLaunch: boolean;
+  supportsSubscriptionRefresh: boolean;
+  supportsExtensionSync: boolean;
+  supportsAgyToolsImport: boolean;
+  unsupportedNotes?: string;
+}
+
+/**
+ * Layer 3 — Unified display model produced by per-platform adapters.
+ * Preserves ALL raw business metrics with zero truncation.
+ */
+export interface UnifiedVaultAccount {
+  id: string;
+  platformId: PlatformId;
+  label: string;
+  subLabel?: string;
+  planBadge?: string;
+  planTitle?: string;
+  active: boolean;
+  authStatus: AccountAuthStatus;
+  resourceStatus: AccountResourceStatus;
+  syncStatus: AccountSyncStatus;
+  alerts: AccountAlertBadge[];
+  quotaPct: number | null;
+  /** Full untruncated list of quota metrics. */
+  quotaMetrics: VaultQuotaMetric[];
+  /** Optional grouped quota windows (e.g., Antigravity Gemini / Claude / Carbon). */
+  quotaGroups?: VaultQuotaGroup[];
+  footerMeta?: string;
+  switchedAtText?: string;
+  provenance: VaultAccountProvenance;
+  extras: VaultPlatformExtras;
+  capabilities: VaultPlatformCapabilities;
+  source: 'live';
+}
+
+export interface CustomProviderItem {
+  id: string;
+  platformId: PlatformId;
+  name: string;
+  baseUrl: string;
+  defaultModel: string;
+  modelMapping?: Record<string, string>;
+  notes?: string;
+  websiteUrl?: string | null;
+  source?: 'manual' | 'cc_switch';
+  sourceId?: string | null;
+  apiKeyMasked?: string | null;
+  hasApiKeyStored?: boolean;
+  /** Plaintext key kept only for browser-preview fallback; never persisted in Tauri manifest. */
+  apiKey?: string;
+  active?: boolean;
+  updatedAt: number;
+}
+
+export interface DiscoveredToolSource {
+  id: string;
+  name: string;
+  category: 'migration_tool' | 'desktop_app' | 'cli' | 'ide_extension';
+  platformId?: string | null;
+  importAction: 'cc_switch' | 'agy_tools' | 'local_import' | 'extension_sync' | 'oauth_only';
+  detected: boolean;
+  detectedPaths: string[];
+  supportsAccounts: boolean;
+  supportsProviders: boolean;
+  description: string;
+  authNote: string;
+}
+
+export type MigrationCandidateStatus = 'new' | 'duplicate' | 'conflict' | 'needs_auth';
+
+export interface CcSwitchProviderCandidate {
+  id: string;
+  appType: string;
+  platformId: string;
+  name: string;
+  baseUrl: string;
+  defaultModel: string;
+  modelMapping: Record<string, string>;
+  notes: string;
+  websiteUrl?: string | null;
+  hasApiKey: boolean;
+  apiKeyMasked?: string | null;
+  status: MigrationCandidateStatus;
+  reason: string;
+}
+
+export interface MigrationAccountCandidate {
+  id: string;
+  platformId: string;
+  label: string;
+  email?: string | null;
+  orgId?: string | null;
+  planLabel?: string | null;
+  source: string;
+  status: MigrationCandidateStatus;
+  reason: string;
+}
+
+export interface CcSwitchPreviewResult {
+  sourceLabel: string;
+  sourceKind: 'sql_export' | 'sqlite_db' | 'directory' | 'missing';
+  providers: CcSwitchProviderCandidate[];
+  accounts: MigrationAccountCandidate[];
+  warnings: string[];
+}
+
+export interface AgyToolsPreviewResult {
+  sourceLabel: string;
+  detected: boolean;
+  accounts: MigrationAccountCandidate[];
+  warnings: string[];
+}
+
+export interface MigrationItemResult {
+  id: string;
+  kind: 'provider' | 'account';
+  platformId: string;
+  name: string;
+  status: 'succeeded' | 'existing' | 'needs_auth' | 'failed';
+  message: string;
+}
+
+export interface VaultMigrationReport {
+  source: string;
+  succeeded: number;
+  existing: number;
+  needsAuth: number;
+  failed: number;
+  importedAccounts: number;
+  importedProviders: number;
+  items: MigrationItemResult[];
+  providers: CustomProviderItem[];
+}

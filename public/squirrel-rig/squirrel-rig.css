@@ -1,0 +1,1266 @@
+/* 自动生成：同步自 miniprogram/components/squirrel-player/index.wxss，请勿手工编辑。 */
+/* 自动生成：常驻待机层 + 动作增量层 + 柔顺说话收口，状态切换零硬切。 */
+:host { display:block; width:100%; height:100%; }
+.rig-stage { position:relative; width:100%; height:100%; overflow:hidden; contain:layout style; }
+.bone,.part-img { position:absolute; left:0; top:0; width:100%; height:100%; display:block; pointer-events:none; }
+.part-img { object-fit:contain; }
+.bone { will-change:transform,opacity; transform:translate3d(0,0,0); }
+.bone-ambient-root,.bone-root { z-index:1; transform-origin:40.41% 86.01%; }
+.bone-tail,.bone-tail-gesture { z-index:1; transform-origin:59.75% 82.48%; }
+.bone-torso { z-index:2; transform-origin:40.41% 86.01%; }
+.bone-paw-left { z-index:3; transform-origin:28.6458% 71.875%; }
+.bone-shoulder-left { display:none; transform-origin:28.6458% 71.875%; }
+.bone-elbow-left { transform-origin:22.1354% 79.6875%; }
+.bone-wrist-left { transform-origin:22.1354% 71.6146%; }
+.part-upper-left { clip-path:polygon(16.4063% 65.625%,37.7604% 65.625%,37.7604% 77.3438%,25.9117% 77.9266%,26.1601% 78.6091%,26.2862% 79.3244%,26.2862% 80.0506%,26.1601% 80.7659%,25.9117% 81.4484%,25.5486% 82.0774%,25.0817% 82.6338%,24.5253% 83.1006%,23.8963% 83.4638%,23.2138% 83.7122%,22.4986% 83.8383%,21.7723% 83.8383%,21.057% 83.7122%,20.3745% 83.4638%,19.7455% 83.1006%,19.1891% 82.6338%,18.7223% 82.0774%,18.3591% 81.4484%,18.1107% 80.7659%); }
+.part-fore-left { clip-path:inset(62.7604% 77.6042% 24.7396% 13.5417% round 4.1667%); transform-origin:18.4896% 71.3542%; transform:translate(3.6458%,8.3333%) rotate(14deg); }
+.part-fore-left { -webkit-mask-image:linear-gradient(#000 69%,transparent 76%); }
+.part-paw-left-mid { -webkit-mask-image:linear-gradient(#000 63.5%,transparent 66.4%); }
+.part-paw-left-wave { -webkit-mask-image:linear-gradient(#000 61.7%,transparent 65%); }
+.part-paw-left-rest { clip-path:polygon(18.75% 77.8646%,20.5729% 76.5625%,23.6979% 76.8229%,27.6042% 79.1667%,35.9375% 83.0729%,35.9375% 90.1042%,18.2292% 90.1042%); transform-origin:25.2604% 82.8125%; transform:translate(-3.125%,-11.1979%) rotate(225deg); }
+.part-paw-left-mid { clip-path:polygon(8.5938% 53.9063%,22.3958% 53.9063%,22.3958% 63.5417%,18.75% 65.8854%,16.6667% 66.4063%,12.7604% 65.3646%,8.5938% 63.0208%); transform-origin:16.6667% 63.5417%; transform:translate(5.4688%,8.0729%) rotate(13deg); }
+.part-paw-left-wave { clip-path:polygon(8.8542% 50.7813%,22.1354% 50.7813%,22.1354% 61.7188%,19.2708% 64.3229%,17.1875% 64.8438%,13.8021% 64.3229%,8.8542% 61.7188%); transform-origin:16.6667% 61.7188%; transform:translate(5.4688%,9.8958%) rotate(10deg); }
+.bone-paw-right { z-index:3; transform-origin:51.5625% 71.875%; }
+.bone-shoulder-right { display:none; transform-origin:51.5625% 71.875%; }
+.bone-elbow-right { transform-origin:58.0729% 79.4271%; }
+.bone-wrist-right { transform-origin:58.0729% 71.3542%; }
+.part-upper-right { clip-path:polygon(63.8021% 65.3646%,42.4479% 65.3646%,42.4479% 77.0833%,54.2966% 77.6662%,54.0482% 78.3487%,53.9221% 79.0639%,53.9221% 79.7902%,54.0482% 80.5055%,54.2966% 81.188%,54.6598% 81.817%,55.1266% 82.3734%,55.683% 82.8402%,56.312% 83.2034%,56.9945% 83.4518%,57.7098% 83.5779%,58.4361% 83.5779%,59.1513% 83.4518%,59.8338% 83.2034%,60.4628% 82.8402%,61.0192% 82.3734%,61.4861% 81.817%,61.8492% 81.188%,62.0976% 80.5055%); }
+.part-fore-right { clip-path:inset(62.7604% 33.3333% 24.7396% 57.8125% round 4.1667%); transform-origin:61.7188% 71.3542%; transform:translate(-3.6458%,8.0729%) rotate(-14deg); }
+.part-fore-right { -webkit-mask-image:linear-gradient(#000 69%,transparent 76%); }
+.part-paw-right-mid { -webkit-mask-image:linear-gradient(#000 63.5%,transparent 66.4%); }
+.part-paw-right-cheer { -webkit-mask-image:linear-gradient(#000 61.7%,transparent 65%); }
+.part-paw-right-rest { clip-path:polygon(44.0104% 83.3333%,52.8646% 79.1667%,56.25% 77.0833%,59.6354% 76.5625%,61.7188% 78.125%,61.9792% 89.8438%,42.4479% 89.8438%); transform-origin:54.9479% 82.5521%; transform:translate(3.125%,-11.1979%) rotate(-225deg); }
+.part-paw-right-mid { clip-path:polygon(57.8125% 53.9063%,71.875% 53.9063%,71.875% 63.0208%,67.4479% 65.3646%,63.5417% 66.4063%,61.4583% 65.8854%,57.8125% 63.5417%); transform-origin:63.8021% 63.5417%; transform:translate(-5.7292%,7.8125%) rotate(-13deg); }
+.part-paw-right-cheer { clip-path:polygon(59.375% 50.7813%,72.3958% 50.7813%,72.3958% 61.7188%,67.9688% 64.3229%,64.3229% 64.8438%,61.7188% 64.3229%,59.375% 61.7188%); transform-origin:64.8438% 61.7188%; transform:translate(-6.7708%,9.6354%) rotate(-10deg); }
+.bone-ambient-scarf,.bone-scarf { z-index:4; transform-origin:39.98% 73.46%; }
+.bone-ambient-head,.bone-head,.bone-head-talk { z-index:5; transform-origin:39.73% 69.59%; }
+.bone-clapper { z-index:6; transform-origin:35.09% 75.18%; opacity:0; }
+.bone-clapper-arm { z-index:2; transform-origin:27.13% 68.91%; }
+.face-eye-half,.face-eye-closed,.face-happy { opacity:0; }
+.rig-sparkle { position:absolute; z-index:7; width:9%; height:9%; opacity:0; pointer-events:none; clip-path:polygon(50% 0%,63% 37%,100% 50%,63% 63%,50% 100%,37% 63%,0% 50%,37% 37%); transform:scale(.2); }
+.rig-sparkle-1 { left:11%; top:17%; background:#8ee02e; }
+.rig-sparkle-2 { right:12%; top:13%; background:#f8c13b; }
+
+/* ==================== 1. 常驻环境待机层（4800ms 连续呼吸摆尾：切入说话/小动作不重置相位） ==================== */
+@keyframes rig-idle-root {
+
+  0%, 50%, 100% { transform: translate3d(0, 0, 0) scale(1, 1); }
+  25%, 75% { transform: translate3d(0, -0.4%, 0) scale(0.994, 1.012); }
+
+}
+@keyframes rig-idle-tail {
+
+  0%, 50%, 100% { transform: rotate(0deg) scale(1, 1); }
+  12.5%, 62.5% { transform: rotate(5.8deg) scale(1.012, 0.992); }
+  37.5%, 87.5% { transform: rotate(-4.8deg) scale(0.992, 1.01); }
+
+}
+@keyframes rig-idle-head {
+
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  22% { transform: translate3d(0, -0.9%, 0) rotate(1.5deg); }
+  46% { transform: translate3d(0, 0.2%, 0) rotate(0.4deg); }
+  72% { transform: translate3d(0, -0.8%, 0) rotate(-1.5deg); }
+
+}
+@keyframes rig-idle-scarf {
+
+  0%, 50%, 100% { transform: translate3d(0, 0, 0); }
+  25%, 75% { transform: translate3d(0, -0.35%, 0); }
+
+}
+@keyframes rig-idle-eye-half {
+
+  0% { opacity: 0; }
+  43.8% { opacity: 1; }
+  45.4% { opacity: 0; }
+  48.6% { opacity: 1; }
+  50.2%, 100% { opacity: 0; }
+
+}
+@keyframes rig-idle-eye-closed {
+
+  0% { opacity: 0; }
+  45.4% { opacity: 1; }
+  48.6%, 100% { opacity: 0; }
+
+}
+
+.rig-stage:not(.state-busy) .bone-ambient-root { animation: rig-idle-root 4800ms ease-in-out infinite; }
+.rig-stage:not(.state-busy) .bone-tail { animation: rig-idle-tail 4800ms ease-in-out infinite; }
+.rig-stage:not(.state-busy) .bone-ambient-head { animation: rig-idle-head 4800ms ease-in-out infinite; }
+.rig-stage:not(.state-busy) .bone-ambient-scarf { animation: rig-idle-scarf 4800ms ease-in-out infinite; }
+.state-idle .face-eye-half,
+.state-talk .face-eye-half,
+.state-nod .face-eye-half { animation: rig-idle-eye-half 4800ms steps(1, end) infinite; }
+.state-idle .face-eye-closed,
+.state-talk .face-eye-closed,
+.state-nod .face-eye-closed { animation: rig-idle-eye-closed 4800ms steps(1, end) infinite; }
+
+/* ==================== 2. TAP 点击招手（2100ms：微蹲蓄力 → 身体左侧外展抬臂 → 笑眼欢快挥手 → 柔顺归位） ==================== */
+@keyframes rig-tap-root-a {
+
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1, 1); }
+  6% { transform: translate3d(0, 0.6%, 0) scale(1.016, 0.984); }
+  24% { transform: translate3d(0, -1.0%, 0) scale(0.992, 1.012); }
+  48% { transform: translate3d(0, -0.6%, 0) scale(0.996, 1.006); }
+  68% { transform: translate3d(0, -0.9%, 0) scale(0.994, 1.01); }
+  92% { transform: translate3d(0, 0.25%, 0) scale(1.005, 0.996); }
+
+}
+@keyframes rig-tap-root-b {
+
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1, 1); }
+  6% { transform: translate3d(0, 0.6%, 0) scale(1.016, 0.984); }
+  24% { transform: translate3d(0, -1.0%, 0) scale(0.992, 1.012); }
+  48% { transform: translate3d(0, -0.6%, 0) scale(0.996, 1.006); }
+  68% { transform: translate3d(0, -0.9%, 0) scale(0.994, 1.01); }
+  92% { transform: translate3d(0, 0.25%, 0) scale(1.005, 0.996); }
+
+}
+.state-tap.cycle-0 .bone-root { animation: rig-tap-root-a 2100ms ease-in-out 1 both; }
+.state-tap.cycle-1 .bone-root { animation: rig-tap-root-b 2100ms ease-in-out 1 both; }
+@keyframes rig-tap-tail-a {
+
+  0%, 100% { transform: rotate(0deg); }
+  16% { transform: rotate(-5.5deg); }
+  38% { transform: rotate(6.8deg); }
+  58% { transform: rotate(-4.5deg); }
+  78% { transform: rotate(4.2deg); }
+
+}
+@keyframes rig-tap-tail-b {
+
+  0%, 100% { transform: rotate(0deg); }
+  16% { transform: rotate(-5.5deg); }
+  38% { transform: rotate(6.8deg); }
+  58% { transform: rotate(-4.5deg); }
+  78% { transform: rotate(4.2deg); }
+
+}
+.state-tap.cycle-0 .bone-tail-gesture { animation: rig-tap-tail-a 2100ms ease-in-out 1 both; }
+.state-tap.cycle-1 .bone-tail-gesture { animation: rig-tap-tail-b 2100ms ease-in-out 1 both; }
+@keyframes rig-tap-head-a {
+
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  7% { transform: translate3d(0, 0.6%, 0) rotate(-1.2deg); }
+  24% { transform: translate3d(0.6%, -0.9%, 0) rotate(6.2deg); }
+  41% { transform: translate3d(0.4%, -0.6%, 0) rotate(4.5deg); }
+  56% { transform: translate3d(0.7%, -1.0%, 0) rotate(6.6deg); }
+  74% { transform: translate3d(0.4%, -0.5%, 0) rotate(4.2deg); }
+  92% { transform: translate3d(0, 0.2%, 0) rotate(-0.6deg); }
+
+}
+@keyframes rig-tap-head-b {
+
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  7% { transform: translate3d(0, 0.6%, 0) rotate(-1.2deg); }
+  24% { transform: translate3d(0.6%, -0.9%, 0) rotate(6.2deg); }
+  41% { transform: translate3d(0.4%, -0.6%, 0) rotate(4.5deg); }
+  56% { transform: translate3d(0.7%, -1.0%, 0) rotate(6.6deg); }
+  74% { transform: translate3d(0.4%, -0.5%, 0) rotate(4.2deg); }
+  92% { transform: translate3d(0, 0.2%, 0) rotate(-0.6deg); }
+
+}
+.state-tap.cycle-0 .bone-head { animation: rig-tap-head-a 2100ms ease-in-out 1 both; }
+.state-tap.cycle-1 .bone-head { animation: rig-tap-head-b 2100ms ease-in-out 1 both; }
+@keyframes rig-tap-scarf-a {
+
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  7% { transform: translate3d(0, 0.3%, 0) rotate(-0.4deg); }
+  26%, 66% { transform: translate3d(0.2%, -0.45%, 0) rotate(1.2deg); }
+
+}
+@keyframes rig-tap-scarf-b {
+
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  7% { transform: translate3d(0, 0.3%, 0) rotate(-0.4deg); }
+  26%, 66% { transform: translate3d(0.2%, -0.45%, 0) rotate(1.2deg); }
+
+}
+.state-tap.cycle-0 .bone-scarf { animation: rig-tap-scarf-a 2100ms ease-in-out 1 both; }
+.state-tap.cycle-1 .bone-scarf { animation: rig-tap-scarf-b 2100ms ease-in-out 1 both; }
+
+/* 抬手先眼神接触，挥手高潮经由半眯眼自然弯成笑眼，不叠加半透明双瞳孔。 */
+@keyframes rig-tap-eye-half-a {
+
+  0% { opacity: 0; }
+  24% { opacity: 1; }
+  27.5% { opacity: 0; }
+  65% { opacity: 1; }
+  68.5%, 100% { opacity: 0; }
+
+}
+@keyframes rig-tap-eye-half-b {
+
+  0% { opacity: 0; }
+  24% { opacity: 1; }
+  27.5% { opacity: 0; }
+  65% { opacity: 1; }
+  68.5%, 100% { opacity: 0; }
+
+}
+@keyframes rig-tap-face-happy-a {
+
+  0% { opacity: 0; }
+  27.5% { opacity: 1; }
+  65%, 100% { opacity: 0; }
+
+}
+@keyframes rig-tap-face-happy-b {
+
+  0% { opacity: 0; }
+  27.5% { opacity: 1; }
+  65%, 100% { opacity: 0; }
+
+}
+.state-tap.cycle-0 .face-eye-half { animation: rig-tap-eye-half-a 2100ms steps(1, end) 1 both; }
+.state-tap.cycle-1 .face-eye-half { animation: rig-tap-eye-half-b 2100ms steps(1, end) 1 both; }
+.state-tap.cycle-0 .face-happy { animation: rig-tap-face-happy-a 2100ms steps(1, end) 1 both; }
+.state-tap.cycle-1 .face-happy { animation: rig-tap-face-happy-b 2100ms steps(1, end) 1 both; }
+.state-tap .bone-shoulder-left { display:block; }
+@keyframes rig-tap-bone-shoulder-left-a {
+0%{transform:rotate(0deg)}
+4%{transform:rotate(-2deg)}
+21%{transform:rotate(66deg)}
+36%{transform:rotate(60deg)}
+48%{transform:rotate(64deg)}
+57%{transform:rotate(61deg)}
+68%{transform:rotate(64deg)}
+75%{transform:rotate(62deg)}
+95%{transform:rotate(-2deg)}
+100%{transform:rotate(0deg)}
+0%,100%{opacity:0}
+2%,98%{opacity:1}
+}
+@keyframes rig-tap-bone-shoulder-left-b {
+0%{transform:rotate(0deg)}
+4%{transform:rotate(-2deg)}
+21%{transform:rotate(66deg)}
+36%{transform:rotate(60deg)}
+48%{transform:rotate(64deg)}
+57%{transform:rotate(61deg)}
+68%{transform:rotate(64deg)}
+75%{transform:rotate(62deg)}
+95%{transform:rotate(-2deg)}
+100%{transform:rotate(0deg)}
+0%,100%{opacity:0}
+2%,98%{opacity:1}
+}
+.state-tap.cycle-0 .bone-shoulder-left { animation: rig-tap-bone-shoulder-left-a 2100ms ease-in-out 1 both; }
+.state-tap.cycle-1 .bone-shoulder-left { animation: rig-tap-bone-shoulder-left-b 2100ms ease-in-out 1 both; }
+@keyframes rig-tap-bone-elbow-left-a {
+0%{transform:rotate(-225deg)}
+7%{transform:rotate(-228deg)}
+26%{transform:rotate(-85deg)}
+37%{transform:rotate(-110deg)}
+47%{transform:rotate(-84deg)}
+56%{transform:rotate(-105deg)}
+65%{transform:rotate(-86deg)}
+72%{transform:rotate(-96deg)}
+75%{transform:rotate(-94deg)}
+92%{transform:rotate(-228deg)}
+100%{transform:rotate(-225deg)}
+}
+@keyframes rig-tap-bone-elbow-left-b {
+0%{transform:rotate(-225deg)}
+7%{transform:rotate(-228deg)}
+26%{transform:rotate(-85deg)}
+37%{transform:rotate(-110deg)}
+47%{transform:rotate(-84deg)}
+56%{transform:rotate(-105deg)}
+65%{transform:rotate(-86deg)}
+72%{transform:rotate(-96deg)}
+75%{transform:rotate(-94deg)}
+92%{transform:rotate(-228deg)}
+100%{transform:rotate(-225deg)}
+}
+.state-tap.cycle-0 .bone-elbow-left { animation: rig-tap-bone-elbow-left-a 2100ms ease-in-out 1 both; }
+.state-tap.cycle-1 .bone-elbow-left { animation: rig-tap-bone-elbow-left-b 2100ms ease-in-out 1 both; }
+@keyframes rig-tap-bone-wrist-left-a {
+0%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+6%{transform:translateY(3.6458%) rotate(1deg) rotateY(0deg)}
+15%{transform:translateY(3.125%) rotate(-19deg) rotateY(32deg)}
+24%{transform:translateY(0%) rotate(-4deg) rotateY(0deg)}
+29%{transform:translateY(0%) rotate(18deg) rotateY(0deg)}
+40%{transform:translateY(0.2604%) rotate(-13deg) rotateY(0deg)}
+50%{transform:translateY(0%) rotate(17deg) rotateY(0deg)}
+59%{transform:translateY(0.2604%) rotate(-10deg) rotateY(0deg)}
+67%{transform:translateY(0%) rotate(12deg) rotateY(0deg)}
+74%{transform:translateY(0%) rotate(0deg) rotateY(0deg)}
+84%{transform:translateY(2.8646%) rotate(16deg) rotateY(32deg)}
+94%{transform:translateY(3.6458%) rotate(-6deg) rotateY(0deg)}
+98%{transform:translateY(3.6458%) rotate(1deg) rotateY(0deg)}
+100%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+}
+@keyframes rig-tap-bone-wrist-left-b {
+0%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+6%{transform:translateY(3.6458%) rotate(1deg) rotateY(0deg)}
+15%{transform:translateY(3.125%) rotate(-19deg) rotateY(32deg)}
+24%{transform:translateY(0%) rotate(-4deg) rotateY(0deg)}
+29%{transform:translateY(0%) rotate(18deg) rotateY(0deg)}
+40%{transform:translateY(0.2604%) rotate(-13deg) rotateY(0deg)}
+50%{transform:translateY(0%) rotate(17deg) rotateY(0deg)}
+59%{transform:translateY(0.2604%) rotate(-10deg) rotateY(0deg)}
+67%{transform:translateY(0%) rotate(12deg) rotateY(0deg)}
+74%{transform:translateY(0%) rotate(0deg) rotateY(0deg)}
+84%{transform:translateY(2.8646%) rotate(16deg) rotateY(32deg)}
+94%{transform:translateY(3.6458%) rotate(-6deg) rotateY(0deg)}
+98%{transform:translateY(3.6458%) rotate(1deg) rotateY(0deg)}
+100%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+}
+.state-tap.cycle-0 .bone-wrist-left { animation: rig-tap-bone-wrist-left-a 2100ms ease-in-out 1 both; }
+.state-tap.cycle-1 .bone-wrist-left { animation: rig-tap-bone-wrist-left-b 2100ms ease-in-out 1 both; }
+@keyframes rig-tap-part-idle-left-a {
+0%{opacity:1}
+2%{opacity:1}
+4%{opacity:0}
+96%{opacity:0}
+98%{opacity:1}
+100%{opacity:1}
+}
+@keyframes rig-tap-part-idle-left-b {
+0%{opacity:1}
+2%{opacity:1}
+4%{opacity:0}
+96%{opacity:0}
+98%{opacity:1}
+100%{opacity:1}
+}
+.state-tap.cycle-0 .part-idle-left { animation: rig-tap-part-idle-left-a 2100ms ease-in-out 1 both; }
+.state-tap.cycle-1 .part-idle-left { animation: rig-tap-part-idle-left-b 2100ms ease-in-out 1 both; }
+@keyframes rig-tap-part-paw-left-rest-a {
+0%{opacity:1}
+11%{opacity:1}
+13.5%{opacity:0}
+86.5%{opacity:0}
+89%{opacity:1}
+100%{opacity:1}
+}
+@keyframes rig-tap-part-paw-left-rest-b {
+0%{opacity:1}
+11%{opacity:1}
+13.5%{opacity:0}
+86.5%{opacity:0}
+89%{opacity:1}
+100%{opacity:1}
+}
+.state-tap.cycle-0 .part-paw-left-rest { animation: rig-tap-part-paw-left-rest-a 2100ms ease-in-out 1 both; }
+.state-tap.cycle-1 .part-paw-left-rest { animation: rig-tap-part-paw-left-rest-b 2100ms ease-in-out 1 both; }
+@keyframes rig-tap-part-paw-left-mid-a {
+0%{opacity:0}
+10.5%{opacity:0}
+13%{opacity:1}
+19%{opacity:1}
+22%{opacity:0}
+78%{opacity:0}
+81%{opacity:1}
+87%{opacity:1}
+89.5%{opacity:0}
+100%{opacity:0}
+}
+@keyframes rig-tap-part-paw-left-mid-b {
+0%{opacity:0}
+10.5%{opacity:0}
+13%{opacity:1}
+19%{opacity:1}
+22%{opacity:0}
+78%{opacity:0}
+81%{opacity:1}
+87%{opacity:1}
+89.5%{opacity:0}
+100%{opacity:0}
+}
+.state-tap.cycle-0 .part-paw-left-mid { animation: rig-tap-part-paw-left-mid-a 2100ms ease-in-out 1 both; }
+.state-tap.cycle-1 .part-paw-left-mid { animation: rig-tap-part-paw-left-mid-b 2100ms ease-in-out 1 both; }
+@keyframes rig-tap-part-paw-left-wave-a {
+0%{opacity:0}
+17%{opacity:0}
+20%{opacity:1}
+80%{opacity:1}
+83%{opacity:0}
+100%{opacity:0}
+}
+@keyframes rig-tap-part-paw-left-wave-b {
+0%{opacity:0}
+17%{opacity:0}
+20%{opacity:1}
+80%{opacity:1}
+83%{opacity:0}
+100%{opacity:0}
+}
+.state-tap.cycle-0 .part-paw-left-wave { animation: rig-tap-part-paw-left-wave-a 2100ms ease-in-out 1 both; }
+.state-tap.cycle-1 .part-paw-left-wave { animation: rig-tap-part-paw-left-wave-b 2100ms ease-in-out 1 both; }
+@keyframes rig-tap-part-fore-left-a {
+0%{opacity:0}
+7%{opacity:0}
+11%{opacity:1}
+89%{opacity:1}
+93%{opacity:0}
+100%{opacity:0}
+}
+@keyframes rig-tap-part-fore-left-b {
+0%{opacity:0}
+7%{opacity:0}
+11%{opacity:1}
+89%{opacity:1}
+93%{opacity:0}
+100%{opacity:0}
+}
+.state-tap.cycle-0 .part-fore-left { animation: rig-tap-part-fore-left-a 2100ms ease-in-out 1 both; }
+.state-tap.cycle-1 .part-fore-left { animation: rig-tap-part-fore-left-b 2100ms ease-in-out 1 both; }
+
+/* ==================== 3. BUSY 打板忙碌（960ms 循环：同角色举场记板 + 顶条弹性拍合 + 星光） ==================== */
+.state-busy .bone-paw-left,
+.state-busy .bone-paw-right {
+  opacity: 0;
+}
+.state-busy .bone-clapper {
+  opacity: 1;
+}
+@keyframes rig-busy-root {
+
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1, 1); }
+  30% { transform: translate3d(0, -1.6%, 0) scale(0.986, 1.022); }
+  44% { transform: translate3d(0, 1.4%, 0) scale(1.036, 0.962); }
+  58% { transform: translate3d(0, -0.7%, 0) scale(0.994, 1.01); }
+
+}
+@keyframes rig-busy-head {
+
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  30% { transform: translate3d(0, -1.4%, 0) rotate(3.2deg); }
+  44% { transform: translate3d(0, 1.2%, 0) rotate(-3.4deg); }
+  62% { transform: translate3d(0, -0.4%, 0) rotate(-1.2deg); }
+
+}
+@keyframes rig-busy-tail {
+
+  0%, 100% { transform: rotate(0deg); }
+  30% { transform: rotate(6.5deg); }
+  52% { transform: rotate(-5.5deg); }
+
+}
+@keyframes rig-busy-clapper {
+
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1, 1); }
+  30% { transform: translate3d(0, -2.2%, 0) rotate(-2.5deg) scale(1.01, 1.01); }
+  43% { transform: translate3d(0, 1.3%, 0) rotate(2.4deg) scale(1.03, 0.965); }
+  56% { transform: translate3d(0, -0.5%, 0) rotate(-0.6deg) scale(1, 1); }
+
+}
+@keyframes rig-busy-clapper-arm {
+
+  0%, 100% { transform: rotate(0deg); }
+  30% { transform: rotate(-7deg); }
+  42% { transform: rotate(21deg); }
+  47% { transform: rotate(19.5deg); }
+  64% { transform: rotate(20.5deg); }
+  84% { transform: rotate(-1.5deg); }
+
+}
+@keyframes rig-busy-eye-half {
+
+  0% { opacity: 0; }
+  36% { opacity: 1; }
+  41% { opacity: 0; }
+  66% { opacity: 1; }
+  71%, 100% { opacity: 0; }
+
+}
+@keyframes rig-busy-face-happy {
+
+  0% { opacity: 0; }
+  41% { opacity: 1; }
+  66%, 100% { opacity: 0; }
+
+}
+@keyframes rig-busy-sparkle {
+
+  0%, 38%, 74%, 100% { opacity: 0; transform: scale(0.25) rotate(0deg); }
+  48% { opacity: 0.95; transform: scale(1.05) rotate(25deg); }
+  66% { opacity: 0.25; transform: scale(1.25) rotate(55deg); }
+
+}
+
+.state-busy .bone-root { animation: rig-busy-root 960ms ease-in-out infinite; }
+.state-busy .bone-head { animation: rig-busy-head 960ms ease-in-out infinite; }
+.state-busy .bone-tail { animation: rig-busy-tail 960ms ease-in-out infinite; }
+.state-busy .bone-clapper { animation: rig-busy-clapper 960ms ease-in-out infinite; }
+.state-busy .bone-clapper-arm { animation: rig-busy-clapper-arm 960ms cubic-bezier(0.32, 0, 0.2, 1) infinite; }
+.state-busy .face-eye-half { animation: rig-busy-eye-half 960ms steps(1, end) infinite; }
+.state-busy .face-happy { animation: rig-busy-face-happy 960ms steps(1, end) infinite; }
+.state-busy .rig-sparkle-1 { animation: rig-busy-sparkle 960ms ease-out infinite; }
+
+/* ==================== 4. SUCCESS 欢呼（1520ms：双臂先后举起，交替回弹归位） ==================== */
+@keyframes rig-success-root-a {
+
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  8% { transform: translate3d(0, 0.9%, 0) scale(1.018, 0.978); }
+  28% { transform: translate3d(0, -2%, 0) scale(0.992, 1.016); }
+  46% { transform: translate3d(0, -1.2%, 0) scale(1); }
+  62% { transform: translate3d(0, -1.8%, 0) scale(0.996, 1.008); }
+  82% { transform: translate3d(0, -0.4%, 0) scale(1); }
+
+}
+@keyframes rig-success-root-b {
+
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  8% { transform: translate3d(0, 0.9%, 0) scale(1.018, 0.978); }
+  28% { transform: translate3d(0, -2%, 0) scale(0.992, 1.016); }
+  46% { transform: translate3d(0, -1.2%, 0) scale(1); }
+  62% { transform: translate3d(0, -1.8%, 0) scale(0.996, 1.008); }
+  82% { transform: translate3d(0, -0.4%, 0) scale(1); }
+
+}
+.state-success.cycle-0 .bone-root { animation: rig-success-root-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .bone-root { animation: rig-success-root-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-tail-a {
+
+  0% { transform: rotate(0deg); }
+  26% { transform: rotate(6.5deg); }
+  50% { transform: rotate(-4.5deg); }
+  74% { transform: rotate(4.2deg); }
+  100% { transform: rotate(0deg); }
+
+}
+@keyframes rig-success-tail-b {
+
+  0% { transform: rotate(0deg); }
+  26% { transform: rotate(6.5deg); }
+  50% { transform: rotate(-4.5deg); }
+  74% { transform: rotate(4.2deg); }
+  100% { transform: rotate(0deg); }
+
+}
+.state-success.cycle-0 .bone-tail-gesture { animation: rig-success-tail-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .bone-tail-gesture { animation: rig-success-tail-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-head-a {
+
+  0% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  8% { transform: translate3d(0, 0.5%, 0) rotate(-1deg); }
+  28% { transform: translate3d(0, -1.0%, 0) rotate(2.2deg); }
+  62% { transform: translate3d(0, -0.8%, 0) rotate(-1.8deg); }
+  100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+
+}
+@keyframes rig-success-head-b {
+
+  0% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  8% { transform: translate3d(0, 0.5%, 0) rotate(-1deg); }
+  28% { transform: translate3d(0, -1.0%, 0) rotate(2.2deg); }
+  62% { transform: translate3d(0, -0.8%, 0) rotate(-1.8deg); }
+  100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+
+}
+.state-success.cycle-0 .bone-head { animation: rig-success-head-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .bone-head { animation: rig-success-head-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-scarf-a {
+
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  28%, 64% { transform: translate3d(0, -0.5%, 0); }
+
+}
+@keyframes rig-success-scarf-b {
+
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  28%, 64% { transform: translate3d(0, -0.5%, 0); }
+
+}
+.state-success.cycle-0 .bone-scarf { animation: rig-success-scarf-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .bone-scarf { animation: rig-success-scarf-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-eye-half-a {
+
+  0% { opacity: 0; }
+  18% { opacity: 1; }
+  22% { opacity: 0; }
+  76% { opacity: 1; }
+  80%, 100% { opacity: 0; }
+
+}
+@keyframes rig-success-eye-half-b {
+
+  0% { opacity: 0; }
+  18% { opacity: 1; }
+  22% { opacity: 0; }
+  76% { opacity: 1; }
+  80%, 100% { opacity: 0; }
+
+}
+@keyframes rig-success-face-happy-a {
+
+  0% { opacity: 0; }
+  22% { opacity: 1; }
+  76%, 100% { opacity: 0; }
+
+}
+@keyframes rig-success-face-happy-b {
+
+  0% { opacity: 0; }
+  22% { opacity: 1; }
+  76%, 100% { opacity: 0; }
+
+}
+.state-success.cycle-0 .face-eye-half { animation: rig-success-eye-half-a 1520ms steps(1, end) 1 both; }
+.state-success.cycle-1 .face-eye-half { animation: rig-success-eye-half-b 1520ms steps(1, end) 1 both; }
+.state-success.cycle-0 .face-happy { animation: rig-success-face-happy-a 1520ms steps(1, end) 1 both; }
+.state-success.cycle-1 .face-happy { animation: rig-success-face-happy-b 1520ms steps(1, end) 1 both; }
+.state-success .bone-shoulder-left { display:block; }
+@keyframes rig-success-bone-shoulder-left-a {
+0%{transform:rotate(0deg)}
+5%{transform:rotate(-2deg)}
+22%{transform:rotate(68deg)}
+42%{transform:rotate(57deg)}
+59%{transform:rotate(67deg)}
+73%{transform:rotate(62deg)}
+95%{transform:rotate(-2deg)}
+100%{transform:rotate(0deg)}
+0%,100%{opacity:0}
+2%,98%{opacity:1}
+}
+@keyframes rig-success-bone-shoulder-left-b {
+0%{transform:rotate(0deg)}
+5%{transform:rotate(-2deg)}
+22%{transform:rotate(68deg)}
+42%{transform:rotate(57deg)}
+59%{transform:rotate(67deg)}
+73%{transform:rotate(62deg)}
+95%{transform:rotate(-2deg)}
+100%{transform:rotate(0deg)}
+0%,100%{opacity:0}
+2%,98%{opacity:1}
+}
+.state-success.cycle-0 .bone-shoulder-left { animation: rig-success-bone-shoulder-left-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .bone-shoulder-left { animation: rig-success-bone-shoulder-left-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-bone-elbow-left-a {
+0%{transform:rotate(-225deg)}
+8%{transform:rotate(-228deg)}
+28%{transform:rotate(-91deg)}
+44%{transform:rotate(-109deg)}
+61%{transform:rotate(-92deg)}
+71%{transform:rotate(-94deg)}
+92%{transform:rotate(-229deg)}
+100%{transform:rotate(-225deg)}
+}
+@keyframes rig-success-bone-elbow-left-b {
+0%{transform:rotate(-225deg)}
+8%{transform:rotate(-228deg)}
+28%{transform:rotate(-91deg)}
+44%{transform:rotate(-109deg)}
+61%{transform:rotate(-92deg)}
+71%{transform:rotate(-94deg)}
+92%{transform:rotate(-229deg)}
+100%{transform:rotate(-225deg)}
+}
+.state-success.cycle-0 .bone-elbow-left { animation: rig-success-bone-elbow-left-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .bone-elbow-left { animation: rig-success-bone-elbow-left-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-bone-wrist-left-a {
+0%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+7%{transform:translateY(3.6458%) rotate(2deg) rotateY(0deg)}
+16%{transform:translateY(3.125%) rotate(-16deg) rotateY(32deg)}
+31%{transform:translateY(0%) rotate(13deg) rotateY(0deg)}
+46%{transform:translateY(0.7813%) rotate(-10deg) rotateY(0deg)}
+63%{transform:translateY(0%) rotate(10deg) rotateY(0deg)}
+72%{transform:translateY(0%) rotate(-2deg) rotateY(0deg)}
+83%{transform:translateY(3.125%) rotate(16deg) rotateY(32deg)}
+94%{transform:translateY(3.6458%) rotate(-6deg) rotateY(0deg)}
+100%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+}
+@keyframes rig-success-bone-wrist-left-b {
+0%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+7%{transform:translateY(3.6458%) rotate(2deg) rotateY(0deg)}
+16%{transform:translateY(3.125%) rotate(-16deg) rotateY(32deg)}
+31%{transform:translateY(0%) rotate(13deg) rotateY(0deg)}
+46%{transform:translateY(0.7813%) rotate(-10deg) rotateY(0deg)}
+63%{transform:translateY(0%) rotate(10deg) rotateY(0deg)}
+72%{transform:translateY(0%) rotate(-2deg) rotateY(0deg)}
+83%{transform:translateY(3.125%) rotate(16deg) rotateY(32deg)}
+94%{transform:translateY(3.6458%) rotate(-6deg) rotateY(0deg)}
+100%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+}
+.state-success.cycle-0 .bone-wrist-left { animation: rig-success-bone-wrist-left-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .bone-wrist-left { animation: rig-success-bone-wrist-left-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-part-idle-left-a {
+0%{opacity:1}
+2%{opacity:1}
+4%{opacity:0}
+96%{opacity:0}
+98%{opacity:1}
+100%{opacity:1}
+}
+@keyframes rig-success-part-idle-left-b {
+0%{opacity:1}
+2%{opacity:1}
+4%{opacity:0}
+96%{opacity:0}
+98%{opacity:1}
+100%{opacity:1}
+}
+.state-success.cycle-0 .part-idle-left { animation: rig-success-part-idle-left-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .part-idle-left { animation: rig-success-part-idle-left-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-part-paw-left-rest-a {
+0%{opacity:1}
+12%{opacity:1}
+14.5%{opacity:0}
+84.5%{opacity:0}
+88%{opacity:1}
+100%{opacity:1}
+}
+@keyframes rig-success-part-paw-left-rest-b {
+0%{opacity:1}
+12%{opacity:1}
+14.5%{opacity:0}
+84.5%{opacity:0}
+88%{opacity:1}
+100%{opacity:1}
+}
+.state-success.cycle-0 .part-paw-left-rest { animation: rig-success-part-paw-left-rest-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .part-paw-left-rest { animation: rig-success-part-paw-left-rest-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-part-paw-left-mid-a {
+0%{opacity:0}
+11.5%{opacity:0}
+14%{opacity:1}
+20%{opacity:1}
+24%{opacity:0}
+75%{opacity:0}
+79%{opacity:1}
+85%{opacity:1}
+88.5%{opacity:0}
+100%{opacity:0}
+}
+@keyframes rig-success-part-paw-left-mid-b {
+0%{opacity:0}
+11.5%{opacity:0}
+14%{opacity:1}
+20%{opacity:1}
+24%{opacity:0}
+75%{opacity:0}
+79%{opacity:1}
+85%{opacity:1}
+88.5%{opacity:0}
+100%{opacity:0}
+}
+.state-success.cycle-0 .part-paw-left-mid { animation: rig-success-part-paw-left-mid-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .part-paw-left-mid { animation: rig-success-part-paw-left-mid-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-part-paw-left-wave-a {
+0%{opacity:0}
+18%{opacity:0}
+22%{opacity:1}
+77%{opacity:1}
+81%{opacity:0}
+100%{opacity:0}
+}
+@keyframes rig-success-part-paw-left-wave-b {
+0%{opacity:0}
+18%{opacity:0}
+22%{opacity:1}
+77%{opacity:1}
+81%{opacity:0}
+100%{opacity:0}
+}
+.state-success.cycle-0 .part-paw-left-wave { animation: rig-success-part-paw-left-wave-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .part-paw-left-wave { animation: rig-success-part-paw-left-wave-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-part-fore-left-a {
+0%{opacity:0}
+8%{opacity:0}
+12%{opacity:1}
+88%{opacity:1}
+92%{opacity:0}
+100%{opacity:0}
+}
+@keyframes rig-success-part-fore-left-b {
+0%{opacity:0}
+8%{opacity:0}
+12%{opacity:1}
+88%{opacity:1}
+92%{opacity:0}
+100%{opacity:0}
+}
+.state-success.cycle-0 .part-fore-left { animation: rig-success-part-fore-left-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .part-fore-left { animation: rig-success-part-fore-left-b 1520ms ease-in-out 1 both; }
+.state-success .bone-shoulder-right { display:block; }
+@keyframes rig-success-bone-shoulder-right-a {
+0%{transform:rotate(0deg)}
+9%{transform:rotate(2deg)}
+26%{transform:rotate(-66deg)}
+47%{transform:rotate(-61deg)}
+65%{transform:rotate(-71deg)}
+76%{transform:rotate(-64deg)}
+97%{transform:rotate(2deg)}
+100%{transform:rotate(0deg)}
+0%,100%{opacity:0}
+2%,98%{opacity:1}
+}
+@keyframes rig-success-bone-shoulder-right-b {
+0%{transform:rotate(0deg)}
+9%{transform:rotate(2deg)}
+26%{transform:rotate(-66deg)}
+47%{transform:rotate(-61deg)}
+65%{transform:rotate(-71deg)}
+76%{transform:rotate(-64deg)}
+97%{transform:rotate(2deg)}
+100%{transform:rotate(0deg)}
+0%,100%{opacity:0}
+2%,98%{opacity:1}
+}
+.state-success.cycle-0 .bone-shoulder-right { animation: rig-success-bone-shoulder-right-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .bone-shoulder-right { animation: rig-success-bone-shoulder-right-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-bone-elbow-right-a {
+0%{transform:rotate(225deg)}
+12%{transform:rotate(228deg)}
+33%{transform:rotate(97deg)}
+48%{transform:rotate(104deg)}
+66%{transform:rotate(105deg)}
+75%{transform:rotate(99deg)}
+94%{transform:rotate(228deg)}
+100%{transform:rotate(225deg)}
+}
+@keyframes rig-success-bone-elbow-right-b {
+0%{transform:rotate(225deg)}
+12%{transform:rotate(228deg)}
+33%{transform:rotate(97deg)}
+48%{transform:rotate(104deg)}
+66%{transform:rotate(105deg)}
+75%{transform:rotate(99deg)}
+94%{transform:rotate(228deg)}
+100%{transform:rotate(225deg)}
+}
+.state-success.cycle-0 .bone-elbow-right { animation: rig-success-bone-elbow-right-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .bone-elbow-right { animation: rig-success-bone-elbow-right-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-bone-wrist-right-a {
+0%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+11%{transform:translateY(3.6458%) rotate(-1deg) rotateY(0deg)}
+21%{transform:translateY(3.125%) rotate(15deg) rotateY(-32deg)}
+35%{transform:translateY(0%) rotate(-9deg) rotateY(0deg)}
+51%{transform:translateY(0.5208%) rotate(8deg) rotateY(0deg)}
+68%{transform:translateY(0%) rotate(-13deg) rotateY(0deg)}
+76%{transform:translateY(0%) rotate(0deg) rotateY(0deg)}
+86%{transform:translateY(3.125%) rotate(-16deg) rotateY(-32deg)}
+96%{transform:translateY(3.6458%) rotate(5deg) rotateY(0deg)}
+100%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+}
+@keyframes rig-success-bone-wrist-right-b {
+0%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+11%{transform:translateY(3.6458%) rotate(-1deg) rotateY(0deg)}
+21%{transform:translateY(3.125%) rotate(15deg) rotateY(-32deg)}
+35%{transform:translateY(0%) rotate(-9deg) rotateY(0deg)}
+51%{transform:translateY(0.5208%) rotate(8deg) rotateY(0deg)}
+68%{transform:translateY(0%) rotate(-13deg) rotateY(0deg)}
+76%{transform:translateY(0%) rotate(0deg) rotateY(0deg)}
+86%{transform:translateY(3.125%) rotate(-16deg) rotateY(-32deg)}
+96%{transform:translateY(3.6458%) rotate(5deg) rotateY(0deg)}
+100%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+}
+.state-success.cycle-0 .bone-wrist-right { animation: rig-success-bone-wrist-right-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .bone-wrist-right { animation: rig-success-bone-wrist-right-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-part-idle-right-a {
+0%{opacity:1}
+2%{opacity:1}
+4%{opacity:0}
+96%{opacity:0}
+98%{opacity:1}
+100%{opacity:1}
+}
+@keyframes rig-success-part-idle-right-b {
+0%{opacity:1}
+2%{opacity:1}
+4%{opacity:0}
+96%{opacity:0}
+98%{opacity:1}
+100%{opacity:1}
+}
+.state-success.cycle-0 .part-idle-right { animation: rig-success-part-idle-right-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .part-idle-right { animation: rig-success-part-idle-right-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-part-paw-right-rest-a {
+0%{opacity:1}
+16%{opacity:1}
+18.5%{opacity:0}
+88.5%{opacity:0}
+92%{opacity:1}
+100%{opacity:1}
+}
+@keyframes rig-success-part-paw-right-rest-b {
+0%{opacity:1}
+16%{opacity:1}
+18.5%{opacity:0}
+88.5%{opacity:0}
+92%{opacity:1}
+100%{opacity:1}
+}
+.state-success.cycle-0 .part-paw-right-rest { animation: rig-success-part-paw-right-rest-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .part-paw-right-rest { animation: rig-success-part-paw-right-rest-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-part-paw-right-mid-a {
+0%{opacity:0}
+15.5%{opacity:0}
+18%{opacity:1}
+24%{opacity:1}
+28%{opacity:0}
+79%{opacity:0}
+83%{opacity:1}
+89%{opacity:1}
+92.5%{opacity:0}
+100%{opacity:0}
+}
+@keyframes rig-success-part-paw-right-mid-b {
+0%{opacity:0}
+15.5%{opacity:0}
+18%{opacity:1}
+24%{opacity:1}
+28%{opacity:0}
+79%{opacity:0}
+83%{opacity:1}
+89%{opacity:1}
+92.5%{opacity:0}
+100%{opacity:0}
+}
+.state-success.cycle-0 .part-paw-right-mid { animation: rig-success-part-paw-right-mid-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .part-paw-right-mid { animation: rig-success-part-paw-right-mid-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-part-paw-right-cheer-a {
+0%{opacity:0}
+22%{opacity:0}
+26%{opacity:1}
+81%{opacity:1}
+85%{opacity:0}
+100%{opacity:0}
+}
+@keyframes rig-success-part-paw-right-cheer-b {
+0%{opacity:0}
+22%{opacity:0}
+26%{opacity:1}
+81%{opacity:1}
+85%{opacity:0}
+100%{opacity:0}
+}
+.state-success.cycle-0 .part-paw-right-cheer { animation: rig-success-part-paw-right-cheer-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .part-paw-right-cheer { animation: rig-success-part-paw-right-cheer-b 1520ms ease-in-out 1 both; }
+@keyframes rig-success-part-fore-right-a {
+0%{opacity:0}
+12%{opacity:0}
+16%{opacity:1}
+92%{opacity:1}
+96%{opacity:0}
+100%{opacity:0}
+}
+@keyframes rig-success-part-fore-right-b {
+0%{opacity:0}
+12%{opacity:0}
+16%{opacity:1}
+92%{opacity:1}
+96%{opacity:0}
+100%{opacity:0}
+}
+.state-success.cycle-0 .part-fore-right { animation: rig-success-part-fore-right-a 1520ms ease-in-out 1 both; }
+.state-success.cycle-1 .part-fore-right { animation: rig-success-part-fore-right-b 1520ms ease-in-out 1 both; }
+
+@keyframes rig-success-sparkle-1-a {
+
+  0%, 20%, 88%, 100% { opacity: 0; transform: scale(0.2); }
+  36% { opacity: 0.95; transform: scale(1.05) rotate(12deg); }
+  66% { opacity: 0.6; transform: scale(0.9) rotate(30deg); }
+
+}
+@keyframes rig-success-sparkle-1-b {
+
+  0%, 20%, 88%, 100% { opacity: 0; transform: scale(0.2); }
+  36% { opacity: 0.95; transform: scale(1.05) rotate(12deg); }
+  66% { opacity: 0.6; transform: scale(0.9) rotate(30deg); }
+
+}
+.state-success.cycle-0 .rig-sparkle-1 { animation: rig-success-sparkle-1-a 1520ms ease-out 1 both; }
+.state-success.cycle-1 .rig-sparkle-1 { animation: rig-success-sparkle-1-b 1520ms ease-out 1 both; }
+@keyframes rig-success-sparkle-2-a {
+
+  0%, 26%, 88%, 100% { opacity: 0; transform: scale(0.2); }
+  42% { opacity: 0.95; transform: scale(1.05) rotate(12deg); }
+  72% { opacity: 0.6; transform: scale(0.9) rotate(30deg); }
+
+}
+@keyframes rig-success-sparkle-2-b {
+
+  0%, 26%, 88%, 100% { opacity: 0; transform: scale(0.2); }
+  42% { opacity: 0.95; transform: scale(1.05) rotate(12deg); }
+  72% { opacity: 0.6; transform: scale(0.9) rotate(30deg); }
+
+}
+.state-success.cycle-0 .rig-sparkle-2 { animation: rig-success-sparkle-2-a 1520ms ease-out 1 both; }
+.state-success.cycle-1 .rig-sparkle-2 { animation: rig-success-sparkle-2-b 1520ms ease-out 1 both; }
+
+/* ==================== 5. ATTENTION 提醒歪头（1440ms 一次性：好奇歪头 + 轻眨眼 + 小爪轻点） ==================== */
+@keyframes rig-attention-root-a {
+
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1, 1); }
+  22% { transform: translate3d(0, -0.9%, 0) scale(0.992, 1.012); }
+  58% { transform: translate3d(0, -0.6%, 0) scale(0.995, 1.008); }
+  84% { transform: translate3d(0, 0.3%, 0) scale(1.006, 0.995); }
+
+}
+@keyframes rig-attention-root-b {
+
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1, 1); }
+  22% { transform: translate3d(0, -0.9%, 0) scale(0.992, 1.012); }
+  58% { transform: translate3d(0, -0.6%, 0) scale(0.995, 1.008); }
+  84% { transform: translate3d(0, 0.3%, 0) scale(1.006, 0.995); }
+
+}
+@keyframes rig-attention-head-a {
+
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  18% { transform: translate3d(-1.2%, -0.8%, 0) rotate(-9.5deg); }
+  44% { transform: translate3d(-1.0%, -0.6%, 0) rotate(-8.5deg); }
+  66% { transform: translate3d(0.8%, -0.5%, 0) rotate(5.2deg); }
+  84% { transform: translate3d(0.2%, 0.4%, 0) rotate(1.2deg); }
+
+}
+@keyframes rig-attention-head-b {
+
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  18% { transform: translate3d(-1.2%, -0.8%, 0) rotate(-9.5deg); }
+  44% { transform: translate3d(-1.0%, -0.6%, 0) rotate(-8.5deg); }
+  66% { transform: translate3d(0.8%, -0.5%, 0) rotate(5.2deg); }
+  84% { transform: translate3d(0.2%, 0.4%, 0) rotate(1.2deg); }
+
+}
+@keyframes rig-attention-tail-a {
+
+  0%, 100% { transform: rotate(0deg); }
+  20% { transform: rotate(-6.8deg); }
+  48% { transform: rotate(5.8deg); }
+  74% { transform: rotate(-3.5deg); }
+
+}
+@keyframes rig-attention-tail-b {
+
+  0%, 100% { transform: rotate(0deg); }
+  20% { transform: rotate(-6.8deg); }
+  48% { transform: rotate(5.8deg); }
+  74% { transform: rotate(-3.5deg); }
+
+}
+.state-attention .bone-shoulder-left { display:block; }
+@keyframes rig-attention-bone-shoulder-left-a {
+0%{transform:rotate(0deg)}
+20%{transform:rotate(5deg)}
+43%{transform:rotate(0deg)}
+59%{transform:rotate(3deg)}
+87%{transform:rotate(0deg)}
+100%{transform:rotate(0deg)}
+0%,100%{opacity:0}
+2%,98%{opacity:1}
+}
+@keyframes rig-attention-bone-shoulder-left-b {
+0%{transform:rotate(0deg)}
+20%{transform:rotate(5deg)}
+43%{transform:rotate(0deg)}
+59%{transform:rotate(3deg)}
+87%{transform:rotate(0deg)}
+100%{transform:rotate(0deg)}
+0%,100%{opacity:0}
+2%,98%{opacity:1}
+}
+.state-attention.cycle-0 .bone-shoulder-left { animation: rig-attention-bone-shoulder-left-a 1440ms ease-in-out 1 both; }
+.state-attention.cycle-1 .bone-shoulder-left { animation: rig-attention-bone-shoulder-left-b 1440ms ease-in-out 1 both; }
+@keyframes rig-attention-bone-elbow-left-a {
+0%{transform:rotate(-225deg)}
+24%{transform:rotate(-233deg)}
+46%{transform:rotate(-225deg)}
+63%{transform:rotate(-230deg)}
+90%{transform:rotate(-225deg)}
+100%{transform:rotate(-225deg)}
+}
+@keyframes rig-attention-bone-elbow-left-b {
+0%{transform:rotate(-225deg)}
+24%{transform:rotate(-233deg)}
+46%{transform:rotate(-225deg)}
+63%{transform:rotate(-230deg)}
+90%{transform:rotate(-225deg)}
+100%{transform:rotate(-225deg)}
+}
+.state-attention.cycle-0 .bone-elbow-left { animation: rig-attention-bone-elbow-left-a 1440ms ease-in-out 1 both; }
+.state-attention.cycle-1 .bone-elbow-left { animation: rig-attention-bone-elbow-left-b 1440ms ease-in-out 1 both; }
+@keyframes rig-attention-bone-wrist-left-a {
+0%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+28%{transform:translateY(3.6458%) rotate(-8deg) rotateY(0deg)}
+48%{transform:translateY(3.6458%) rotate(1deg) rotateY(0deg)}
+67%{transform:translateY(3.6458%) rotate(-5deg) rotateY(0deg)}
+92%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+100%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+}
+@keyframes rig-attention-bone-wrist-left-b {
+0%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+28%{transform:translateY(3.6458%) rotate(-8deg) rotateY(0deg)}
+48%{transform:translateY(3.6458%) rotate(1deg) rotateY(0deg)}
+67%{transform:translateY(3.6458%) rotate(-5deg) rotateY(0deg)}
+92%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+100%{transform:translateY(3.6458%) rotate(0deg) rotateY(0deg)}
+}
+.state-attention.cycle-0 .bone-wrist-left { animation: rig-attention-bone-wrist-left-a 1440ms ease-in-out 1 both; }
+.state-attention.cycle-1 .bone-wrist-left { animation: rig-attention-bone-wrist-left-b 1440ms ease-in-out 1 both; }
+@keyframes rig-attention-part-idle-left-a {
+0%{opacity:1}
+2%{opacity:1}
+4%{opacity:0}
+96%{opacity:0}
+98%{opacity:1}
+100%{opacity:1}
+}
+@keyframes rig-attention-part-idle-left-b {
+0%{opacity:1}
+2%{opacity:1}
+4%{opacity:0}
+96%{opacity:0}
+98%{opacity:1}
+100%{opacity:1}
+}
+.state-attention.cycle-0 .part-idle-left { animation: rig-attention-part-idle-left-a 1440ms ease-in-out 1 both; }
+.state-attention.cycle-1 .part-idle-left { animation: rig-attention-part-idle-left-b 1440ms ease-in-out 1 both; }
+.state-attention .part-fore-left,.state-attention .part-paw-left-mid,.state-attention .part-paw-left-wave { display:none; }
+@keyframes rig-attention-eye-half-a {
+
+  0% { opacity: 0; }
+  24% { opacity: 1; }
+  30% { opacity: 0; }
+  38% { opacity: 1; }
+  44%, 100% { opacity: 0; }
+
+}
+@keyframes rig-attention-eye-half-b {
+
+  0% { opacity: 0; }
+  24% { opacity: 1; }
+  30% { opacity: 0; }
+  38% { opacity: 1; }
+  44%, 100% { opacity: 0; }
+
+}
+@keyframes rig-attention-eye-closed-a {
+
+  0% { opacity: 0; }
+  30% { opacity: 1; }
+  38%, 100% { opacity: 0; }
+
+}
+@keyframes rig-attention-eye-closed-b {
+
+  0% { opacity: 0; }
+  30% { opacity: 1; }
+  38%, 100% { opacity: 0; }
+
+}
+
+.state-attention.cycle-0 .bone-root { animation: rig-attention-root-a 1440ms ease-in-out 1 both; }
+.state-attention.cycle-1 .bone-root { animation: rig-attention-root-b 1440ms ease-in-out 1 both; }
+.state-attention.cycle-0 .bone-head { animation: rig-attention-head-a 1440ms cubic-bezier(0.34, 1.25, 0.64, 1) 1 both; }
+.state-attention.cycle-1 .bone-head { animation: rig-attention-head-b 1440ms cubic-bezier(0.34, 1.25, 0.64, 1) 1 both; }
+.state-attention.cycle-0 .bone-tail-gesture { animation: rig-attention-tail-a 1440ms ease-in-out 1 both; }
+.state-attention.cycle-1 .bone-tail-gesture { animation: rig-attention-tail-b 1440ms ease-in-out 1 both; }
+.state-attention.cycle-0 .face-eye-half { animation: rig-attention-eye-half-a 1440ms steps(1, end) 1 both; }
+.state-attention.cycle-1 .face-eye-half { animation: rig-attention-eye-half-b 1440ms steps(1, end) 1 both; }
+.state-attention.cycle-0 .face-eye-closed { animation: rig-attention-eye-closed-a 1440ms steps(1, end) 1 both; }
+.state-attention.cycle-1 .face-eye-closed { animation: rig-attention-eye-closed-b 1440ms steps(1, end) 1 both; }
+
+/* ==================== 6–8. 点头、双眨眼、开心摆尾：增量叠加，不打断呼吸摆尾 ==================== */
+@keyframes rig-nod-head-a {
+0%,100%{transform:translate3d(0,0,0) rotate(0deg)} 26%{transform:translate3d(0,.95%,0) rotate(2.6deg)} 48%{transform:translate3d(0,-.25%,0) rotate(-1.1deg)} 70%{transform:translate3d(0,.55%,0) rotate(1.6deg)}
+}
+@keyframes rig-nod-head-b {
+0%,100%{transform:translate3d(0,0,0) rotate(0deg)} 26%{transform:translate3d(0,.95%,0) rotate(2.6deg)} 48%{transform:translate3d(0,-.25%,0) rotate(-1.1deg)} 70%{transform:translate3d(0,.55%,0) rotate(1.6deg)}
+}
+.state-nod.cycle-0 .bone-head { animation: rig-nod-head-a 1500ms ease-in-out 1 both; }
+.state-nod.cycle-1 .bone-head { animation: rig-nod-head-b 1500ms ease-in-out 1 both; }
+@keyframes rig-blink-head-a {
+0%,100%{transform:rotate(0deg)} 30%,66%{transform:rotate(-2deg)}
+}
+@keyframes rig-blink-head-b {
+0%,100%{transform:rotate(0deg)} 30%,66%{transform:rotate(-2deg)}
+}
+.state-blink.cycle-0 .bone-head { animation: rig-blink-head-a 1600ms ease-in-out 1 both; }
+.state-blink.cycle-1 .bone-head { animation: rig-blink-head-b 1600ms ease-in-out 1 both; }
+@keyframes rig-blink-half-a {
+0%{opacity:0}18%{opacity:1}22%{opacity:0}27%{opacity:1}32%{opacity:0}42%{opacity:1}46%{opacity:0}51%{opacity:1}56%,100%{opacity:0}
+}
+@keyframes rig-blink-half-b {
+0%{opacity:0}18%{opacity:1}22%{opacity:0}27%{opacity:1}32%{opacity:0}42%{opacity:1}46%{opacity:0}51%{opacity:1}56%,100%{opacity:0}
+}
+.state-blink.cycle-0 .face-eye-half { animation: rig-blink-half-a 1600ms steps(1, end) 1 both; }
+.state-blink.cycle-1 .face-eye-half { animation: rig-blink-half-b 1600ms steps(1, end) 1 both; }
+@keyframes rig-blink-closed-a {
+0%{opacity:0}22%{opacity:1}27%{opacity:0}46%{opacity:1}51%,100%{opacity:0}
+}
+@keyframes rig-blink-closed-b {
+0%{opacity:0}22%{opacity:1}27%{opacity:0}46%{opacity:1}51%,100%{opacity:0}
+}
+.state-blink.cycle-0 .face-eye-closed { animation: rig-blink-closed-a 1600ms steps(1, end) 1 both; }
+.state-blink.cycle-1 .face-eye-closed { animation: rig-blink-closed-b 1600ms steps(1, end) 1 both; }
+@keyframes rig-tail-tail-a {
+0%,100%{transform:rotate(0deg)} 14%{transform:rotate(6.2deg)} 30%{transform:rotate(-5.2deg)} 46%{transform:rotate(6.8deg)} 62%{transform:rotate(-4.6deg)} 78%{transform:rotate(4.8deg)}
+}
+@keyframes rig-tail-tail-b {
+0%,100%{transform:rotate(0deg)} 14%{transform:rotate(6.2deg)} 30%{transform:rotate(-5.2deg)} 46%{transform:rotate(6.8deg)} 62%{transform:rotate(-4.6deg)} 78%{transform:rotate(4.8deg)}
+}
+.state-tail.cycle-0 .bone-tail-gesture { animation: rig-tail-tail-a 1800ms ease-in-out 1 both; }
+.state-tail.cycle-1 .bone-tail-gesture { animation: rig-tail-tail-b 1800ms ease-in-out 1 both; }
+@keyframes rig-tail-half-a {
+0%{opacity:0}16%{opacity:1}20%{opacity:0}75%{opacity:1}79%,100%{opacity:0}
+}
+@keyframes rig-tail-half-b {
+0%{opacity:0}16%{opacity:1}20%{opacity:0}75%{opacity:1}79%,100%{opacity:0}
+}
+.state-tail.cycle-0 .face-eye-half { animation: rig-tail-half-a 1800ms steps(1, end) 1 both; }
+.state-tail.cycle-1 .face-eye-half { animation: rig-tail-half-b 1800ms steps(1, end) 1 both; }
+@keyframes rig-tail-happy-a {
+0%{opacity:0}20%{opacity:1}75%,100%{opacity:0}
+}
+@keyframes rig-tail-happy-b {
+0%{opacity:0}20%{opacity:1}75%,100%{opacity:0}
+}
+.state-tail.cycle-0 .face-happy { animation: rig-tail-happy-a 1800ms steps(1, end) 1 both; }
+.state-tail.cycle-1 .face-happy { animation: rig-tail-happy-b 1800ms steps(1, end) 1 both; }
+
+/* ==================== 9. 说话：独立轻点头 + 微笑韵律开合，起止衔接零跳变 ==================== */
+@keyframes rig-talk-head {
+
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  18% { transform: translate3d(0, 0.42%, 0) rotate(1.6deg); }
+  38% { transform: translate3d(0, -0.22%, 0) rotate(-0.9deg); }
+  58% { transform: translate3d(0, 0.32%, 0) rotate(1.2deg); }
+  80% { transform: translate3d(0, -0.15%, 0) rotate(-0.5deg); }
+
+}
+/* 首尾均为自然微笑开度（0.88），辅音轻收至微笑闭唇弧线，句中留柔和换气笑意。 */
+@keyframes rig-mouth-open {
+
+  0%, 100% { opacity: 1; transform: scale(1, 0.88); }
+  8% { opacity: 0.14; transform: scale(0.95, 0.07); }
+  17% { opacity: 1; transform: scale(0.99, 0.76); }
+  24% { opacity: 0.45; transform: scale(0.96, 0.24); }
+  32% { opacity: 1; transform: scale(1.01, 0.96); }
+  41% { opacity: 0.16; transform: scale(0.95, 0.08); }
+  50% { opacity: 1; transform: scale(0.99, 0.74); }
+  58% { opacity: 1; transform: scale(0.99, 0.68); }
+  66% { opacity: 0.22; transform: scale(0.96, 0.12); }
+  74% { opacity: 1; transform: scale(1, 0.92); }
+  82% { opacity: 0.42; transform: scale(0.96, 0.22); }
+  90% { opacity: 1; transform: scale(0.99, 0.80); }
+
+}
+.bone-head-talk { animation: rig-talk-head 2400ms ease-in-out infinite; animation-play-state: paused; }
+.mouth-open { transform-origin: 40.10% 60.0%; animation: rig-mouth-open 2400ms ease-in-out infinite; animation-play-state: paused; will-change: transform, opacity; }
+.is-speaking .bone-head-talk,
+.is-speaking .mouth-open { animation-play-state: running; }
+
+/* 切页暂停与确定性时间点截帧控制（不销毁节点、不重绘页面） */
+.is-paused .bone,
+.is-paused .part-img,
+.is-paused .rig-sparkle {
+  animation-play-state: paused !important;
+}
+.is-seeking .bone,
+.is-seeking .part-img,
+.is-seeking .rig-sparkle {
+  animation-play-state: paused !important;
+  animation-delay: var(--rig-seek, 0ms) !important;
+}
+.rig-stage:not(.is-speaking).is-seeking .mouth-open,
+.rig-stage:not(.is-speaking).is-seeking .bone-head-talk {
+  animation-delay: 0ms !important;
+}

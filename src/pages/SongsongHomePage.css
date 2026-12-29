@@ -1,0 +1,76 @@
+.ss-wb-companion {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 12px 18px;
+  box-sizing: border-box;
+  flex-wrap: wrap;
+}
+
+.ss-wb-companion-left {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.ss-wb-companion-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.ss-platform-matrix {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 0;
+  padding: 0;
+}
+
+.ss-platform-chip {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-right: 1px solid var(--dt-border);
+  border-bottom: 1px solid var(--dt-border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--dt-fg);
+  font-family: var(--dt-font);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.ss-platform-chip:hover {
+  background: var(--dt-hover);
+  color: var(--dt-accent);
+}
+
+.ss-platform-chip:focus-visible {
+  outline: 2px solid var(--dt-accent);
+  outline-offset: -2px;
+}
+
+.ss-platform-chip-icon {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ss-platform-chip-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

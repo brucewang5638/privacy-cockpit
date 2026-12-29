@@ -1,0 +1,226 @@
+/* ============================================
+   App Layout - Sidebar Layout
+   ============================================ */
+
+/* 顶部固定拖拽区域 */
+.drag-region {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 46px;
+  /* Keep title-bar drag area above modal overlays so window can still move when dialogs are open. */
+  z-index: 13050;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.app-container {
+  display: flex;
+  flex-direction: row; /* 改为水平布局 */
+  height: 100vh;
+  overflow: hidden;
+  background: transparent; /* 背景由 body 处理 */
+}
+
+.app-container-windows {
+  --windows-titlebar-height: 34px;
+}
+
+.app-container-windows > .main-wrapper {
+  margin-block-start: var(--windows-titlebar-height);
+  height: calc(100vh - var(--windows-titlebar-height));
+  padding-top: 12px;
+}
+
+.windows-window-titlebar {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 13050;
+  height: var(--windows-titlebar-height, 34px);
+  display: flex;
+  align-items: stretch;
+  direction: ltr;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--primary) 8%, transparent) 0%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+.windows-window-titlebar::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent 4%,
+    color-mix(in srgb, var(--primary) 55%, transparent) 24%,
+    color-mix(in srgb, var(--accent) 55%, transparent) 76%,
+    transparent 96%
+  );
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+html[data-theme-color="oled"] .windows-window-titlebar {
+  background: transparent;
+}
+
+html[data-theme-color="oled"] .windows-window-titlebar::before,
+html[data-reduced-motion="true"] .windows-window-titlebar::before {
+  opacity: 0;
+}
+
+.windows-window-drag {
+  flex: 1;
+  min-width: 0;
+  user-select: none;
+  -webkit-app-region: drag;
+  pointer-events: auto;
+}
+
+.windows-window-controls {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  -webkit-app-region: no-drag;
+  pointer-events: auto;
+}
+
+.windows-window-control {
+  position: relative;
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.windows-window-control::after {
+  content: '';
+  position: absolute;
+  inset: auto 10px 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--primary);
+  transform: scaleX(0);
+  opacity: 0;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+}
+
+.windows-window-control svg {
+  transition: transform 120ms ease;
+}
+
+.windows-window-control:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 14%, var(--bg-hover));
+  color: var(--text-primary);
+}
+
+.windows-window-control:hover:not(:disabled)::after {
+  transform: scaleX(1);
+  opacity: 0.9;
+}
+
+.windows-window-control:active:not(:disabled) svg {
+  transform: scale(0.9);
+}
+
+.windows-window-control-close::after {
+  background: color-mix(in srgb, var(--danger) 90%, #ffffff);
+}
+
+.windows-window-control-close:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 85%, #b91c1c);
+  color: #ffffff;
+}
+
+.windows-window-control:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -3px;
+}
+
+.windows-window-control:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .windows-window-control,
+  .windows-window-control::after,
+  .windows-window-control svg {
+    transition: none;
+  }
+}
+
+.app-container-linux {
+  --linux-titlebar-height: 36px;
+  border-radius: 0;
+}
+
+.app-container-linux > .main-wrapper {
+  margin-block-start: var(--linux-titlebar-height);
+  height: calc(100vh - var(--linux-titlebar-height));
+}
+
+.linux-window-titlebar {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 13050;
+  height: var(--linux-titlebar-height);
+  display: flex;
+  align-items: stretch;
+  direction: ltr;
+  background: var(--bg-surface);
+}
+
+.linux-window-drag {
+  flex: 1;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.linux-window-control {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.linux-window-control:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.linux-window-control-close:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 76%, black);
+  color: white;
+}
+
+.linux-window-control:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -3px;
+}
+
+.linux-window-control:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
