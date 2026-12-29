@@ -24,7 +24,6 @@ import {
   Settings,
   ShieldCheck,
   Square,
-  User,
   Users,
   X,
 } from 'lucide-react';
@@ -35,12 +34,13 @@ import {
   type PlatformId,
 } from '../../types/platform';
 import { renderPlatformIcon, getPlatformLabel } from '../../utils/platformMeta';
+import { getAgentVerification } from '../../utils/platformVerification';
+import { AgentVerificationBadge } from '../common/AgentVerificationBadge';
 import { resolvePlatformIdFromPage } from '../../utils/accountSyncEvents';
 import { subscribeTauriEvent } from '../../utils/tauriEventListener';
 import { scanPrivacyAudit } from '../../services/privacyShieldService';
 import { cycleAmbientPreview } from '../../services/songsongAmbient';
 import { useVaultAccounts } from '../../services/songsongVaultService';
-import { DEMO_AGENT_ACCOUNTS } from '../../services/agentPrivacyProfiles';
 import { useExtensionCoverage } from '../../services/extensionCoverageService';
 import { useAgentTreeStore } from '../../stores/useAgentTreeStore';
 import {
@@ -190,7 +190,7 @@ export function SongsongShell({
     if (section === 'vault') {
       if (page === 'overview') {
         const cur = useAgentTreeStore.getState().selectedAgent;
-        if (cur !== 'antigravity' && cur !== 'all') {
+        if (cur !== 'antigravity' && cur !== 'antigravity_ide' && cur !== 'all') {
           setSelectedAgent('all');
         }
       } else {
@@ -299,19 +299,16 @@ export function SongsongShell({
   // Build expandable account child nodes for 画像用量 view.
   const accountsByAgent = useMemo(() => {
     const map = new Map<PlatformId, Array<{ id: string; label: string }>>();
+    const seen = new Set<string>();
     vaultAll.items.forEach((item) => {
-      const list = map.get(item.platformId) ?? [];
+      const treeAgent: PlatformId =
+        item.platformId === 'antigravity_ide' ? 'antigravity' : item.platformId;
+      const dedupeKey = `${treeAgent}:${item.id}`;
+      if (seen.has(dedupeKey)) return;
+      seen.add(dedupeKey);
+      const list = map.get(treeAgent) ?? [];
       list.push({ id: item.id, label: item.label });
-      map.set(item.platformId, list);
-    });
-    DEMO_AGENT_ACCOUNTS.forEach((demo) => {
-      if (!map.has(demo.platformId)) {
-        map.set(demo.platformId, []);
-      }
-      const list = map.get(demo.platformId)!;
-      if (!list.some((x) => x.id === demo.id) && vaultAll.items.filter((v) => v.platformId === demo.platformId).length === 0) {
-        list.push({ id: demo.id, label: demo.label });
-      }
+      map.set(treeAgent, list);
     });
     return map;
   }, [vaultAll.items]);
@@ -372,8 +369,8 @@ export function SongsongShell({
     }
     if (section === 'extensions') {
       return {
-        title: '全局 · 装配覆盖',
-        allLabel: '全局技能与 MCP',
+        title: '技能与 MCP',
+        allLabel: '全部 MCP 与技能',
         allIcon: <Puzzle size={14} />,
       };
     }
@@ -413,8 +410,11 @@ export function SongsongShell({
       icon: <Users size={18} strokeWidth={1.8} />,
       active: section === 'vault',
       onClick: () => {
-        setSelectedAgent('all');
-        setPage('overview');
+        if (selectedAgent !== 'all') {
+          setPage(PLATFORM_PAGE_MAP[selectedAgent]);
+        } else {
+          setPage('overview');
+        }
       },
     },
     {
@@ -444,7 +444,6 @@ export function SongsongShell({
       icon: <Puzzle size={18} strokeWidth={1.8} />,
       active: section === 'extensions',
       onClick: () => {
-        setSelectedAgent('all');
         setPage('extensions-hub');
       },
     },
@@ -455,7 +454,6 @@ export function SongsongShell({
       icon: <HardDrive size={18} strokeWidth={1.8} />,
       active: section === 'data',
       onClick: () => {
-        setSelectedAgent('all');
         setPage('data-manager');
       },
     },
@@ -478,7 +476,7 @@ export function SongsongShell({
       id: `pf-${id}`,
       label: getPlatformLabel(id, t),
       group: 'AI 平台',
-      hint: id,
+      hint: `${id} · ${getAgentVerification(id).pillLabel}`,
       icon: renderPlatformIcon(id, 14),
       run: () => {
         setSelectedAgent(id);
@@ -519,16 +517,15 @@ export function SongsongShell({
   const renderCoverageBadge = (pid: PlatformId) => {
     if (section !== 'extensions') return null;
     const cov = coverage.byAgent[pid];
-    if (!cov) {
-      return <span className="ss-cov-pill" data-state="muted">—</span>;
-    }
+    if (!cov) return null;
     const installed = cov.mcpInstalled + cov.skillsInstalled;
-    const total = cov.mcpTotal + cov.skillsTotal;
-    const state = total === 0 ? 'muted' : installed === total ? 'ok' : installed > 0 ? 'warn' : 'muted';
+    if (installed <= 0) return null;
     return (
-      <span className="ss-cov-pill" data-state={state} title={`已装 ${installed} / ${total} 项`}>
-        <span className="ss-cov-dot" aria-hidden="true" />
-        {installed}/{total}
+      <span
+        className="ss-drawer-count"
+        title={`已启用 ${cov.mcpInstalled} 个 MCP · ${cov.skillsInstalled} 个技能`}
+      >
+        {installed}
       </span>
     );
   };
@@ -566,8 +563,8 @@ export function SongsongShell({
     const active =
       selectedAgent === item.id &&
       (section !== 'vault' || page === item.targetPage || (item.id === 'claude_manager' && page === 'claude-cli')) &&
-      !((section === 'insights' || section === 'privacy') && selectedAccountId);
-    const hasAccountTree = section === 'insights' || section === 'privacy';
+      !(section === 'privacy' && selectedAccountId);
+    const hasAccountTree = section === 'privacy';
     const childAccounts = hasAccountTree ? (accountsByAgent.get(item.id) ?? []) : [];
     const showChildren = hasAccountTree && selectedAgent === item.id && childAccounts.length > 0;
     const isDragging = draggingId === item.id;
@@ -611,8 +608,11 @@ export function SongsongShell({
           )}
           <span className="ss-drawer-item-icon">{renderPlatformIcon(item.id, 15)}</span>
           <span className="ss-drawer-item-label">{item.label}</span>
+          {section !== 'extensions' && (
+            <AgentVerificationBadge platformId={item.id} variant="compact" />
+          )}
           {renderCoverageBadge(item.id)}
-          {(section === 'insights' || section === 'privacy') && childAccounts.length > 0 && (
+          {section === 'privacy' && childAccounts.length > 0 && (
             <span className="ss-drawer-count">{childAccounts.length}</span>
           )}
         </button>
@@ -655,16 +655,12 @@ export function SongsongShell({
                   className={`ss-drawer-subitem${accActive ? ' is-active' : ''}`}
                   onClick={() => selectAccount(item.id, acc.id)}
                 >
-                  {section === 'privacy' ? (
-                    <span
-                      className="dt-dot"
-                      style={{ opacity: 1, background: dotColor }}
-                      title={dotTitle}
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <User size={12} aria-hidden="true" />
-                  )}
+                  <span
+                    className="dt-dot"
+                    style={{ opacity: 1, background: dotColor }}
+                    title={dotTitle}
+                    aria-hidden="true"
+                  />
                   <span className="ss-drawer-item-label">{acc.label}</span>
                 </button>
               );
@@ -910,7 +906,7 @@ export function SongsongShell({
                     type="button"
                     className="ss-drawer-fold-btn"
                     aria-expanded={showOthers}
-                    title="点击展开或收起；把主力 Agent 拖到这里可移入更多平台"
+                    title="点击展开或收起；除三个主力外其余平台均为待社区验证状态，可拖入主力 Agent"
                     onClick={() => setMoreExpanded((v) => !v)}
                   >
                     {showOthers ? <ChevronDown size={12} /> : <ChevronRight size={12} />}

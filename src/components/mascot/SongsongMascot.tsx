@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Heart, Lightbulb, Volume2, VolumeX } from 'lucide-react';
+import { Volume2, VolumeX } from 'lucide-react';
 import {
   getMascotBusyText,
   getMascotQuiet,
@@ -198,31 +198,12 @@ export function SongsongMascot({
     [clearTimer, variant],
   );
 
-  const scheduleSpontaneousChat = useCallback(
-    (delayMs?: number) => {
-      if (variant !== 'workbench') return;
-      clearTimer('chat');
-      if (quietRef.current) return;
-      const wait = delayMs ?? Math.round(18000 + Math.random() * 12000);
-      timersRef.current.chat = window.setTimeout(() => {
-        if (
-          quietRef.current ||
-          busyRef.current ||
-          document.hidden ||
-          isEditableFocused() ||
-          Date.now() < quietUntilRef.current
-        ) {
-          scheduleSpontaneousChat(8000);
-          return;
-        }
-        const line = pickLine('mix');
-        playerRef.current?.playClip(Math.random() < 0.5 ? 'nod' : 'tail');
-        speak(line);
-        scheduleSpontaneousChat();
-      }, wait);
-    },
-    [clearTimer, pickLine, speak, variant],
-  );
+  // Keep workbench speech synced with the latest live statusHint when idle.
+  useEffect(() => {
+    if (variant !== 'workbench' || !statusHint || busyRef.current) return;
+    setBubbleText(statusHint);
+    setBubbleVisible(true);
+  }, [statusHint, variant]);
 
   // Mount <squirrel-player> Web Component once.
   useEffect(() => {
@@ -253,7 +234,7 @@ export function SongsongMascot({
     }
 
     scheduleIdleAction(variant === 'workbench' ? 6000 : 12000);
-    scheduleSpontaneousChat(20000);
+    // Keep workbench mascot calm and fact-driven (no unsolicited random chicken soup).
 
     return () => {
       clearTimer('action');
@@ -297,7 +278,6 @@ export function SongsongMascot({
           if (variant === 'rail') setBubbleVisible(false);
         } else {
           scheduleIdleAction(4000);
-          scheduleSpontaneousChat(16000);
         }
         return;
       }
@@ -325,7 +305,7 @@ export function SongsongMascot({
         speak(event.text);
       }
     });
-  }, [clearTimer, scheduleIdleAction, scheduleSpontaneousChat, speak, variant]);
+  }, [clearTimer, scheduleIdleAction, speak, variant]);
 
   const handleInteract = (mode: 'tip' | 'warm' | 'mix') => {
     quietUntilRef.current = Date.now() + 3500;
@@ -338,7 +318,6 @@ export function SongsongMascot({
     playerRef.current?.playClip(clip);
     speak(pickLine(mode));
     scheduleIdleAction(variant === 'workbench' ? 7000 : 14000);
-    scheduleSpontaneousChat(22000);
     onClickAction?.();
   };
 
@@ -418,24 +397,9 @@ export function SongsongMascot({
           <button
             type="button"
             className="ss-mascot-chip-btn"
-            onClick={() => handleInteract('tip')}
-          >
-            <Lightbulb size={12} aria-hidden="true" />
-            <span>小技巧</span>
-          </button>
-          <button
-            type="button"
-            className="ss-mascot-chip-btn"
-            onClick={() => handleInteract('warm')}
-          >
-            <Heart size={12} aria-hidden="true" />
-            <span>暖心话</span>
-          </button>
-          <button
-            type="button"
-            className="ss-mascot-chip-btn"
+            aria-pressed={quiet}
             onClick={handleToggleQuiet}
-            title={quiet ? '开启松松自由互动' : '安静模式（仅保留点击与体检回应）'}
+            title={quiet ? '开启松松自由互动' : '切换安静模式（仅保留点击与状态回应）'}
           >
             {quiet ? <VolumeX size={12} /> : <Volume2 size={12} />}
             <span>{quiet ? '安静中' : '互动中'}</span>

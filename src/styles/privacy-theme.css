@@ -590,6 +590,85 @@ body {
   white-space: nowrap;
 }
 
+/* ---------- Agent Verification Status Badges & Banner ---------- */
+.av-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 4px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+
+.av-badge.is-compact {
+  font-size: 9.5px;
+  padding: 1px 4px;
+}
+
+.av-badge.is-pill {
+  gap: 4px;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.av-badge.is-verified {
+  color: var(--dt-ok);
+  background: color-mix(in srgb, var(--dt-ok) 12%, transparent);
+  border-color: color-mix(in srgb, var(--dt-ok) 28%, transparent);
+}
+
+.av-badge.is-unverified {
+  color: var(--dt-warn);
+  background: color-mix(in srgb, var(--dt-warn) 12%, transparent);
+  border-color: color-mix(in srgb, var(--dt-warn) 30%, transparent);
+}
+
+.av-unverified-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--dt-warn) 35%, var(--dt-border));
+  background: color-mix(in srgb, var(--dt-warn) 10%, var(--dt-surface-alt));
+  color: var(--dt-fg);
+  font-size: 12px;
+  line-height: 1.45;
+  flex-shrink: 0;
+}
+
+.av-banner-icon {
+  color: var(--dt-warn);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.av-banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.av-banner-body strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dt-fg);
+}
+
+.av-banner-body span {
+  font-size: 11.5px;
+  color: var(--dt-fg-2);
+}
+
+.ex-unverified-wrap {
+  padding: 12px 20px 0;
+  flex-shrink: 0;
+}
+
 /* ---------- Compact Native Controls (28px) ---------- */
 .dt-btn,
 .dt-btn-primary,

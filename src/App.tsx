@@ -170,7 +170,6 @@ const SongsongSettingsPage = lazy(() =>
     default: module.SongsongSettingsPage,
   })),
 );
-const ClientExtensionsPage = lazy(() => import('./pages/ClientExtensionsPage'));
 const PlatformLayoutModal = lazy(() =>
   import('./components/PlatformLayoutModal').then((module) => ({
     default: module.PlatformLayoutModal,
@@ -3638,10 +3637,11 @@ function MainApp() {
             <SongsongAccountVaultPage
               platformId={
                 page === 'overview'
-                  ? selectedAgent === 'antigravity'
-                    ? 'antigravity'
+                  ? selectedAgent === 'antigravity' || selectedAgent === 'antigravity_ide'
+                    ? selectedAgent
                     : 'all'
-                  : (resolvePlatformIdFromPage(page) as PlatformId | null) ?? 'codex'
+                  : (resolvePlatformIdFromPage(page) as PlatformId | null) ??
+                    (selectedAgent !== 'all' ? selectedAgent : 'all')
               }
               onNavigate={setPage}
             />
@@ -3659,10 +3659,10 @@ function MainApp() {
             <AgentProfileInsightsPage onNavigate={setPage} />
           </VisibleBootPage>
           <VisibleBootPage when={page === 'mcp-manager'} motion>
-            <ClientExtensionsPage kind="mcp" />
+            <ExtensionsHubPage initialKind="mcp" />
           </VisibleBootPage>
           <VisibleBootPage when={page === 'skills-manager'} motion>
-            <ClientExtensionsPage kind="skills" />
+            <ExtensionsHubPage initialKind="skills" />
           </VisibleBootPage>
           <VisibleBootPage when={page === 'settings'}>
             <SongsongSettingsPage

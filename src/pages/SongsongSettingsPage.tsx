@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { BookOpen, Download, ScrollText, Upload, X } from 'lucide-react';
+import { BookOpen, Download, ScrollText, Trash2, Upload, X } from 'lucide-react';
 import { changeLanguage, getCurrentLanguage } from '../i18n';
 import { getMascotQuiet, setMascotQuiet } from '../components/mascot/mascotStore';
 import { getGlobalProxyConfig, isTauriRuntime } from '../services/privacyShieldService';
+import {
+  inspectLocalStorageUsage,
+  useSelfPrivacyStore,
+  type RetentionDays,
+} from '../stores/useSelfPrivacyStore';
+import { usePrivacyAuditStore } from '../stores/usePrivacyAuditStore';
 import { Eli5Tip } from '../components/common/Eli5Tip';
 import './SongsongSettingsPage.css';
 
@@ -52,6 +58,55 @@ export function SongsongSettingsPage({
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const basicUsageStatsEnabled = useSelfPrivacyStore((s) => s.basicUsageStatsEnabled);
+  const localSemanticAnalysisEnabled = useSelfPrivacyStore((s) => s.localSemanticAnalysisEnabled);
+  const consentSyncing = useSelfPrivacyStore((s) => s.consentSyncing);
+  const consentError = useSelfPrivacyStore((s) => s.consentError);
+  const consentState = useSelfPrivacyStore((s) => s.consentState);
+  const hydrateConsentFromBackend = useSelfPrivacyStore((s) => s.hydrateConsentFromBackend);
+  const setUnifiedLocalAnalytics = useSelfPrivacyStore((s) => s.setUnifiedLocalAnalytics);
+  const retentionDays = useSelfPrivacyStore((s) => s.retentionDays);
+  const setPref = useSelfPrivacyStore((s) => s.setPref);
+  const clearLocalProfilingData = useSelfPrivacyStore((s) => s.clearLocalProfilingData);
+  const exportPrivacySettingsJson = useSelfPrivacyStore((s) => s.exportPrivacySettingsJson);
+  const addEvent = usePrivacyAuditStore((s) => s.addEvent);
+  const localAnalyticsUnlocked = basicUsageStatsEnabled && localSemanticAnalysisEnabled;
+  const [storageInfo, setStorageInfo] = useState(inspectLocalStorageUsage);
+
+  const handleExportPrivacyPrefs = () => {
+    const json = exportPrivacySettingsJson();
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `songsong-privacy-settings-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    addEvent({
+      module: 'self',
+      action: '导出隐私偏好配置',
+      resultStatus: 'configured',
+      summary: '仅导出偏好开关，不含任何密钥或原文。',
+    });
+    setNotice({ text: '已导出隐私偏好配置（不含密钥或聊天原文）。' });
+  };
+
+  const handleClearProfilingCache = () => {
+    const removed = clearLocalProfilingData();
+    setStorageInfo(inspectLocalStorageUsage());
+    addEvent({
+      module: 'self',
+      action: '清除本地画像缓存',
+      resultStatus: 'configured',
+      summary: `已清理 ${removed} 项缓存记录。`,
+    });
+    setNotice({ text: `已清除 ${removed} 项本地画像缓存。` });
+  };
+
+  useEffect(() => {
+    void hydrateConsentFromBackend();
+  }, [hydrateConsentFromBackend]);
+
   useEffect(() => {
     void invoke<GeneralPathsConfig>('get_general_config')
       .then((res) => {
@@ -87,6 +142,35 @@ export function SongsongSettingsPage({
     setQuiet(next);
     setMascotQuiet(next);
     setNotice({ text: next ? '松松已进入安静模式（只响应点击与操作反馈）。' : '松松已恢复轻量互动。' });
+  };
+
+  const handleToggleLocalAnalytics = async () => {
+    const next = !localAnalyticsUnlocked;
+    const res = await setUnifiedLocalAnalytics(next);
+    if (!res.ok) {
+      addEvent({
+        module: 'self',
+        action: `${next ? '开启' : '关闭'}本地统计与分析失败`,
+        resultStatus: 'risk',
+        summary: res.error ?? '保存授权失败。',
+      });
+      setNotice({
+        text: !next
+          ? `保存失败，本次会话已先为你强制暂停本地统计：${res.error ?? '未知错误'}`
+          : `开启失败，已保持关闭：${res.error ?? '未知错误'}`,
+        error: true,
+      });
+      return;
+    }
+    addEvent({
+      module: 'self',
+      action: next ? '一键解锁对象刻画（开启本地统计与分析）' : '关闭本地统计与分析',
+      resultStatus: 'configured',
+      summary: next ? '已仅在本机开启统计与语义分析，不上传云端。' : '已立即停止所有本地采集与分析。',
+    });
+    setNotice({
+      text: next ? '已开启本地统计与分析，「对象刻画」已完全解锁。' : '已关闭本地统计与分析，停止所有读取。',
+    });
   };
 
   const handleExportConfig = async () => {
@@ -239,7 +323,114 @@ export function SongsongSettingsPage({
           </div>
         </section>
 
-        {/* Section 2: Optional Software Paths */}
+        {/* Section 2: Self Privacy & Local Data */}
+        <section className="dt-section">
+          <div className="dt-section-head">
+            <h2 className="dt-section-label">松松自身隐私与本地数据</h2>
+          </div>
+          <div className="dt-group">
+            <div className="dt-row">
+              <div className="dt-row-info">
+                <span className="dt-row-label">允许松松在本地统计与分析（解锁对象刻画）</span>
+                <span className="dt-row-desc">
+                  默认关闭，绝不上传任何数据到云端。开启后只在本机读取会话记录，一次性解锁「对象刻画」全部功能；关闭后立即停止采集。
+                </span>
+              </div>
+              <div className="dt-row-control">
+                <span
+                  className={`ps-badge ${
+                    consentState === 'corrupt' ||
+                    consentState === 'read_error' ||
+                    consentState === 'session_paused'
+                      ? 'is-warning'
+                      : localAnalyticsUnlocked
+                        ? 'is-safe'
+                        : 'is-muted'
+                  }`}
+                >
+                  {consentState === 'corrupt' ||
+                  consentState === 'read_error' ||
+                  consentState === 'session_paused'
+                    ? '授权异常已暂停'
+                    : localAnalyticsUnlocked
+                      ? '已开启'
+                      : '已关闭'}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={localAnalyticsUnlocked}
+                  aria-label="允许松松在本地统计与分析"
+                  disabled={consentSyncing}
+                  className="dt-switch"
+                  onClick={() => void handleToggleLocalAnalytics()}
+                />
+              </div>
+            </div>
+            {consentError && (
+              <div className="dt-row dt-row-note" role="alert">
+                <span style={{ color: 'var(--dt-err, #e5484d)' }}>授权同步异常：{consentError}</span>
+              </div>
+            )}
+
+            <div className="dt-row">
+              <div className="dt-row-info">
+                <span className="dt-row-label">凭据保护方式</span>
+                <span className="dt-row-desc">
+                  自定义供应商 API Key 与代理账号密码通过 Windows 系统加密（DPAPI）隔离保存，不以明文落盘。
+                </span>
+              </div>
+              <span className="ps-badge is-safe">系统加密</span>
+            </div>
+
+            <div className="dt-row">
+              <div className="dt-row-info">
+                <span className="dt-row-label">本地统计保留天数</span>
+                <span className="dt-row-desc">限定操作摘要和本地统计的保留窗口。</span>
+              </div>
+              <div className="dt-segmented">
+                {([7, 30, 90, 180] as RetentionDays[]).map((days) => (
+                  <button
+                    key={days}
+                    type="button"
+                    className={`dt-seg-btn${retentionDays === days ? ' is-active' : ''}`}
+                    onClick={() => setPref('retentionDays', days)}
+                  >
+                    {days} 天
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="dt-row">
+              <div className="dt-row-info">
+                <span className="dt-row-label">
+                  本地缓存管理（{(storageInfo.totalBytes / 1024).toFixed(1)} KB）
+                </span>
+                <span className="dt-row-desc">可刷新查看占用大小、导出隐私偏好配置或清理画像缓存。</span>
+              </div>
+              <div className="dt-row-control" style={{ flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="dt-btn"
+                  onClick={() => setStorageInfo(inspectLocalStorageUsage())}
+                >
+                  刷新容量
+                </button>
+                <button type="button" className="dt-btn" onClick={handleExportPrivacyPrefs}>
+                  <Download size={12} />
+                  <span>导出隐私偏好（不含密钥）</span>
+                </button>
+                <button type="button" className="dt-btn" onClick={handleClearProfilingCache}>
+                  <Trash2 size={12} />
+                  <span>清除画像缓存</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 3: Optional Software Paths */}
         <section className="dt-section">
           <div className="dt-section-head">
             <h2 className="dt-section-label">常用软件路径（可选）</h2>
