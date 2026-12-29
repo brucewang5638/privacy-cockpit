@@ -606,3 +606,21 @@ pub async fn summary() -> Result<Vec<ProxyActivitySummaryEntry>, String> {
     result.extend(special);
     Ok(result)
 }
+
+/// Returns deduplicated telemetry domains seen in opt-in, in-memory Mihomo logs.
+/// Zero network I/O, zero credentials or raw URLs exposed.
+pub fn telemetry_hits_in_memory() -> Vec<String> {
+    let mut hits = std::collections::BTreeSet::new();
+    if let Ok(captures) = CAPTURES.lock() {
+        for capture in captures.values() {
+            for entry in &capture.logs {
+                if let Some(ref target) = entry.target {
+                    if privacy_cockpit_core::privacy_net_guard::is_known_telemetry_domain(target) {
+                        hits.insert(target.clone());
+                    }
+                }
+            }
+        }
+    }
+    hits.into_iter().collect()
+}

@@ -4,7 +4,7 @@ import type { CapabilityStatus } from '../services/privacyStatusModel';
 export interface PrivacyAuditEvent {
   id: string;
   timestamp: number;
-  module: 'overview' | 'dlp' | 'file' | 'network' | 'telemetry' | 'env' | 'self';
+  module: 'overview' | 'dlp' | 'file' | 'network' | 'telemetry' | 'env' | 'self' | 'mcp' | 'fingerprint';
   action: string;
   resultStatus: CapabilityStatus;
   /** Strictly redacted summary — NEVER stores raw secrets or pasted text. */

@@ -819,6 +819,38 @@ pub async fn start_sidecar(input: &str) -> Result<NodeTunnel, String> {
     start_with_binary(&binary, outbound).await
 }
 
+fn apply_host_tun_bypass(config: &mut Value) {
+    let Ok(dir) = super::privacy_vault::app_privacy_dir() else {
+        return;
+    };
+    let cfg_path = dir.join(super::privacy_runtime_guard::TUN_BYPASS_FILE);
+    let bypass = super::privacy_runtime_guard::read_tun_bypass_config_at(&cfg_path);
+    let Some(iface) = super::privacy_runtime_guard::resolve_active_tun_bypass_interface(&bypass) else {
+        return;
+    };
+    config["interface-name"] = json!(iface);
+    let dns_already_enabled = config
+        .get("dns")
+        .and_then(|d| d.get("enable"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !dns_already_enabled {
+        config["dns"] = json!({
+            "enable": true,
+            "enhanced-mode": "redir-host",
+            "respect-rules": false,
+            "default-nameserver": ["223.5.5.5", "119.29.29.29", "1.1.1.1"],
+            "nameserver": ["https://223.5.5.5/dns-query", "https://1.1.1.1/dns-query"],
+            "proxy-server-nameserver": ["223.5.5.5", "119.29.29.29"],
+            "fallback": [],
+            "fallback-filter": { "geoip": false }
+        });
+    }
+    super::logger::log_info(&format!(
+        "[ProxyEngine] host TUN detected; binding Mihomo outbound to physical interface '{iface}'"
+    ));
+}
+
 fn direct_scheme(input: &str) -> bool {
     url::Url::parse(input)
         .is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h"))
@@ -1069,6 +1101,7 @@ async fn start_inner(
     let password = uuid::Uuid::new_v4().simple().to_string();
     let mut config = configuration(outbound, port, &username, &password)?;
     network.apply(&mut config)?;
+    apply_host_tun_bypass(&mut config);
     if unified_delay {
         config["unified-delay"] = json!(true);
     }

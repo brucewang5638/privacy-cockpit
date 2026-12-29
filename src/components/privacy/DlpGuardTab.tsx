@@ -1,212 +1,294 @@
-import { useMemo, useState } from 'react';
-import { Check, Copy, Eraser, FlaskConical, ShieldAlert } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertTriangle, CircleCheck, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import {
   DLP_ACTION_LABELS,
   DLP_CATEGORIES,
   DLP_TIER_META,
-  SYNTHETIC_DLP_SAMPLE,
-  scanSensitiveText,
   type DlpAction,
+  type DlpCategoryId,
 } from '../../services/privacyDlpService';
+import {
+  addDlpAllowlist,
+  clearDlpAllowlist,
+  getDlpPolicy,
+  isTauriRuntime,
+  removeDlpAllowlist,
+  saveDlpPolicy,
+  type DlpAllowlistEntry,
+  type DlpPolicyConfig,
+  type HookHealthReport,
+  type HookSelfTestResult,
+} from '../../services/privacyShieldService';
 import { useSelfPrivacyStore } from '../../stores/useSelfPrivacyStore';
 import { usePrivacyAuditStore } from '../../stores/usePrivacyAuditStore';
-import { Eli5Tip } from '../common/Eli5Tip';
 
-export function DlpGuardTab() {
-  const [inputText, setInputText] = useState('');
-  const [copied, setCopied] = useState(false);
+interface DlpGuardTabProps {
+  hookHealth?: HookHealthReport | null;
+  hookTestResult?: HookSelfTestResult | null;
+  busyKey?: string | null;
+  onInstallHooks?: () => void;
+  onTestHook?: () => void;
+  onNotice?: (text: string, error?: boolean) => void;
+}
 
-  const actions = useSelfPrivacyStore((s) => s.dlpCategoryActions);
-  const falsePositives = useSelfPrivacyStore((s) => s.dlpFalsePositiveFingerprints);
-  const setDlpAction = useSelfPrivacyStore((s) => s.setDlpAction);
-  const toggleFalsePositive = useSelfPrivacyStore((s) => s.toggleFalsePositive);
-  const clearFalsePositives = useSelfPrivacyStore((s) => s.clearFalsePositives);
+const CATEGORY_LABEL_MAP = new Map<string, string>(
+  DLP_CATEGORIES.map((c) => [c.id, c.label]),
+);
+
+function localQuickFingerprint(categoryId: string, raw: string): string {
+  const input = `${categoryId}::${raw.trim()}`;
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `fp_${(h >>> 0).toString(16)}`;
+}
+
+function maskSnippetLocal(raw: string): string {
+  const t = raw.trim();
+  if (t.length <= 8) return '****';
+  return `${t.slice(0, 4)}••••${t.slice(-4)}`;
+}
+
+export function DlpGuardTab({
+  hookHealth,
+  hookTestResult,
+  busyKey,
+  onInstallHooks,
+  onTestHook,
+  onNotice,
+}: DlpGuardTabProps) {
+  const storeActions = useSelfPrivacyStore((s) => s.dlpCategoryActions);
+  const setStoreDlpAction = useSelfPrivacyStore((s) => s.setDlpAction);
   const addEvent = usePrivacyAuditStore((s) => s.addEvent);
 
-  const result = useMemo(
-    () => scanSensitiveText(inputText, actions, falsePositives),
-    [actions, falsePositives, inputText],
+  const [policy, setPolicy] = useState<DlpPolicyConfig>(() => ({
+    version: 1,
+    categoryActions: { ...storeActions },
+    allowlist: [],
+    updatedAt: 0,
+  }));
+  const [saving, setSaving] = useState(false);
+
+  const [newCategory, setNewCategory] = useState<string>('any');
+  const [newSnippet, setNewSnippet] = useState('');
+  const [newNote, setNewNote] = useState('');
+
+  const tauriLive = isTauriRuntime();
+  const isBusy = saving || busyKey !== null;
+
+  useEffect(() => {
+    let active = true;
+    void getDlpPolicy()
+      .then((loaded) => {
+        if (!active) return;
+        setPolicy(loaded);
+        if (tauriLive) {
+          Object.entries(loaded.categoryActions).forEach(([k, v]) => {
+            if (CATEGORY_LABEL_MAP.has(k)) {
+              setStoreDlpAction(k as DlpCategoryId, v);
+            }
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tauriLive]);
+
+  const hookInstalled = Boolean(
+    hookHealth?.scriptInstalled && (hookHealth.claudeHookRegistered || hookHealth.codexHookRegistered),
   );
 
-  const handleLoadSample = () => {
-    setInputText(SYNTHETIC_DLP_SAMPLE);
-    addEvent({
-      module: 'dlp',
-      action: '加载合成样例进行脱敏试算',
-      resultStatus: 'configured',
-      summary: '仅在内存中执行本地检测，未写入任何敏感原文。',
-    });
-  };
+  const handleActionChange = async (categoryId: DlpCategoryId, nextAction: DlpAction) => {
+    const nextPolicy: DlpPolicyConfig = {
+      ...policy,
+      categoryActions: {
+        ...policy.categoryActions,
+        [categoryId]: nextAction,
+      },
+    };
+    setPolicy(nextPolicy);
+    setStoreDlpAction(categoryId, nextAction);
 
-  const handleCopyRedacted = async () => {
-    if (!result.redactedText) return;
+    if (!tauriLive) {
+      onNotice?.('浏览器预览模式：规则仅暂存当前会话。');
+      return;
+    }
+
+    setSaving(true);
     try {
-      await navigator.clipboard.writeText(result.redactedText);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      const saved = await saveDlpPolicy(nextPolicy);
+      setPolicy(saved);
       addEvent({
         module: 'dlp',
-        action: '复制脱敏后文本',
+        action: `调整规则「${CATEGORY_LABEL_MAP.get(categoryId) ?? categoryId}」为${DLP_ACTION_LABELS[nextAction]}`,
         resultStatus: 'configured',
-        summary: `本次命中 ${result.findings.filter((f) => !f.ignored).length} 处敏感片段（原文未留存）。`,
+        summary: '已写入本地 dlp-policy.json，发送前门卫即时生效。',
       });
-    } catch {}
+    } catch (err) {
+      onNotice?.(`保存规则失败：${String(err)}`, true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddAllowlist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = newSnippet.trim();
+    if (!raw) {
+      onNotice?.('请先输入被误拦的测试片段或假密钥。', true);
+      return;
+    }
+
+    // Clear raw text from input state immediately upon submission.
+    setNewSnippet('');
+    const remark = newNote.trim();
+    setNewNote('');
+
+    if (!tauriLive) {
+      const fp = localQuickFingerprint(newCategory, raw);
+      const entry: DlpAllowlistEntry = {
+        fingerprint: fp,
+        categoryId: newCategory,
+        label: remark || maskSnippetLocal(raw),
+        addedAt: Math.floor(Date.now() / 1000),
+      };
+      setPolicy((prev) => ({
+        ...prev,
+        allowlist: prev.allowlist.some((x) => x.fingerprint === fp)
+          ? prev.allowlist
+          : [entry, ...prev.allowlist],
+      }));
+      onNotice?.('预览模式：已转为不可逆指纹加入当前会话白名单（未保存原文）。');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const saved = await addDlpAllowlist(newCategory, raw, remark || undefined);
+      setPolicy(saved);
+      addEvent({
+        module: 'dlp',
+        action: '新增误报白名单指纹',
+        resultStatus: 'configured',
+        summary: `类别：${CATEGORY_LABEL_MAP.get(newCategory) ?? '全部类别'}（仅保存不可逆 SHA-256 指纹，未存原文）。`,
+      });
+      onNotice?.('已转为不可逆指纹加入白名单，不会保存任何原文。');
+    } catch (err) {
+      onNotice?.(`加入白名单失败：${String(err)}`, true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRemoveAllowlist = async (fp: string) => {
+    if (!tauriLive) {
+      setPolicy((prev) => ({
+        ...prev,
+        allowlist: prev.allowlist.filter((x) => x.fingerprint !== fp),
+      }));
+      return;
+    }
+    setSaving(true);
+    try {
+      const saved = await removeDlpAllowlist(fp);
+      setPolicy(saved);
+      onNotice?.('已从误报白名单移除。');
+    } catch (err) {
+      onNotice?.(`移除失败：${String(err)}`, true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleClearAllowlist = async () => {
+    if (!tauriLive) {
+      setPolicy((prev) => ({ ...prev, allowlist: [] }));
+      return;
+    }
+    setSaving(true);
+    try {
+      const saved = await clearDlpAllowlist();
+      setPolicy(saved);
+      addEvent({
+        module: 'dlp',
+        action: '清空误报白名单',
+        resultStatus: 'configured',
+        summary: '已清空所有误报指纹。',
+      });
+      onNotice?.('已清空误报白名单。');
+    } catch (err) {
+      onNotice?.(`清空失败：${String(err)}`, true);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <div className="ps-stack">
-      {/* Honest 3-Layer Capability Boundary */}
-      <section className="dt-group ps-card">
-        <div className="ps-card-head">
-          <div className="ps-card-head-left">
-            <span className="ps-card-title">个人版 DLP 能力分层说明</span>
-            <Eli5Tip text="第 1 层本地检测已真实可用；但第 2、3 层自动拦截需要客户端 Hook 与系统权限配合，目前尚未实现，不会包装成实时防护已生效。" />
-          </div>
-          <span className="ps-badge is-warning">部分生效</span>
+      {/* Compact Status Strip tied directly to the Pre-Send Hook */}
+      <section className="dt-group ps-compact-intro">
+        <div className="ps-compact-intro-left">
+          <ShieldCheck size={16} style={{ color: 'var(--dt-ok)', flexShrink: 0 }} />
+          <span>
+            以下 8 类规则与误报白名单会直接驱动发送前门卫，发消息给 Claude Code / Codex 时自动拦截。
+          </span>
         </div>
-        <div className="ps-tier-strip">
-          <div className="ps-tier-box">
-            <strong>L1 · 手动检测与脱敏试算</strong>
-            <span className="ps-badge is-safe">本地可用</span>
-            <p>粘贴前先在下方扫描 8 类敏感信息并生成脱敏副本；原文仅留内存，不落盘。</p>
-          </div>
-          <div className="ps-tier-box">
-            <strong>L2 · 发送前 Hook 自动检查</strong>
-            <span className="ps-badge is-muted">尚未实现</span>
-            <p>Codex / Claude Code 官方支持提交前检查 Hook（注意 Claude 不可改写原文）。</p>
-          </div>
-          <div className="ps-tier-box">
-            <strong>L3 · 运行时文件与终端硬访问控制</strong>
-            <span className="ps-badge is-muted">尚未实现</span>
-            <p>需结合官方权限拒绝策略与系统沙箱实现，不可用 Markdown 规则代替。</p>
-          </div>
-        </div>
-      </section>
-
-      {/* Interactive Local Scanner & Redacted Preview */}
-      <section className="dt-group ps-card">
-        <div className="ps-card-head">
-          <div className="ps-card-head-left">
-            <ShieldAlert size={15} style={{ color: 'var(--dt-warn)' }} />
-            <span className="ps-card-title">本地敏感内容检测与脱敏试算器</span>
-          </div>
-          <div className="ps-btn-row">
-            <button type="button" className="dt-btn" onClick={handleLoadSample}>
-              <FlaskConical size={12} />
-              <span>填入合成测试样例</span>
-            </button>
-            <button type="button" className="dt-btn-ghost" onClick={() => setInputText('')}>
-              <Eraser size={12} />
-              <span>清空</span>
-            </button>
-          </div>
-        </div>
-
-        <p className="ps-muted-text">
-          所有识别均在当前浏览器/桌面内存内完成，<b>严禁将你的粘贴原文保存到日志、统计或 localStorage</b>。请使用脱敏后副本发给 AI。
-        </p>
-
-        <div className="ps-two-col">
-          <div className="ps-dlp-pane">
-            <label htmlFor="dlp-raw-input" className="ps-pane-label">
-              待发送文本（仅内存检测）
-            </label>
-            <textarea
-              id="dlp-raw-input"
-              className="ps-textarea"
-              rows={8}
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder="在此粘贴代码、.env 片段或报错日志，点右上角可填入不含真实凭据的合成测试样例…"
-            />
-          </div>
-
-          <div className="ps-dlp-pane">
-            <div className="ps-pane-head">
-              <span className="ps-pane-label">脱敏预览</span>
-              <button
-                type="button"
-                className="dt-btn"
-                disabled={!result.redactedText}
-                onClick={() => void handleCopyRedacted()}
-              >
-                {copied ? <Check size={12} /> : <Copy size={12} />}
-                <span>{copied ? '已复制脱敏文本' : '复制脱敏文本'}</span>
-              </button>
-            </div>
-            <pre className="ps-preview-pre">
-              {result.redactedText || '输入文本后此处实时生成安全脱敏版本…'}
-            </pre>
-          </div>
-        </div>
-
-        {/* Tier Counts & Findings Table */}
-        <div className="ps-count-grid">
-          <div className="ps-count-cell">
-            <strong style={{ color: result.countsByTier.critical > 0 ? 'var(--dt-err)' : 'var(--dt-fg)' }}>
-              {result.countsByTier.critical}
-            </strong>
-            <span>严重 · 默认阻止</span>
-          </div>
-          <div className="ps-count-cell">
-            <strong style={{ color: result.countsByTier.high > 0 ? 'var(--dt-warn)' : 'var(--dt-fg)' }}>
-              {result.countsByTier.high}
-            </strong>
-            <span>高风险 · 确认后处理</span>
-          </div>
-          <div className="ps-count-cell">
-            <strong style={{ color: result.countsByTier.medium > 0 ? '#3b82f6' : 'var(--dt-fg)' }}>
-              {result.countsByTier.medium}
-            </strong>
-            <span>中风险 · 建议脱敏</span>
-          </div>
-          <div className="ps-count-cell">
-            <strong>{result.countsByTier.low}</strong>
-            <span>一般提示</span>
-          </div>
-        </div>
-
-        {result.findings.length > 0 && (
-          <div className="ps-findings-list">
-            {result.findings.map((f) => {
-              const tMeta = DLP_TIER_META[f.tier];
-              return (
-                <div key={f.id} className={`ps-finding-row${f.ignored ? ' is-ignored' : ''}`}>
-                  <span className={`ps-badge is-${tMeta.tone}`}>{tMeta.label}</span>
-                  <span className="ps-finding-cat">{f.categoryLabel}</span>
-                  <span className="ps-finding-line">第 {f.line} 行</span>
-                  <code className="ps-finding-mask">{f.maskedPreview}</code>
-                  <span className="ps-finding-act">{DLP_ACTION_LABELS[f.action]}</span>
-                  <button
-                    type="button"
-                    className="dt-btn-ghost"
-                    onClick={() => toggleFalsePositive(f.fingerprint)}
-                  >
-                    {f.ignored ? '取消误报' : '标为误报'}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* 8-Category Policy Customization */}
-      <section className="dt-group">
-        <div className="ps-card-head ps-pad-head">
-          <div className="ps-card-head-left">
-            <span className="ps-card-title">8 类敏感信息分级策略</span>
-            <Eli5Tip text="修改后会自动切换为「自定义保护」模式。误报白名单仅保存不可逆哈希指纹，不存原文。" />
-          </div>
-          {falsePositives.length > 0 && (
-            <button type="button" className="dt-btn-ghost" onClick={clearFalsePositives}>
-              清空误报白名单 ({falsePositives.length})
+        <div className="ps-btn-row">
+          <span className={`ps-badge ${hookInstalled ? 'is-safe' : 'is-muted'}`}>
+            {!tauriLive ? '需桌面端' : hookInstalled ? '发前门卫已装' : '发前门卫未装'}
+          </span>
+          {onTestHook && (
+            <button
+              type="button"
+              className="dt-btn"
+              disabled={!tauriLive || !hookHealth?.scriptInstalled || isBusy}
+              onClick={onTestHook}
+            >
+              {busyKey === 'test-hook' ? '测试中…' : '演练测试'}
             </button>
           )}
+          {onInstallHooks && (
+            <button
+              type="button"
+              className="dt-btn-primary"
+              disabled={!tauriLive || isBusy}
+              onClick={onInstallHooks}
+            >
+              {busyKey === 'install-hooks'
+                ? '安装中…'
+                : hookInstalled
+                  ? '更新门卫'
+                  : '一键安装门卫'}
+            </button>
+          )}
+        </div>
+      </section>
+
+      {hookTestResult && (
+        <div
+          className={`ps-inline-feedback ${hookTestResult.blocked ? 'is-safe' : 'is-warning'}`}
+          role="status"
+        >
+          {hookTestResult.blocked ? <CircleCheck size={14} /> : <AlertTriangle size={14} />}
+          <span>{hookTestResult.message}</span>
+        </div>
+      )}
+
+      {/* Section 1: 8-Category DLP Rules (Always Visible) */}
+      <section className="dt-group">
+        <div className="ps-card-head ps-pad-head">
+          <span className="ps-card-title">8 类防泄密规则（实时写入门卫策略）</span>
+          <span className="ps-card-meta">默认阻止 / 确认后拦截会直接阻断发送；仅提醒只警告不拦</span>
         </div>
         <div className="ps-policy-table">
           {DLP_CATEGORIES.map((cat) => {
             const tMeta = DLP_TIER_META[cat.tier];
+            const currentAction = (policy.categoryActions[cat.id] ?? cat.defaultAction) as DlpAction;
             return (
               <div key={cat.id} className="dt-row">
                 <div className="dt-row-info">
@@ -217,10 +299,11 @@ export function DlpGuardTab() {
                   <span className="dt-row-desc">{cat.description}</span>
                 </div>
                 <select
-                  className="oc-select"
+                  className="dt-select"
                   aria-label={`${cat.label} 处理策略`}
-                  value={actions[cat.id]}
-                  onChange={(e) => setDlpAction(cat.id, e.target.value as DlpAction)}
+                  disabled={saving}
+                  value={currentAction}
+                  onChange={(e) => void handleActionChange(cat.id, e.target.value as DlpAction)}
                 >
                   {(['block', 'confirm', 'redact', 'info', 'off'] as DlpAction[]).map((a) => (
                     <option key={a} value={a}>{DLP_ACTION_LABELS[a]}</option>
@@ -230,6 +313,92 @@ export function DlpGuardTab() {
             );
           })}
         </div>
+      </section>
+
+      {/* Section 2: False-Positive Allowlist (SHA-256 Fingerprint Only) */}
+      <section className="dt-group ps-card">
+        <div className="ps-card-head">
+          <div className="ps-card-head-left">
+            <span className="ps-card-title">误报白名单（不存原文，仅存不可逆指纹）</span>
+            <span className="ps-badge is-muted">{policy.allowlist.length} 项</span>
+          </div>
+          {policy.allowlist.length > 0 && (
+            <button
+              type="button"
+              className="dt-btn-ghost"
+              disabled={saving}
+              onClick={() => void handleClearAllowlist()}
+            >
+              <Trash2 size={12} />
+              <span>清空全部</span>
+            </button>
+          )}
+        </div>
+
+        <p className="ps-muted-text">
+          如果某个测试假密钥或示例地址总是被误拦，填在下面点「加入白名单」。系统会立刻转成不可逆 SHA-256 指纹保存，绝不记录原文。
+        </p>
+
+        <form className="ps-allowlist-form" onSubmit={(e) => void handleAddAllowlist(e)}>
+          <select
+            className="dt-select"
+            aria-label="误报类别"
+            value={newCategory}
+            onChange={(e) => setNewCategory(e.target.value)}
+          >
+            <option value="any">全部类别</option>
+            {DLP_CATEGORIES.map((cat) => (
+              <option key={cat.id} value={cat.id}>{cat.label}</option>
+            ))}
+          </select>
+          <input
+            type="text"
+            className="dt-input dt-input-mono ps-allowlist-input"
+            aria-label="误报片段"
+            value={newSnippet}
+            onChange={(e) => setNewSnippet(e.target.value)}
+            placeholder="粘贴被误拦的假密钥或测试片段，提交后立刻转为指纹"
+            autoComplete="off"
+          />
+          <input
+            type="text"
+            className="dt-input ps-allowlist-note"
+            aria-label="备注"
+            value={newNote}
+            onChange={(e) => setNewNote(e.target.value)}
+            placeholder="备注（可选）"
+          />
+          <button type="submit" className="dt-btn-primary" disabled={saving || !newSnippet.trim()}>
+            <Plus size={13} />
+            <span>加入白名单</span>
+          </button>
+        </form>
+
+        {policy.allowlist.length > 0 ? (
+          <div className="ps-allowlist-list">
+            {policy.allowlist.map((entry) => (
+              <div key={entry.fingerprint} className="ps-allowlist-row">
+                <span className="dt-tag">
+                  {CATEGORY_LABEL_MAP.get(entry.categoryId) ?? '全部类别'}
+                </span>
+                <span className="ps-allowlist-label">{entry.label}</span>
+                <code className="dt-row-mono ps-allowlist-fp">{entry.fingerprint}</code>
+                <button
+                  type="button"
+                  className="dt-btn-ghost"
+                  disabled={saving}
+                  onClick={() => void handleRemoveAllowlist(entry.fingerprint)}
+                >
+                  移除
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="ps-muted-text" style={{ fontSize: 12 }}>
+            暂无白名单条目。遇到测试数据被误拦时在此添加即可。
+          </div>
+        )}
       </section>
     </div>
   );

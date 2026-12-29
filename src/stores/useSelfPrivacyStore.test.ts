@@ -79,4 +79,22 @@ test('self privacy defaults fail-closed and treats Rust backend as authoritative
   assert.equal(enableOkRes.ok, true);
   assert.equal(useSelfPrivacyStore.getState().basicUsageStatsEnabled, true);
   assert.equal(useSelfPrivacyStore.getState().consentError, null);
+
+  // Unified one-click toggle flips both flags together and fails closed on error.
+  const unifiedOff = await useSelfPrivacyStore.getState().setUnifiedLocalAnalytics(false);
+  assert.equal(unifiedOff.ok, true);
+  assert.equal(useSelfPrivacyStore.getState().basicUsageStatsEnabled, false);
+  assert.equal(useSelfPrivacyStore.getState().localSemanticAnalysisEnabled, false);
+
+  failWrite = true;
+  const unifiedOnFail = await useSelfPrivacyStore.getState().setUnifiedLocalAnalytics(true);
+  assert.equal(unifiedOnFail.ok, false);
+  assert.equal(useSelfPrivacyStore.getState().basicUsageStatsEnabled, false);
+  assert.equal(useSelfPrivacyStore.getState().localSemanticAnalysisEnabled, false);
+
+  failWrite = false;
+  const unifiedOn = await useSelfPrivacyStore.getState().setUnifiedLocalAnalytics(true);
+  assert.equal(unifiedOn.ok, true);
+  assert.equal(useSelfPrivacyStore.getState().basicUsageStatsEnabled, true);
+  assert.equal(useSelfPrivacyStore.getState().localSemanticAnalysisEnabled, true);
 });

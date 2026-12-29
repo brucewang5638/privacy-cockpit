@@ -204,10 +204,10 @@ export async function getPrivacyCapabilities(): Promise<PlatformCapabilityProfil
         configPath: '~/.codex/config.toml',
         socks5Supported: true,
         capabilities: [
-          { key: 'telemetry_optout', label: '官方遥测与 OTLP 开关', status: 'configured', detail: 'Rust 后端已编写，待桌面端编译验证（含 otel.exporter="none"）' },
-          { key: 'prompt_hook', label: '发送前 UserPromptSubmit Hook', status: 'not_implemented', detail: '官方支持 Hook，尚未实现后端接入' },
-          { key: 'file_perm_policy', label: '敏感文件读取拒绝策略', status: 'not_implemented', detail: '当前仅支持 .codexignore 引导，硬拦截尚未实现' },
-          { key: 'runtime_net_observe', label: '进程级网络观测与失效保护', status: 'not_implemented', detail: '尚未实现' },
+          { key: 'telemetry_optout', label: '官方遥测与 OTLP 开关', status: 'configured', detail: '支持写入 analytics.enabled 与 otel.exporter/metrics_exporter/trace_exporter="none"' },
+          { key: 'prompt_hook', label: '发送前 UserPromptSubmit Hook', status: 'configured', detail: '已实现 ~/.codex/hooks.json 与 PowerShell 本地 DLP 阻止脚本（待客户端实测）' },
+          { key: 'file_perm_policy', label: '敏感文件读取策略', status: 'partial', detail: '已提供 .codexignore 与覆盖校验；硬拒绝权限需客户端实测' },
+          { key: 'runtime_net_observe', label: '进程级网络观测与失效保护', status: 'partial', detail: '已接入无驱动进程 TCP 外联观测、断网拦截自检与 DNS 路径核验（不拆包 TLS 内容）' },
         ],
       },
       {
@@ -216,10 +216,11 @@ export async function getPrivacyCapabilities(): Promise<PlatformCapabilityProfil
         configPath: '~/.claude/settings.json',
         socks5Supported: false,
         capabilities: [
-          { key: 'telemetry_optout', label: '官方遥测环境变量写入', status: 'configured', detail: 'Rust 后端已编写（仅写 ~/.claude/settings.json）' },
+          { key: 'telemetry_optout', label: '官方遥测环境变量写入', status: 'configured', detail: '仅修改 ~/.claude/settings.json，不碰内部状态文件' },
           { key: 'socks5_proxy', label: 'SOCKS 代理支持', status: 'unsupported', detail: '官方不支持 SOCKS5，仅支持 HTTP/HTTPS 代理' },
-          { key: 'prompt_hook', label: '发送前检查 Hook', status: 'not_implemented', detail: '官方支持阻止（不可改写原文），尚未实现' },
-          { key: 'runtime_net_observe', label: '进程级网络观测与失效保护', status: 'not_implemented', detail: '尚未实现' },
+          { key: 'prompt_hook', label: '发送前检查 Hook', status: 'configured', detail: '已实现 UserPromptSubmit Hook 阻止（不可改写原文，待客户端实测）' },
+          { key: 'file_perm_policy', label: 'permissions.deny 敏感文件保护', status: 'configured', detail: '支持写入 Read(.env/.pem/.key) 拒绝规则并核验覆盖' },
+          { key: 'runtime_net_observe', label: '进程级网络观测与失效保护', status: 'partial', detail: '已接入无驱动进程 TCP 外联观测、断网拦截自检与 DNS 路径核验（不拆包 TLS 内容）' },
         ],
       },
       {
@@ -395,6 +396,20 @@ export interface FileDenyApplyResult {
   rulesApplied: string[];
 }
 
+export interface SensitiveFileCoverageItem {
+  relativePath: string;
+  protectionLevel: 'official_deny' | 'soft_ignore_only' | 'exposed' | string;
+  detail: string;
+}
+
+export interface FileProtectionVerifyReport {
+  workspacePath: string;
+  claudeDenyConfigured: boolean;
+  codexIgnorePresent: boolean;
+  toolScopeNote: string;
+  files: SensitiveFileCoverageItem[];
+}
+
 export interface RunningClientWarning {
   client: string;
   processName: string;
@@ -450,9 +465,224 @@ export async function applyFileDenyRules(): Promise<FileDenyApplyResult> {
   return invoke<FileDenyApplyResult>('privacy_apply_file_deny_rules');
 }
 
+export async function verifyFileProtection(
+  workspacePath: string,
+): Promise<FileProtectionVerifyReport | null> {
+  const trimmed = workspacePath.trim();
+  if (!isTauriRuntime() || !trimmed) return null;
+  return invoke<FileProtectionVerifyReport>('privacy_verify_file_protection', {
+    workspacePath: trimmed,
+  });
+}
+
 export async function checkRunningClientProcesses(): Promise<RunningClientWarning[]> {
   if (!isTauriRuntime()) return [];
   return invoke<RunningClientWarning[]>('privacy_check_running_processes');
+}
+
+export interface DlpAllowlistEntry {
+  fingerprint: string;
+  categoryId: string;
+  label: string;
+  addedAt: number;
+}
+
+export interface DlpPolicyConfig {
+  version: number;
+  categoryActions: Record<string, 'block' | 'confirm' | 'redact' | 'info' | 'off'>;
+  allowlist: DlpAllowlistEntry[];
+  updatedAt: number;
+}
+
+export interface HostProxyConflictReport {
+  clashProcesses: string[];
+  tunAdapters: string[];
+  tunActive: boolean;
+  fakeIpDetected: boolean;
+  systemProxyEnabled: boolean;
+  systemProxyServer?: string | null;
+  physicalInterfaces: string[];
+  recommendedPhysicalInterface?: string | null;
+  riskLevel: 'none' | 'info' | 'tun_conflict' | string;
+  summary: string;
+  bypassClashRules: string;
+  managedEnginePathHint: string;
+}
+
+export interface TunBypassConfig {
+  enabled: boolean;
+  interfaceName?: string | null;
+  updatedAt: number;
+}
+
+export interface LocalClashProfileCandidate {
+  client: string;
+  name: string;
+  path: string;
+}
+
+const DEFAULT_PREVIEW_DLP_POLICY: DlpPolicyConfig = {
+  version: 1,
+  categoryActions: {
+    private_key: 'block',
+    api_key_jwt: 'block',
+    db_connection: 'confirm',
+    env_secret: 'confirm',
+    git_auth_url: 'confirm',
+    personal_pii: 'redact',
+    internal_net: 'redact',
+    local_path_user: 'info',
+  },
+  allowlist: [],
+  updatedAt: 0,
+};
+
+export async function getDlpPolicy(): Promise<DlpPolicyConfig> {
+  if (!isTauriRuntime()) return { ...DEFAULT_PREVIEW_DLP_POLICY };
+  return invoke<DlpPolicyConfig>('privacy_get_dlp_policy');
+}
+
+export async function saveDlpPolicy(policy: DlpPolicyConfig): Promise<DlpPolicyConfig> {
+  if (!isTauriRuntime()) return policy;
+  return invoke<DlpPolicyConfig>('privacy_save_dlp_policy', { policy });
+}
+
+export async function addDlpAllowlist(
+  categoryId: string,
+  sampleSnippet: string,
+  note?: string,
+): Promise<DlpPolicyConfig> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端写入防泄密白名单。');
+  }
+  return invoke<DlpPolicyConfig>('privacy_add_dlp_allowlist', {
+    categoryId,
+    sampleSnippet,
+    note: note?.trim() || null,
+  });
+}
+
+export async function removeDlpAllowlist(fingerprint: string): Promise<DlpPolicyConfig> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端管理防泄密白名单。');
+  }
+  return invoke<DlpPolicyConfig>('privacy_remove_dlp_allowlist', { fingerprint });
+}
+
+export async function clearDlpAllowlist(): Promise<DlpPolicyConfig> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端管理防泄密白名单。');
+  }
+  return invoke<DlpPolicyConfig>('privacy_clear_dlp_allowlist');
+}
+
+export async function inspectHostProxyEnv(): Promise<HostProxyConflictReport> {
+  if (!isTauriRuntime()) {
+    return {
+      clashProcesses: [],
+      tunAdapters: [],
+      tunActive: false,
+      fakeIpDetected: false,
+      systemProxyEnabled: false,
+      systemProxyServer: null,
+      physicalInterfaces: [],
+      recommendedPhysicalInterface: null,
+      riskLevel: 'none',
+      summary: '当前为浏览器预览模式，打开桌面端后可自动检测宿主机 Clash / TUN 状态。',
+      bypassClashRules: [
+        '# 粘贴到宿主机 Clash / Mihomo 覆写规则（rules）最顶部：',
+        '# 仅放行松松内置的 Mihomo 进程，不影响你日常走宿主机 TUN',
+        'rules:',
+        '  - PROCESS-PATH-REGEX,.*proxy-engine.*mihomo(\\.exe)?$,DIRECT',
+      ].join('\n'),
+      managedEnginePathHint: 'proxy-engine/mihomo',
+    };
+  }
+  return invoke<HostProxyConflictReport>('privacy_inspect_host_proxy_env');
+}
+
+export async function getTunBypassConfig(): Promise<TunBypassConfig> {
+  if (!isTauriRuntime()) {
+    return { enabled: true, interfaceName: null, updatedAt: 0 };
+  }
+  return invoke<TunBypassConfig>('privacy_get_tun_bypass_config');
+}
+
+export async function saveTunBypassConfig(
+  enabled: boolean,
+  interfaceName: string | null,
+): Promise<TunBypassConfig> {
+  if (!isTauriRuntime()) {
+    return { enabled, interfaceName, updatedAt: Math.floor(Date.now() / 1000) };
+  }
+  return invoke<TunBypassConfig>('privacy_save_tun_bypass_config', {
+    enabled,
+    interfaceName: interfaceName?.trim() || null,
+  });
+}
+
+export async function discoverLocalClashProfiles(): Promise<LocalClashProfileCandidate[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<LocalClashProfileCandidate[]>('privacy_discover_local_clash_profiles');
+}
+
+export async function readLocalClashProfile(path: string): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端读取本机 Clash 配置。');
+  }
+  return invoke<string>('privacy_read_local_clash_profile', { path });
+}
+
+export interface AccountEgressPolicyRecord {
+  accountKey: string;
+  platformId: string;
+  accountId: string;
+  accountLabel: string;
+  networkPolicy: 'standard' | 'dedicated_egress' | string;
+  useCustomProxy: boolean;
+  proxyUrlMasked: string;
+  proxyHostUrl: string;
+  hasCredentials: boolean;
+  secretVaultKey?: string | null;
+  lastTestedIp?: string | null;
+  lastTestedAt?: number | null;
+  updatedAt: number;
+}
+
+export interface SaveAccountEgressPolicyInput {
+  platformId: string;
+  accountId: string;
+  accountLabel: string;
+  networkPolicy: 'standard' | 'dedicated_egress';
+  useCustomProxy: boolean;
+  proxyUrl: string;
+  lastTestedIp?: string | null;
+  lastTestedAt?: number | null;
+}
+
+export async function listAccountEgressPolicies(): Promise<AccountEgressPolicyRecord[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<AccountEgressPolicyRecord[]>('privacy_list_account_egress_policies');
+}
+
+export async function saveAccountEgressPolicy(
+  input: SaveAccountEgressPolicyInput,
+): Promise<AccountEgressPolicyRecord> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，无法持久化账号出口策略到桌面保险库。');
+  }
+  return invoke<AccountEgressPolicyRecord>('privacy_save_account_egress_policy', { input });
+}
+
+export async function deleteAccountEgressPolicy(
+  platformId: string,
+  accountId: string,
+): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>('privacy_delete_account_egress_policy', {
+    platformId,
+    accountId,
+  });
 }
 
 export async function exportTelemetryBlocklist(format: 'hosts' | 'clash' | 'domains'): Promise<string> {
@@ -473,4 +703,190 @@ export async function exportTelemetryBlocklist(format: 'hosts' | 'clash' | 'doma
     return domains.join('\n');
   }
   return invoke<string>('privacy_export_telemetry_blocklist', { format });
+}
+
+export interface FingerprintProfileView {
+  accountKey: string;
+  platformId: string;
+  accountId: string;
+  accountLabel: string;
+  mode: 'simulated' | 'follow_local' | string;
+  installationIdMasked: string;
+  machineIdMasked: string;
+  devDeviceIdMasked: string;
+  sqmIdMasked: string;
+  appliedTargets: string[];
+  createdAt: number;
+  updatedAt: number;
+  lastAppliedAt?: number | null;
+}
+
+export interface ApplyFingerprintResult {
+  accountKey: string;
+  updatedFiles: string[];
+  backupsCreated: string[];
+  skippedTargets: string[];
+  message: string;
+}
+
+export interface ExportSandboxResult {
+  wsbPath: string;
+  mappedWorkspace?: string | null;
+  message: string;
+}
+
+export interface McpRiskFlag {
+  code: string;
+  severity: 'high' | 'medium' | string;
+  label: string;
+  detail: string;
+}
+
+export interface McpServerAuditItem {
+  client: string;
+  configPath: string;
+  serverName: string;
+  transport: 'stdio' | 'remote_http' | string;
+  commandSummary: string;
+  envKeyCount: number;
+  flaggedEnvKeys: string[];
+  riskLevel: 'high' | 'medium' | 'low' | string;
+  risks: McpRiskFlag[];
+}
+
+export interface McpAuditReport {
+  scannedAt: number;
+  scannedConfigs: string[];
+  totalServers: number;
+  highRiskCount: number;
+  mediumRiskCount: number;
+  servers: McpServerAuditItem[];
+  summary: string;
+}
+
+export interface KillSwitchCheckItem {
+  id: string;
+  label: string;
+  passed: boolean;
+  severity: 'ok' | 'warning' | 'risk' | string;
+  detail: string;
+}
+
+export interface KillSwitchVerifyReport {
+  ok: boolean;
+  checkedAt: number;
+  verdict: 'verified_fail_closed' | 'config_warning' | 'probe_failed' | string;
+  summary: string;
+  checks: KillSwitchCheckItem[];
+}
+
+export interface DnsPathVerifyReport {
+  checkedAt: number;
+  verdict: 'doh_ready_bypass_tun' | 'host_tun_fake_ip' | 'system_dns_only' | 'dns_unreachable' | string;
+  summary: string;
+  tunActive: boolean;
+  tunBypassDohEnabled: boolean;
+  systemDnsResult: 'fake_ip' | 'public_ip' | 'failed' | string;
+  systemDnsSampleIp?: string | null;
+  dohReachable: boolean;
+  dohProvider?: string | null;
+  dohLatencyMs?: number | null;
+  detail: string;
+}
+
+export interface ObservedClientConnection {
+  client: string;
+  processName: string;
+  pid: number;
+  remoteAddr: string;
+  remotePort: number;
+  state: string;
+  classification: 'via_local_proxy' | 'direct_remote' | 'local_ipc' | string;
+  note: string;
+}
+
+export interface ProcessEgressObserveReport {
+  observedAt: number;
+  driverlessMethod: string;
+  tunActive: boolean;
+  watchedProcessCount: number;
+  totalConnections: number;
+  viaProxyCount: number;
+  directRemoteCount: number;
+  localIpcCount: number;
+  connections: ObservedClientConnection[];
+  telemetryDomainHits: string[];
+  summary: string;
+}
+
+export async function listAccountFingerprints(): Promise<FingerprintProfileView[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<FingerprintProfileView[]>('privacy_list_account_fingerprints');
+}
+
+export async function generateAccountFingerprint(
+  platformId: string,
+  accountId: string,
+  accountLabel: string,
+): Promise<FingerprintProfileView> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端生成模拟设备指纹。');
+  }
+  return invoke<FingerprintProfileView>('privacy_generate_account_fingerprint', {
+    platformId,
+    accountId,
+    accountLabel,
+  });
+}
+
+export async function applyAccountFingerprint(
+  platformId: string,
+  accountId: string,
+  targets?: string[],
+): Promise<ApplyFingerprintResult> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端应用模拟设备指纹。');
+  }
+  return invoke<ApplyFingerprintResult>('privacy_apply_account_fingerprint', {
+    platformId,
+    accountId,
+    targets: targets ?? null,
+  });
+}
+
+export async function exportWindowsSandboxWsb(workspacePath?: string): Promise<ExportSandboxResult> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端导出 Windows Sandbox 配置。');
+  }
+  return invoke<ExportSandboxResult>('privacy_export_windows_sandbox_wsb', {
+    workspacePath: workspacePath?.trim() || null,
+  });
+}
+
+export async function auditMcpPermissions(workspacePath?: string): Promise<McpAuditReport | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<McpAuditReport>('privacy_audit_mcp_permissions', {
+    workspacePath: workspacePath?.trim() || null,
+  });
+}
+
+export async function verifyKillSwitch(): Promise<KillSwitchVerifyReport> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端执行断网拦截实测。');
+  }
+  return invoke<KillSwitchVerifyReport>('privacy_verify_kill_switch');
+}
+
+export async function verifyDnsPath(): Promise<DnsPathVerifyReport> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端核验 DNS 路径。');
+  }
+  return invoke<DnsPathVerifyReport>('privacy_verify_dns_path');
+}
+
+export async function observeClientConnections(): Promise<ProcessEgressObserveReport> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览模式，请在桌面端扫描 AI 进程外联。');
+  }
+  return invoke<ProcessEgressObserveReport>('privacy_observe_client_connections');
 }

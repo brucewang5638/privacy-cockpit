@@ -130,6 +130,7 @@ interface SelfPrivacyStore extends PersistedSelfPrivacy {
     key: 'basicUsageStatsEnabled' | 'localSemanticAnalysisEnabled',
     value: boolean,
   ) => Promise<ConsentUpdateResult>;
+  setUnifiedLocalAnalytics: (enabled: boolean) => Promise<ConsentUpdateResult>;
   setPref: <K extends keyof PersistedSelfPrivacy>(key: K, value: PersistedSelfPrivacy[K]) => void;
   setDlpAction: (categoryId: DlpCategoryId, action: DlpAction) => void;
   toggleFalsePositive: (fingerprint: string) => void;
@@ -285,6 +286,45 @@ export const useSelfPrivacyStore = create<SelfPrivacyStore>((set, get) => ({
             ? false
             : false
           : current.localSemanticAnalysisEnabled,
+        consentSyncing: false,
+        consentError: message,
+      });
+      return { ok: false, error: message };
+    }
+  },
+  setUnifiedLocalAnalytics: async (enabled) => {
+    const current = get();
+    if (!enabled) {
+      set({
+        basicUsageStatsEnabled: false,
+        localSemanticAnalysisEnabled: false,
+        consentSyncing: true,
+        consentError: null,
+      });
+    } else {
+      set({ consentSyncing: true, consentError: null });
+    }
+
+    try {
+      const saved = await syncConsentToBackend(enabled, enabled);
+      if (!saved) {
+        const message = '当前运行环境无桌面端后端，无法持久化隐私授权。';
+        set({
+          basicUsageStatsEnabled: false,
+          localSemanticAnalysisEnabled: false,
+          consentHydrated: true,
+          consentSyncing: false,
+          consentError: message,
+        });
+        return { ok: false, error: message };
+      }
+      applyBackendConsent(saved, set, get);
+      return { ok: true };
+    } catch (err) {
+      const message = errorMessage(err);
+      set({
+        basicUsageStatsEnabled: !enabled ? false : current.basicUsageStatsEnabled,
+        localSemanticAnalysisEnabled: !enabled ? false : current.localSemanticAnalysisEnabled,
         consentSyncing: false,
         consentError: message,
       });

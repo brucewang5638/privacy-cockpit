@@ -1,0 +1,23 @@
+[package]
+name = "privacy-cockpit-core"
+version = "0.1.0"
+edition = "2021"
+description = "Independent privacy shield, DPAPI vault, DLP hook, and unified account discovery core for Privacy Cockpit"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+uuid.workspace = true
+base64 = "0.22"
+sha2 = "0.10"
+regex.workspace = true
+rusqlite.workspace = true
+sysinfo.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

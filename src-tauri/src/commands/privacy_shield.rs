@@ -1187,7 +1187,7 @@ pub fn privacy_get_capabilities() -> Result<Vec<PlatformCapabilityProfile>, Stri
                 PrivacyCapabilityItem { key: "telemetry_optout".to_string(), label: "官方遥测与 OTLP 三项导出开关".to_string(), status: "configured".to_string(), detail: "支持写入 analytics.enabled + otel.exporter/metrics_exporter/trace_exporter=\"none\"".to_string() },
                 PrivacyCapabilityItem { key: "prompt_hook".to_string(), label: "发送前 UserPromptSubmit Hook".to_string(), status: "configured".to_string(), detail: "已实现 ~/.codex/hooks.json 与 PowerShell 本地 DLP 阻止脚本（待客户端实测）".to_string() },
                 PrivacyCapabilityItem { key: "file_perm_policy".to_string(), label: "敏感文件读取策略".to_string(), status: "partial".to_string(), detail: "已提供 .codexignore 与覆盖校验；硬拒绝权限需客户端实测".to_string() },
-                PrivacyCapabilityItem { key: "runtime_net_observe".to_string(), label: "进程级网络观测与失效保护".to_string(), status: "not_implemented".to_string(), detail: "仅实现运行中进程复用告警，实时外联观测尚未实现".to_string() },
+                PrivacyCapabilityItem { key: "runtime_net_observe".to_string(), label: "进程级网络观测与失效保护".to_string(), status: "partial".to_string(), detail: "已接入无驱动进程 TCP 外联观测、断网拦截自检与 DNS 路径核验（不拆包 TLS 内容）".to_string() },
             ],
         },
         PlatformCapabilityProfile {
@@ -1200,7 +1200,7 @@ pub fn privacy_get_capabilities() -> Result<Vec<PlatformCapabilityProfile>, Stri
                 PrivacyCapabilityItem { key: "socks5_proxy".to_string(), label: "SOCKS 代理支持".to_string(), status: "unsupported".to_string(), detail: "官方不支持 SOCKS5，仅支持 HTTP/HTTPS 代理".to_string() },
                 PrivacyCapabilityItem { key: "prompt_hook".to_string(), label: "发送前检查 Hook".to_string(), status: "configured".to_string(), detail: "已实现 UserPromptSubmit Hook 阻止（不可改写原文，待客户端实测）".to_string() },
                 PrivacyCapabilityItem { key: "file_perm_policy".to_string(), label: "permissions.deny 敏感文件保护".to_string(), status: "configured".to_string(), detail: "支持写入 Read(.env/.pem/.key) 拒绝规则并核验覆盖".to_string() },
-                PrivacyCapabilityItem { key: "runtime_net_observe".to_string(), label: "进程级网络观测与失效保护".to_string(), status: "not_implemented".to_string(), detail: "仅实现运行中进程复用告警，实时外联观测尚未实现".to_string() },
+                PrivacyCapabilityItem { key: "runtime_net_observe".to_string(), label: "进程级网络观测与失效保护".to_string(), status: "partial".to_string(), detail: "已接入无驱动进程 TCP 外联观测、断网拦截自检与 DNS 路径核验（不拆包 TLS 内容）".to_string() },
             ],
         },
         PlatformCapabilityProfile {
@@ -1357,7 +1357,9 @@ pub fn privacy_set_consent(
     basic_usage_stats_enabled: bool,
     local_semantic_enabled: bool,
 ) -> Result<crate::modules::privacy_vault::PrivacyConsentConfig, String> {
-    crate::modules::privacy_vault::set_consent(basic_usage_stats_enabled, local_semantic_enabled)
+    let saved = crate::modules::privacy_vault::set_consent(basic_usage_stats_enabled, local_semantic_enabled)?;
+    crate::modules::profiling_index::notify_consent_changed(saved.basic_usage_stats_enabled);
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -1452,6 +1454,518 @@ pub fn privacy_verify_file_protection(
 pub fn privacy_check_running_processes(
 ) -> Result<Vec<crate::modules::privacy_runtime_guard::RunningClientWarning>, String> {
     Ok(crate::modules::privacy_runtime_guard::detect_running_client_processes())
+}
+
+#[tauri::command]
+pub fn privacy_get_dlp_policy(
+) -> Result<crate::modules::privacy_dlp_hook::DlpPolicyConfig, String> {
+    let policy_path = crate::modules::privacy_vault::app_privacy_dir()?
+        .join("hooks")
+        .join(crate::modules::privacy_dlp_hook::DLP_POLICY_FILE);
+    Ok(crate::modules::privacy_dlp_hook::read_dlp_policy_at(&policy_path))
+}
+
+#[tauri::command]
+pub fn privacy_save_dlp_policy(
+    policy: crate::modules::privacy_dlp_hook::DlpPolicyConfig,
+) -> Result<crate::modules::privacy_dlp_hook::DlpPolicyConfig, String> {
+    let policy_path = crate::modules::privacy_vault::app_privacy_dir()?
+        .join("hooks")
+        .join(crate::modules::privacy_dlp_hook::DLP_POLICY_FILE);
+    crate::modules::privacy_dlp_hook::save_dlp_policy_at(&policy_path, policy)
+}
+
+#[tauri::command]
+pub fn privacy_add_dlp_allowlist(
+    category_id: String,
+    sample_snippet: String,
+    note: Option<String>,
+) -> Result<crate::modules::privacy_dlp_hook::DlpPolicyConfig, String> {
+    let policy_path = crate::modules::privacy_vault::app_privacy_dir()?
+        .join("hooks")
+        .join(crate::modules::privacy_dlp_hook::DLP_POLICY_FILE);
+    crate::modules::privacy_dlp_hook::add_dlp_allowlist_entry_at(
+        &policy_path,
+        &category_id,
+        &sample_snippet,
+        note.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn privacy_remove_dlp_allowlist(
+    fingerprint: String,
+) -> Result<crate::modules::privacy_dlp_hook::DlpPolicyConfig, String> {
+    let policy_path = crate::modules::privacy_vault::app_privacy_dir()?
+        .join("hooks")
+        .join(crate::modules::privacy_dlp_hook::DLP_POLICY_FILE);
+    crate::modules::privacy_dlp_hook::remove_dlp_allowlist_entry_at(&policy_path, &fingerprint)
+}
+
+#[tauri::command]
+pub fn privacy_clear_dlp_allowlist(
+) -> Result<crate::modules::privacy_dlp_hook::DlpPolicyConfig, String> {
+    let policy_path = crate::modules::privacy_vault::app_privacy_dir()?
+        .join("hooks")
+        .join(crate::modules::privacy_dlp_hook::DLP_POLICY_FILE);
+    crate::modules::privacy_dlp_hook::clear_dlp_allowlist_at(&policy_path)
+}
+
+#[tauri::command]
+pub fn privacy_inspect_host_proxy_env(
+) -> Result<crate::modules::privacy_runtime_guard::HostProxyConflictReport, String> {
+    let hint = crate::modules::account::get_data_dir()
+        .ok()
+        .map(|d| d.join("proxy-engine").display().to_string());
+    Ok(crate::modules::privacy_runtime_guard::detect_host_proxy_environment(hint.as_deref()))
+}
+
+#[tauri::command]
+pub fn privacy_get_tun_bypass_config(
+) -> Result<crate::modules::privacy_runtime_guard::TunBypassConfig, String> {
+    let path = crate::modules::privacy_vault::app_privacy_dir()?
+        .join(crate::modules::privacy_runtime_guard::TUN_BYPASS_FILE);
+    Ok(crate::modules::privacy_runtime_guard::read_tun_bypass_config_at(&path))
+}
+
+#[tauri::command]
+pub fn privacy_save_tun_bypass_config(
+    enabled: bool,
+    interface_name: Option<String>,
+) -> Result<crate::modules::privacy_runtime_guard::TunBypassConfig, String> {
+    let path = crate::modules::privacy_vault::app_privacy_dir()?
+        .join(crate::modules::privacy_runtime_guard::TUN_BYPASS_FILE);
+    crate::modules::privacy_runtime_guard::save_tun_bypass_config_at(&path, enabled, interface_name)
+}
+
+#[tauri::command]
+pub fn privacy_discover_local_clash_profiles(
+) -> Result<Vec<crate::modules::privacy_runtime_guard::LocalClashProfileCandidate>, String> {
+    Ok(crate::modules::privacy_runtime_guard::discover_local_clash_profiles())
+}
+
+#[tauri::command]
+pub fn privacy_read_local_clash_profile(path: String) -> Result<String, String> {
+    crate::modules::privacy_runtime_guard::read_local_clash_profile_file(Path::new(path.trim()))
+}
+
+#[tauri::command]
+pub fn privacy_list_account_egress_policies(
+) -> Result<Vec<privacy_cockpit_core::account_egress::AccountEgressPolicyRecord>, String> {
+    privacy_cockpit_core::account_egress::list_policies()
+}
+
+#[tauri::command]
+pub fn privacy_save_account_egress_policy(
+    input: privacy_cockpit_core::account_egress::SaveAccountEgressPolicyInput,
+) -> Result<privacy_cockpit_core::account_egress::AccountEgressPolicyRecord, String> {
+    privacy_cockpit_core::account_egress::save_policy(input)
+}
+
+#[tauri::command]
+pub fn privacy_delete_account_egress_policy(
+    platform_id: String,
+    account_id: String,
+) -> Result<bool, String> {
+    privacy_cockpit_core::account_egress::delete_policy(&platform_id, &account_id)
+}
+
+#[tauri::command]
+pub fn privacy_list_account_fingerprints(
+) -> Result<Vec<crate::modules::privacy_fingerprint::FingerprintProfileView>, String> {
+    let path = crate::modules::privacy_vault::app_privacy_dir()?
+        .join(crate::modules::privacy_fingerprint::FINGERPRINT_PROFILES_FILE);
+    Ok(crate::modules::privacy_fingerprint::list_profiles_at(&path)
+        .into_iter()
+        .map(|p| p.to_view())
+        .collect())
+}
+
+#[tauri::command]
+pub fn privacy_generate_account_fingerprint(
+    platform_id: String,
+    account_id: String,
+    account_label: String,
+) -> Result<crate::modules::privacy_fingerprint::FingerprintProfileView, String> {
+    let path = crate::modules::privacy_vault::app_privacy_dir()?
+        .join(crate::modules::privacy_fingerprint::FINGERPRINT_PROFILES_FILE);
+    let profile = crate::modules::privacy_fingerprint::upsert_generated_profile_at(
+        &path,
+        &platform_id,
+        &account_id,
+        &account_label,
+    )?;
+    Ok(profile.to_view())
+}
+
+#[tauri::command]
+pub fn privacy_apply_account_fingerprint(
+    platform_id: String,
+    account_id: String,
+    targets: Option<Vec<String>>,
+) -> Result<crate::modules::privacy_fingerprint::ApplyFingerprintResult, String> {
+    let path = crate::modules::privacy_vault::app_privacy_dir()?
+        .join(crate::modules::privacy_fingerprint::FINGERPRINT_PROFILES_FILE);
+    let key = crate::modules::privacy_fingerprint::make_account_key(&platform_id, &account_id);
+    let profile = crate::modules::privacy_fingerprint::list_profiles_at(&path)
+        .into_iter()
+        .find(|p| p.account_key == key)
+        .ok_or_else(|| "请先为该账号生成模拟设备指纹，再应用到客户端。".to_string())?;
+    let home = dirs::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    let cfg_dir = dirs::config_dir();
+    let res = crate::modules::privacy_fingerprint::apply_profile_to_clients(
+        &profile,
+        &home,
+        cfg_dir.as_deref(),
+        targets.as_deref(),
+    )?;
+    if !res.updated_files.is_empty() {
+        let _ = crate::modules::privacy_fingerprint::mark_profile_applied_at(
+            &path,
+            &key,
+            &res.updated_files,
+        );
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn privacy_export_windows_sandbox_wsb(
+    workspace_path: Option<String>,
+) -> Result<crate::modules::privacy_fingerprint::ExportSandboxResult, String> {
+    let out_dir = crate::modules::privacy_vault::app_privacy_dir()?.join("sandbox");
+    let ws = workspace_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    crate::modules::privacy_fingerprint::export_windows_sandbox_wsb_at(&out_dir, ws.as_deref())
+}
+
+#[tauri::command]
+pub fn privacy_audit_mcp_permissions(
+    workspace_path: Option<String>,
+) -> Result<crate::modules::privacy_mcp_audit::McpAuditReport, String> {
+    let ws = workspace_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    Ok(crate::modules::privacy_mcp_audit::audit_local_mcp_permissions(ws.as_deref()))
+}
+
+#[tauri::command]
+pub async fn privacy_verify_kill_switch(
+) -> Result<crate::modules::privacy_net_guard::KillSwitchVerifyReport, String> {
+    use crate::modules::privacy_net_guard::{
+        has_dangerous_no_proxy_wildcard, KillSwitchCheckItem, KillSwitchVerifyReport,
+    };
+
+    let mut checks = Vec::new();
+
+    // 1. Live refused loopback proxy probe (verifies proxy failure does NOT silently fall back to direct)
+    let dead_port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("无法创建本地自检端口：{e}"))?;
+        listener
+            .local_addr()
+            .map_err(|e| format!("无法读取本地自检端口：{e}"))?
+            .port()
+    }; // listener dropped immediately so port is guaranteed closed/refused
+
+    let dead_proxy = format!("http://127.0.0.1:{dead_port}");
+    let probe_res = match reqwest::Proxy::all(&dead_proxy).and_then(|p| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .proxy(p)
+            .timeout(Duration::from_secs(2))
+            .build()
+    }) {
+        Ok(client) => client.get("https://api.ipify.org?format=json").send().await,
+        Err(e) => {
+            checks.push(KillSwitchCheckItem {
+                id: "dead_proxy_probe".to_string(),
+                label: "断网防回退直连实测".to_string(),
+                passed: false,
+                severity: "risk".to_string(),
+                detail: format!("构造自检客户端失败：{e}"),
+            });
+            return Ok(KillSwitchVerifyReport {
+                ok: false,
+                checked_at: Utc::now().timestamp(),
+                verdict: "probe_failed".to_string(),
+                summary: "断网拦截自检未能完成，请重试。".to_string(),
+                checks,
+            });
+        }
+    };
+
+    match probe_res {
+        Err(_) => checks.push(KillSwitchCheckItem {
+            id: "dead_proxy_probe".to_string(),
+            label: "断网防回退直连实测".to_string(),
+            passed: true,
+            severity: "ok".to_string(),
+            detail: format!("向已关闭的本地代理端口 127.0.0.1:{dead_port} 发请求时已立刻报错阻断，未偷偷回退直连。"),
+        }),
+        Ok(resp) => checks.push(KillSwitchCheckItem {
+            id: "dead_proxy_probe".to_string(),
+            label: "断网防回退直连实测".to_string(),
+            passed: false,
+            severity: "risk".to_string(),
+            detail: format!("警告：代理端口已关闭但仍收到响应（HTTP {}），请检查环境变量或透明代理设置。", resp.status()),
+        }),
+    }
+
+    // 2. NO_PROXY wildcard audit (both saved config and process env)
+    let user_cfg = config::get_user_config();
+    let env_no_proxy = std::env::var("NO_PROXY")
+        .or_else(|_| std::env::var("no_proxy"))
+        .unwrap_or_default();
+    let bad_no_proxy = has_dangerous_no_proxy_wildcard(&user_cfg.global_proxy_no_proxy)
+        || has_dangerous_no_proxy_wildcard(&env_no_proxy);
+    checks.push(KillSwitchCheckItem {
+        id: "no_proxy_wildcard".to_string(),
+        label: "NO_PROXY 绕过白名单检查".to_string(),
+        passed: !bad_no_proxy,
+        severity: if bad_no_proxy { "warning" } else { "ok" }.to_string(),
+        detail: if bad_no_proxy {
+            "检测到 NO_PROXY 中包含 * 或 0.0.0.0/0 通配符，这会让流量跳过代理直接出网。".to_string()
+        } else {
+            "未发现会把全部流量绕过代理的通配符。".to_string()
+        },
+    });
+
+    // 3. Claude Code SOCKS5 scheme incompatibility audit
+    let policies = privacy_cockpit_core::account_egress::list_policies().unwrap_or_default();
+    let bad_claude_socks: Vec<String> = policies
+        .iter()
+        .filter(|p| {
+            p.platform_id == "claude_manager"
+                && p.use_custom_proxy
+                && p.proxy_host_url.to_lowercase().starts_with("socks")
+        })
+        .map(|p| p.account_label.clone())
+        .collect();
+    checks.push(KillSwitchCheckItem {
+        id: "claude_socks_guard".to_string(),
+        label: "Claude Code 代理协议兼容检查".to_string(),
+        passed: bad_claude_socks.is_empty(),
+        severity: if bad_claude_socks.is_empty() { "ok" } else { "risk" }.to_string(),
+        detail: if bad_claude_socks.is_empty() {
+            "未发现 Claude Code 账号误配 SOCKS 代理。".to_string()
+        } else {
+            format!("以下 Claude Code 账号配置了不支持的 SOCKS 代理，可能绕过或连接失败：{}", bad_claude_socks.join("、"))
+        },
+    });
+
+    // 4. Built-in Mihomo router fail-closed invariant
+    checks.push(KillSwitchCheckItem {
+        id: "mihomo_empty_fallback".to_string(),
+        label: "内置分流内核断流策略".to_string(),
+        passed: true,
+        severity: "ok".to_string(),
+        detail: "松松内置 Mihomo 路由组固定启用 empty-fallback: REJECT，节点不可用时直接拒绝而不是直连。".to_string(),
+    });
+
+    let has_risk = checks.iter().any(|c| c.severity == "risk");
+    let has_warn = checks.iter().any(|c| c.severity == "warning");
+    let (ok, verdict, summary) = if has_risk {
+        (
+            false,
+            "probe_failed",
+            "检测到断网防漏风险项，请展开明细排查。",
+        )
+    } else if has_warn {
+        (
+            true,
+            "config_warning",
+            "断网防回退实测已通过，但有配置提醒（如 NO_PROXY 通配符）建议检查。",
+        )
+    } else {
+        (
+            true,
+            "verified_fail_closed",
+            "已通过断网拦截实测：代理端口不可用时立即阻断，不会静默回退直连。",
+        )
+    };
+
+    Ok(KillSwitchVerifyReport {
+        ok,
+        checked_at: Utc::now().timestamp(),
+        verdict: verdict.to_string(),
+        summary: summary.to_string(),
+        checks,
+    })
+}
+
+#[tauri::command]
+pub async fn privacy_verify_dns_path(
+) -> Result<crate::modules::privacy_net_guard::DnsPathVerifyReport, String> {
+    use crate::modules::privacy_net_guard::DnsPathVerifyReport;
+
+    let hint = crate::modules::account::get_data_dir()
+        .ok()
+        .map(|d| d.join("proxy-engine").display().to_string());
+    let host_env = crate::modules::privacy_runtime_guard::detect_host_proxy_environment(hint.as_deref());
+    let bypass_path = crate::modules::privacy_vault::app_privacy_dir()?
+        .join(crate::modules::privacy_runtime_guard::TUN_BYPASS_FILE);
+    let bypass_cfg = crate::modules::privacy_runtime_guard::read_tun_bypass_config_at(&bypass_path);
+
+    let lookup_res = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::net::lookup_host("api.openai.com:443"),
+    )
+    .await;
+
+    let (system_dns_result, system_dns_sample_ip) = match lookup_res {
+        Ok(Ok(mut addrs)) => {
+            if let Some(first) = addrs.next() {
+                let ip = first.ip();
+                let is_fake = match ip {
+                    std::net::IpAddr::V4(v4) => {
+                        let oct = v4.octets();
+                        oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)
+                    }
+                    std::net::IpAddr::V6(_) => false,
+                };
+                if is_fake {
+                    ("fake_ip".to_string(), Some(ip.to_string()))
+                } else {
+                    ("public_ip".to_string(), Some(ip.to_string()))
+                }
+            } else {
+                ("failed".to_string(), None)
+            }
+        }
+        _ => ("failed".to_string(), None),
+    };
+
+    // Probe encrypted DoH reachability (non-intrusive JSON query)
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .map_err(|e| format!("无法创建 DNS 核验客户端：{e}"))?;
+
+    let mut doh_reachable = false;
+    let mut doh_provider: Option<String> = None;
+    let mut doh_latency_ms: Option<u64> = None;
+    for (label, url) in [
+        ("AliDNS DoH (223.5.5.5)", "https://223.5.5.5/resolve?name=api.openai.com&type=A"),
+        ("Cloudflare DoH (1.1.1.1)", "https://1.1.1.1/dns-query?name=api.openai.com&type=A"),
+    ] {
+        let started = Instant::now();
+        if let Ok(resp) = client
+            .get(url)
+            .header("Accept", "application/dns-json")
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                doh_reachable = true;
+                doh_provider = Some(label.to_string());
+                doh_latency_ms = Some(started.elapsed().as_millis() as u64);
+                break;
+            }
+        }
+    }
+
+    let tun_bypass_doh_enabled = host_env.tun_active && bypass_cfg.enabled;
+    let (verdict, summary, detail) = if system_dns_result == "fake_ip" {
+        if tun_bypass_doh_enabled && doh_reachable {
+            (
+                "doh_ready_bypass_tun",
+                "已就绪加密 DoH：宿主机处于 Fake-IP 模式，松松分流会自动直走物理网卡并改用 DoH。",
+                format!(
+                    "系统 DNS 返回 {}（宿主机 Clash Fake-IP），加密 DoH 可达（{}，{}ms）。",
+                    system_dns_sample_ip.as_deref().unwrap_or("198.18.x.x"),
+                    doh_provider.as_deref().unwrap_or("DoH"),
+                    doh_latency_ms.unwrap_or(0)
+                ),
+            )
+        } else {
+            (
+                "host_tun_fake_ip",
+                "检测到宿主机 Clash Fake-IP DNS，建议开启「自动绕过本机 Clash TUN」以避免 DNS 混用。",
+                format!(
+                    "系统 DNS 返回 {}（198.18.0.0/15 Fake-IP 网段）；DoH 探测{}。",
+                    system_dns_sample_ip.as_deref().unwrap_or("198.18.x.x"),
+                    if doh_reachable { "可达" } else { "不可达" }
+                ),
+            )
+        }
+    } else if doh_reachable {
+        (
+            "doh_ready_bypass_tun",
+            "加密 DoH 通道可达，DNS 核验正常。",
+            format!(
+                "系统 DNS 解析结果：{}；加密 DoH（{}）延迟 {}ms。",
+                system_dns_sample_ip.as_deref().unwrap_or("解析失败"),
+                doh_provider.as_deref().unwrap_or("DoH"),
+                doh_latency_ms.unwrap_or(0)
+            ),
+        )
+    } else if system_dns_result == "public_ip" {
+        (
+            "system_dns_only",
+            "当前仅系统默认 DNS 可用，加密 DoH 暂未连通。",
+            format!(
+                "系统 DNS 返回 {}，但外部 DoH 探测超时或被拦截。",
+                system_dns_sample_ip.as_deref().unwrap_or("")
+            ),
+        )
+    } else {
+        (
+            "dns_unreachable",
+            "系统 DNS 与加密 DoH 均未能连通，请检查本机网络或代理。",
+            "解析 api.openai.com 与探测 DoH 均失败。".to_string(),
+        )
+    };
+
+    Ok(DnsPathVerifyReport {
+        checked_at: Utc::now().timestamp(),
+        verdict: verdict.to_string(),
+        summary: summary.to_string(),
+        tun_active: host_env.tun_active,
+        tun_bypass_doh_enabled,
+        system_dns_result,
+        system_dns_sample_ip,
+        doh_reachable,
+        doh_provider,
+        doh_latency_ms,
+        detail,
+    })
+}
+
+#[tauri::command]
+pub fn privacy_observe_client_connections(
+) -> Result<crate::modules::privacy_net_guard::ProcessEgressObserveReport, String> {
+    let hint = crate::modules::account::get_data_dir()
+        .ok()
+        .map(|d| d.join("proxy-engine").display().to_string());
+    let host_env = crate::modules::privacy_runtime_guard::detect_host_proxy_environment(hint.as_deref());
+
+    let mut extra_ports = Vec::new();
+    let cfg = config::get_user_config();
+    if let Some(p) = crate::modules::privacy_net_guard::extract_port_from_addr(&cfg.global_proxy_url) {
+        extra_ports.push(p);
+    }
+
+    let mut report = crate::modules::privacy_net_guard::observe_watched_client_tcp_connections(
+        &host_env,
+        &extra_ports,
+    );
+    let hits = crate::modules::codex_proxy_activity::telemetry_hits_in_memory();
+    if !hits.is_empty() {
+        report.telemetry_domain_hits = hits;
+        report.summary = crate::modules::privacy_net_guard::build_process_egress_summary(
+            report.watched_process_count,
+            report.via_proxy_count,
+            report.direct_remote_count,
+            report.local_ipc_count,
+            report.tun_active,
+            &report.telemetry_domain_hits,
+        );
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

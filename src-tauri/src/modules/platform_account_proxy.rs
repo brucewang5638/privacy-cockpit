@@ -265,6 +265,12 @@ pub(crate) async fn load_route(route_id: &str) -> Result<CodexAccount, String> {
 }
 
 pub(crate) async fn url(platform: &str, id: &str) -> Result<Option<String>, String> {
+    // Privacy Control per-account egress policies take precedence over legacy relay pools.
+    if let Some(proxy_url) =
+        privacy_cockpit_core::account_egress::resolve_effective_proxy_url(platform, id)
+    {
+        return Ok(Some(proxy_url));
+    }
     if !PLATFORMS.contains(&platform) {
         return Ok(None);
     }

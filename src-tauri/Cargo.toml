@@ -26,6 +26,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 tokio = { version = "1", features = ["test-util"] }
 
 [dependencies]
+privacy-cockpit-core = { path = "../crates/privacy-cockpit-core" }
 # Inspect reqwest's typed HTTP/2 keepalive failures without parsing error text.
 hyper = { version = "1", features = ["client", "http2"] }
 tempfile = "3"

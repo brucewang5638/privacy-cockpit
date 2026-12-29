@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { PlatformId } from '../types/platform';
 import type { NetworkPolicyMode } from '../services/privacyStatusModel';
+import { isTauriRuntime, listAccountEgressPolicies } from '../services/privacyShieldService';
 
 export interface AccountPrivacyProfile {
   accountKey: string;
@@ -116,6 +117,7 @@ export function auditAccountEgressConsistency(
 
 interface AccountPrivacyState {
   profiles: Record<string, AccountPrivacyProfile>;
+  hydrateFromBackend: () => Promise<void>;
   ensureProfile: (platformId: PlatformId, accountId: string, accountLabel: string) => AccountPrivacyProfile;
   updateProfile: (
     platformId: PlatformId,
@@ -141,6 +143,43 @@ interface AccountPrivacyState {
 
 export const useAccountPrivacyStore = create<AccountPrivacyState>((set, get) => ({
   profiles: loadProfiles(),
+  hydrateFromBackend: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const records = await listAccountEgressPolicies();
+      if (!Array.isArray(records) || records.length === 0) return;
+      const merged = { ...get().profiles };
+      for (const rec of records) {
+        const pid = rec.platformId as PlatformId;
+        const key = makeAccountPrivacyKey(pid, rec.accountId);
+        const existing = merged[key];
+        const policy: NetworkPolicyMode =
+          rec.networkPolicy === 'dedicated_egress' ? 'dedicated_egress' : 'standard';
+        merged[key] = {
+          accountKey: key,
+          platformId: pid,
+          accountId: rec.accountId,
+          accountLabel: rec.accountLabel || existing?.accountLabel || rec.accountId,
+          networkPolicy: policy,
+          useCustomProxy: Boolean(rec.useCustomProxy),
+          // Prefer scrubbed host URL (never exposes raw credentials in UI state).
+          proxyUrl: rec.hasCredentials ? rec.proxyUrlMasked : rec.proxyHostUrl || existing?.proxyUrl || '',
+          lastTestedIp: rec.lastTestedIp ?? existing?.lastTestedIp,
+          lastTestedLatencyMs: existing?.lastTestedLatencyMs,
+          lastTestOk: rec.lastTestedIp ? true : existing?.lastTestOk,
+          lastTestError: existing?.lastTestError,
+          lastTestedAt: rec.lastTestedAt ?? existing?.lastTestedAt,
+          clientConnectionVerified: existing?.clientConnectionVerified ?? false,
+          telemetryBlocked: existing?.telemetryBlocked ?? true,
+          updatedAt: rec.updatedAt || Date.now(),
+        };
+      }
+      saveProfiles(merged);
+      set({ profiles: merged });
+    } catch {
+      // Keep existing profiles if backend hydration fails temporarily.
+    }
+  },
   ensureProfile: (platformId, accountId, accountLabel) => {
     const key = makeAccountPrivacyKey(platformId, accountId);
     const existing = get().profiles[key];
