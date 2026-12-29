@@ -317,10 +317,12 @@ fn get_shared_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+#[allow(dead_code)]
 fn get_cache_path() -> Result<PathBuf, String> {
     Ok(get_shared_dir()?.join(ANNOUNCEMENT_CACHE_FILE))
 }
 
+#[allow(dead_code)]
 fn get_force_refresh_attempts_path() -> Result<PathBuf, String> {
     Ok(get_shared_dir()?.join(ANNOUNCEMENT_FORCE_REFRESH_ATTEMPTS_FILE))
 }
@@ -333,6 +335,7 @@ fn get_local_override_path() -> Result<PathBuf, String> {
     Ok(get_shared_dir()?.join(ANNOUNCEMENT_LOCAL_OVERRIDE_FILE))
 }
 
+#[allow(dead_code)]
 fn get_workspace_announcement_path() -> Option<PathBuf> {
     if !cfg!(debug_assertions) {
         return None;
@@ -362,16 +365,11 @@ fn load_local_announcements() -> Result<Option<AnnouncementResponse>, String> {
         return parse_announcement_file(&local_override).map(Some);
     }
 
-    if let Some(workspace_path) = get_workspace_announcement_path() {
-        if workspace_path.exists() {
-            logger::log_info("[Announcement] 使用工作区公告文件 announcements.json");
-            return parse_announcement_file(&workspace_path).map(Some);
-        }
-    }
-
+    // Never auto-load the upstream workspace announcements.json (contains upstream ads/sponsors).
     Ok(None)
 }
 
+#[allow(dead_code)]
 fn load_cache() -> Result<Option<AnnouncementCache>, String> {
     let path = get_cache_path()?;
     if !path.exists() {

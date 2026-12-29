@@ -221,13 +221,17 @@ mod tests {
         fs::create_dir(root.join("scripts")).unwrap();
         let first = load(root, &doc).unwrap();
         assert!(Arc::ptr_eq(&first, &load(root, &doc).unwrap()));
+        // Advance filesystem mtime ticks on coarse ext4/overlayfs runners.
+        std::thread::sleep(std::time::Duration::from_millis(25));
         let child = root.join("scripts/task.py");
         fs::write(&child, "old").unwrap();
         let added = load(root, &doc).unwrap();
         assert_eq!(added.count, 2);
         assert_ne!(first.hash, added.hash);
+        std::thread::sleep(std::time::Duration::from_millis(25));
         fs::write(&child, "updated").unwrap();
         assert_ne!(added.hash, load(root, &doc).unwrap().hash);
+        std::thread::sleep(std::time::Duration::from_millis(25));
         fs::remove_file(&child).unwrap();
         assert_eq!(first.hash, load(root, &doc).unwrap().hash);
         fs::remove_file(&doc).unwrap();

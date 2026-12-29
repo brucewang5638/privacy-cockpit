@@ -208,10 +208,21 @@ jobs:
           cargo test --locked --package cockpit-core
           cargo test --locked --package cockpit-cli --test codex_local
 
-      - name: "🧪 Full Privacy Cockpit Rust library tests"
+      - name: "🧪 Full Privacy Cockpit Rust library tests (Linux)"
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           cargo test --locked --package cockpit-tools --lib -- --test-threads=2
+
+      - name: "🧪 Privacy Cockpit & Windows-native Rust library tests"
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo test --locked --package cockpit-tools --lib -- \
+            privacy_ agent_data_manager vault_migration data_paths external_import \
+            announcement remote_config codex_model_catalog update_checker \
+            wsl_service account_storage_tests interrupted_detail_delete \
+            --test-threads=2
 
       - name: "🧪 Reset credit harness tests"
         if: matrix.platform == 'ubuntu-22.04'

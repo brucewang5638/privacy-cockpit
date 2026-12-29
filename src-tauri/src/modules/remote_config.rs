@@ -210,16 +210,11 @@ fn load_local_remote_config() -> Result<Option<RemoteConfigPayload>, String> {
         return parse_remote_config_file(&local_override).map(Some);
     }
 
-    if let Some(workspace_path) = get_workspace_remote_config_path() {
-        if workspace_path.exists() {
-            logger::log_info("[RemoteConfig] 使用工作区远端配置文件 remote-config.json");
-            return parse_remote_config_file(&workspace_path).map(Some);
-        }
-    }
-
+    // Never auto-load the upstream workspace remote-config.json.
     Ok(None)
 }
 
+#[allow(dead_code)]
 fn load_cache() -> Result<Option<RemoteConfigCache>, String> {
     let path = get_cache_path()?;
     if !path.exists() {
@@ -252,6 +247,7 @@ fn load_cache() -> Result<Option<RemoteConfigCache>, String> {
     Ok(None)
 }
 
+#[allow(dead_code)]
 fn save_cache(payload: &RemoteConfigPayload) -> Result<(), String> {
     let cache = RemoteConfigCache {
         time: Utc::now().timestamp_millis(),

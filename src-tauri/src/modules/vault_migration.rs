@@ -1744,6 +1744,7 @@ mod tests {
         assert_eq!(preview.providers[2].status, "conflict");
     }
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn cc_switch_import_is_idempotent_respects_key_auth_and_uses_dpapi_vault() {
         let dir = tempfile::tempdir().unwrap();
