@@ -181,6 +181,57 @@
   color: var(--dt-accent);
 }
 
+.ss-update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--dt-border-strong);
+  background: var(--dt-selected);
+  color: var(--dt-accent);
+  font-family: var(--dt-font);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.ss-update-pill:hover:not(:disabled) {
+  filter: brightness(0.97);
+}
+
+.ss-update-pill:disabled {
+  opacity: 0.8;
+  cursor: default;
+}
+
+.ss-update-pill[data-state="ready"] {
+  border-color: color-mix(in srgb, var(--dt-ok) 45%, var(--dt-border));
+  background: color-mix(in srgb, var(--dt-ok) 14%, var(--dt-surface));
+  color: var(--dt-ok);
+}
+
+.ss-update-pill[data-state="downloading"],
+.ss-update-pill[data-state="installing"] {
+  border-color: color-mix(in srgb, var(--dt-accent) 45%, var(--dt-border));
+  background: color-mix(in srgb, var(--dt-accent) 12%, var(--dt-surface));
+  color: var(--dt-accent);
+}
+
+@keyframes ss-update-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ss-update-spin {
+  animation: ss-update-spin 1s linear infinite;
+}
+
 .ss-drawer-fold-btn {
   width: 100%;
   display: flex;

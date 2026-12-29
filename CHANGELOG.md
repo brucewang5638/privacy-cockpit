@@ -10,6 +10,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-29
+
+### Added
+
+- Enabled independently signed Privacy Cockpit auto-updates with a dedicated minisign public key, GitHub Releases updater endpoint (`latest-{{target}}.json`), and signed Windows x64 MSI/NSIS release artifacts with checksums.
+- Auto-updates now prompt immediately and download in the background by default: startup and hourly checks pop up the update dialog with release notes as soon as a newer version is found, keep downloading in the background when dismissed, show live progress in the titlebar pill, and offer one-click restart when ready.
+- Added a Software Updates section in Settings with manual check, auto-check toggle, background auto-download toggle, prompt toggle, skipped-version reset, and dynamic app version display.
+- Added a "Check for Software Updates" shortcut to the `Ctrl+K` command palette.
+
 ### Security & Isolation
 
 - Rebranded Privacy Cockpit (`隐私工作台`) with independent app identifier `io.github.brucewang5638.privacycockpit`, isolated data directories (`~/.privacy_cockpit`, `~/.privacy_cockpit_dev`), isolated DPAPI vault directories (`%LOCALAPPDATA%\privacy-cockpit`, `%LOCALAPPDATA%\privacy-cockpit-dev`), and deep-link scheme `privacy-cockpit://`.
@@ -18,9 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Protected `.bak` backups, `worktrees`, `backups`, vaults, and upstream `~/.cockpit_tools` data from cleanup.
 - Streamlined GitHub Actions to Windows x64 + Linux x64 daily checks and added an independent Windows x64 draft release pipeline.
 
-## [1.7.1] - 2026-12-27
-
-### Added
+### Baseline (1.7.1) Changes
 
 - Choose Classic or Modern in a one-time dialog after upgrading. Classic brings back the dashboard, the original sidebar and individual buttons on account cards. Upgrades from versions before 1.7 default to Classic. Existing 1.7.0 users and new installations start in Modern. Both layouts share accounts, settings and Antigravity session usage. Switch anytime in Settings → Appearance → Interface layout. The app remembers your choice.
 - Pin, hide or reorder shortcuts in More. Each platform and view remembers its own layout. Customize launch previews, account cards and lists, model providers, API Service, instances, sessions, wake-up tasks, proxy resources and custom skins. Turn off automatic filling to show only primary actions and pinned shortcuts.

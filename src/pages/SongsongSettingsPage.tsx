@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
-import { BookOpen, Download, ScrollText, Trash2, Upload, X } from 'lucide-react';
+import { BookOpen, Download, RefreshCw, ScrollText, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import type { UpdateAction } from '../types/updater';
 import { changeLanguage, getCurrentLanguage } from '../i18n';
 import { getMascotQuiet, setMascotQuiet } from '../components/mascot/mascotStore';
 import { getGlobalProxyConfig, isTauriRuntime } from '../services/privacyShieldService';
@@ -16,7 +18,23 @@ import './SongsongSettingsPage.css';
 interface SongsongSettingsPageProps {
   onOpenGuide: () => void;
   onOpenLogViewer: () => void;
+  updateAction?: UpdateAction;
+  onOpenUpdateModal?: () => void;
 }
+
+interface UpdateSettingsState {
+  auto_check: boolean;
+  auto_install: boolean;
+  remind_on_update: boolean;
+  skipped_version: string;
+}
+
+const DEFAULT_UPDATE_SETTINGS: UpdateSettingsState = {
+  auto_check: true,
+  auto_install: true,
+  remind_on_update: true,
+  skipped_version: '',
+};
 
 interface GeneralPathsConfig {
   codex_app_path: string;
@@ -48,6 +66,8 @@ const PATH_FIELDS: Array<{ key: keyof GeneralPathsConfig; label: string; placeho
 export function SongsongSettingsPage({
   onOpenGuide,
   onOpenLogViewer,
+  updateAction,
+  onOpenUpdateModal,
 }: SongsongSettingsPageProps) {
   const [config, setConfig] = useState<GeneralPathsConfig>(DEFAULT_PATHS);
   const [lang, setLang] = useState<'zh-cn' | 'en'>(() =>
@@ -56,6 +76,11 @@ export function SongsongSettingsPage({
   const [quiet, setQuiet] = useState<boolean>(getMascotQuiet);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [appVersion, setAppVersion] = useState('1.7.1');
+  const [updateSettings, setUpdateSettings] = useState<UpdateSettingsState>(DEFAULT_UPDATE_SETTINGS);
+  const [updateSaving, setUpdateSaving] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckStatus, setUpdateCheckStatus] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const basicUsageStatsEnabled = useSelfPrivacyStore((s) => s.basicUsageStatsEnabled);
@@ -116,6 +141,109 @@ export function SongsongSettingsPage({
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void getVersion()
+      .then((v) => {
+        if (v) setAppVersion(v);
+      })
+      .catch(() => {});
+    void invoke<Partial<UpdateSettingsState>>('get_update_settings')
+      .then((res) => {
+        if (!res) return;
+        setUpdateSettings({
+          auto_check: res.auto_check ?? true,
+          auto_install: res.auto_install ?? true,
+          remind_on_update: res.remind_on_update ?? true,
+          skipped_version: (res.skipped_version ?? '').trim(),
+        });
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const handleStarted = () => {
+      setCheckingUpdate(true);
+      setUpdateCheckStatus('正在检查更新…');
+    };
+    const handleFinished = (event: Event) => {
+      setCheckingUpdate(false);
+      const detail = (event as CustomEvent<{
+        status?: 'has_update' | 'up_to_date' | 'failed';
+        latestVersion?: string;
+        error?: string;
+      }>).detail;
+      if (detail?.status === 'has_update' && detail.latestVersion) {
+        setUpdateCheckStatus(`发现新版本 v${detail.latestVersion}`);
+      } else if (detail?.status === 'up_to_date') {
+        setUpdateCheckStatus('当前已是最新版本');
+      } else if (detail?.status === 'failed') {
+        setUpdateCheckStatus(detail.error ? `检查失败：${detail.error}` : '检查更新失败，请稍后重试');
+      }
+    };
+    window.addEventListener('update-check-started', handleStarted as EventListener);
+    window.addEventListener('update-check-finished', handleFinished as EventListener);
+    return () => {
+      window.removeEventListener('update-check-started', handleStarted as EventListener);
+      window.removeEventListener('update-check-finished', handleFinished as EventListener);
+    };
+  }, []);
+
+  const patchUpdatePref = async (patch: {
+    autoCheck?: boolean;
+    autoInstall?: boolean;
+    remindOnUpdate?: boolean;
+    skippedVersion?: string;
+  }) => {
+    setUpdateSaving(true);
+    try {
+      const updated = await invoke<UpdateSettingsState>('patch_update_settings', patch);
+      setUpdateSettings({
+        auto_check: updated.auto_check ?? true,
+        auto_install: updated.auto_install ?? true,
+        remind_on_update: updated.remind_on_update ?? true,
+        skipped_version: (updated.skipped_version ?? '').trim(),
+      });
+      if (patch.remindOnUpdate !== undefined) {
+        window.dispatchEvent(
+          new CustomEvent('update-reminder-changed', {
+            detail: { enabled: updated.remind_on_update },
+          }),
+        );
+      }
+    } catch (err) {
+      setNotice({ text: `更新设置保存失败：${String(err)}`, error: true });
+    } finally {
+      setUpdateSaving(false);
+    }
+  };
+
+  const handleManualCheckUpdate = () => {
+    if (updateAction && (updateAction.state === 'ready' || updateAction.state === 'downloading')) {
+      onOpenUpdateModal?.();
+      return;
+    }
+    setCheckingUpdate(true);
+    setUpdateCheckStatus('正在检查更新…');
+    window.dispatchEvent(new CustomEvent('update-check-requested', { detail: { source: 'manual' } }));
+  };
+
+  const updateStatusLabel = (() => {
+    if (updateAction?.state === 'ready') {
+      return `v${updateAction.version ?? ''} 已就绪，可重启更新`;
+    }
+    if (updateAction?.state === 'downloading') {
+      return `正在后台下载 v${updateAction.version ?? ''}（${Math.max(0, Math.min(100, Math.round(updateAction.progress)))}%）`;
+    }
+    if (updateAction?.state === 'installing' || updateAction?.state === 'authorizing') {
+      return '正在安装更新…';
+    }
+    if (updateAction?.state === 'available' && updateAction.version) {
+      return `发现新版本 v${updateAction.version}`;
+    }
+    return updateCheckStatus || `当前版本 v${appVersion}`;
+  })();
 
   const handleSavePaths = async () => {
     setSaving(true);
@@ -466,7 +594,115 @@ export function SongsongSettingsPage({
           </div>
         </section>
 
-        {/* Section 3: Config Export & About */}
+        {/* Section 4: Software Updates */}
+        <section className="dt-section">
+          <div className="dt-section-head">
+            <h2 className="dt-section-label">软件更新</h2>
+          </div>
+          <div className="dt-group">
+            <div className="dt-row">
+              <div className="dt-row-info">
+                <span className="dt-row-label">版本检查</span>
+                <span className="dt-row-desc">{updateStatusLabel}</span>
+              </div>
+              <div className="dt-row-control">
+                {updateAction?.state === 'available' && onOpenUpdateModal && (
+                  <button type="button" className="dt-btn" onClick={onOpenUpdateModal}>
+                    <span>查看更新</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="dt-btn-primary"
+                  disabled={checkingUpdate || updateAction?.state === 'installing'}
+                  onClick={handleManualCheckUpdate}
+                >
+                  {updateAction?.state === 'ready' ? (
+                    <Sparkles size={13} />
+                  ) : (
+                    <RefreshCw size={13} className={checkingUpdate || updateAction?.state === 'downloading' ? 'ss-update-spin' : undefined} />
+                  )}
+                  <span>
+                    {updateAction?.state === 'ready'
+                      ? '立即重启'
+                      : updateAction?.state === 'downloading'
+                        ? '查看进度'
+                        : checkingUpdate
+                          ? '检查中…'
+                          : '检查更新'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="dt-row">
+              <div className="dt-row-info">
+                <span className="dt-row-label">自动检查更新</span>
+                <span className="dt-row-desc">启动时及每小时检查一次 Privacy Cockpit 官方 Release。</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={updateSettings.auto_check}
+                aria-label="自动检查更新"
+                disabled={updateSaving}
+                className="dt-switch"
+                onClick={() => void patchUpdatePref({ autoCheck: !updateSettings.auto_check })}
+              />
+            </div>
+
+            <div className="dt-row">
+              <div className="dt-row-info">
+                <span className="dt-row-label">后台默认自动下载更新</span>
+                <span className="dt-row-desc">发现新版本时自动在后台静默下载安装包，下载完成后一键重启更新。</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={updateSettings.auto_install}
+                aria-label="后台默认自动下载更新"
+                disabled={updateSaving}
+                className="dt-switch"
+                onClick={() => void patchUpdatePref({ autoInstall: !updateSettings.auto_install })}
+              />
+            </div>
+
+            <div className="dt-row">
+              <div className="dt-row-info">
+                <span className="dt-row-label">发现新版本时弹窗提醒</span>
+                <span className="dt-row-desc">识别到可更新版本后立即弹出更新提示与更新日志，关闭后后台继续下载。</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={updateSettings.remind_on_update}
+                aria-label="发现新版本时弹窗提醒"
+                disabled={updateSaving}
+                className="dt-switch"
+                onClick={() => void patchUpdatePref({ remindOnUpdate: !updateSettings.remind_on_update })}
+              />
+            </div>
+
+            {updateSettings.skipped_version && (
+              <div className="dt-row">
+                <div className="dt-row-info">
+                  <span className="dt-row-label">已跳过版本</span>
+                  <span className="dt-row-desc">当前已跳过 v{updateSettings.skipped_version} 的自动提醒。</span>
+                </div>
+                <button
+                  type="button"
+                  className="dt-btn"
+                  disabled={updateSaving}
+                  onClick={() => void patchUpdatePref({ skippedVersion: '' })}
+                >
+                  恢复提醒
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Section 5: Config Export & About */}
         <section className="dt-section">
           <div className="dt-section-head">
             <h2 className="dt-section-label">备份与关于</h2>
@@ -520,7 +756,7 @@ export function SongsongSettingsPage({
                 <span className="dt-row-label">关于松松工作台</span>
                 <span className="dt-row-desc">纯本地桌面客户端 · 绝不篡改 Windows MachineGuid 或物理网卡 MAC。</span>
               </div>
-              <span className="dt-tag">v1.7.1 精简版</span>
+              <span className="dt-tag">v{appVersion} 精简版</span>
             </div>
           </div>
         </section>

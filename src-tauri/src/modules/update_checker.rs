@@ -7,6 +7,7 @@ const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_CHECK_INTERVAL_HOURS: u64 = 1;
 const LEGACY_DEFAULT_CHECK_INTERVAL_HOURS: u64 = 24;
 const LEGACY_PREVIOUS_DEFAULT_CHECK_INTERVAL_HOURS: u64 = 6;
+const CURRENT_UPDATE_SETTINGS_SCHEMA_VERSION: u32 = 1;
 #[path = "update_checker_local.rs"]
 mod local;
 pub use local::{
@@ -22,11 +23,12 @@ fn update_settings_lock() -> &'static Mutex<()> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateSettings {
+    #[serde(default = "default_auto_check")]
     pub auto_check: bool,
     pub last_check_time: u64,
     #[serde(default = "default_check_interval")]
     pub check_interval_hours: u64,
-    #[serde(default)]
+    #[serde(default = "default_auto_install")]
     pub auto_install: bool,
     #[serde(default)]
     pub last_run_version: String,
@@ -34,6 +36,16 @@ pub struct UpdateSettings {
     pub remind_on_update: bool,
     #[serde(default)]
     pub skipped_version: String,
+    #[serde(default)]
+    pub settings_version: u32,
+}
+
+fn default_auto_check() -> bool {
+    true
+}
+
+fn default_auto_install() -> bool {
+    true
 }
 
 fn default_check_interval() -> u64 {
@@ -47,16 +59,35 @@ fn default_remind_on_update() -> bool {
 impl Default for UpdateSettings {
     fn default() -> Self {
         Self {
-            // Independent release signing & updater endpoint are disabled until Step 3/P2 completes.
-            auto_check: false,
+            auto_check: true,
             last_check_time: 0,
             check_interval_hours: DEFAULT_CHECK_INTERVAL_HOURS,
-            auto_install: false,
+            auto_install: true,
             last_run_version: String::new(),
             remind_on_update: true,
             skipped_version: String::new(),
+            settings_version: CURRENT_UPDATE_SETTINGS_SCHEMA_VERSION,
         }
     }
+}
+
+fn migrate_update_settings(settings: &mut UpdateSettings) -> bool {
+    let mut should_persist = false;
+    if settings.settings_version < CURRENT_UPDATE_SETTINGS_SCHEMA_VERSION {
+        settings.auto_check = true;
+        settings.auto_install = true;
+        settings.remind_on_update = true;
+        settings.settings_version = CURRENT_UPDATE_SETTINGS_SCHEMA_VERSION;
+        should_persist = true;
+    }
+    if settings.check_interval_hours == 0
+        || settings.check_interval_hours == LEGACY_DEFAULT_CHECK_INTERVAL_HOURS
+        || settings.check_interval_hours == LEGACY_PREVIOUS_DEFAULT_CHECK_INTERVAL_HOURS
+    {
+        settings.check_interval_hours = DEFAULT_CHECK_INTERVAL_HOURS;
+        should_persist = true;
+    }
+    should_persist
 }
 
 /// Version jump info returned when app was updated since last run
@@ -235,16 +266,7 @@ fn load_update_settings_unlocked() -> Result<UpdateSettings, String> {
         }
     };
 
-    let mut should_persist = false;
-    if settings.check_interval_hours == 0
-        || settings.check_interval_hours == LEGACY_DEFAULT_CHECK_INTERVAL_HOURS
-        || settings.check_interval_hours == LEGACY_PREVIOUS_DEFAULT_CHECK_INTERVAL_HOURS
-    {
-        settings.check_interval_hours = DEFAULT_CHECK_INTERVAL_HOURS;
-        should_persist = true;
-    }
-
-    if should_persist {
+    if migrate_update_settings(&mut settings) {
         let _ = save_update_settings_unlocked(&settings);
     }
 
@@ -333,4 +355,59 @@ pub fn check_version_jump() -> Result<Option<VersionJumpInfo>, String> {
         current_version: current,
         language: super::config::get_user_config().language,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_update_settings_enable_prompt_and_background_download() {
+        let defaults = UpdateSettings::default();
+        assert!(defaults.auto_check);
+        assert!(defaults.auto_install);
+        assert!(defaults.remind_on_update);
+        assert_eq!(defaults.settings_version, CURRENT_UPDATE_SETTINGS_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn legacy_update_settings_migrate_once_to_auto_check_and_download() {
+        let raw = r#"{
+            "auto_check": false,
+            "last_check_time": 123,
+            "check_interval_hours": 24,
+            "auto_install": false,
+            "last_run_version": "1.7.1",
+            "remind_on_update": false,
+            "skipped_version": ""
+        }"#;
+        let mut settings: UpdateSettings = serde_json::from_str(raw).unwrap();
+        assert_eq!(settings.settings_version, 0);
+        assert!(migrate_update_settings(&mut settings));
+        assert!(settings.auto_check);
+        assert!(settings.auto_install);
+        assert!(settings.remind_on_update);
+        assert_eq!(settings.check_interval_hours, DEFAULT_CHECK_INTERVAL_HOURS);
+        assert_eq!(settings.settings_version, CURRENT_UPDATE_SETTINGS_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn current_schema_preserves_explicit_opt_out() {
+        let raw = r#"{
+            "auto_check": false,
+            "last_check_time": 123,
+            "check_interval_hours": 1,
+            "auto_install": false,
+            "last_run_version": "1.7.1",
+            "remind_on_update": false,
+            "skipped_version": "1.7.2",
+            "settings_version": 1
+        }"#;
+        let mut settings: UpdateSettings = serde_json::from_str(raw).unwrap();
+        assert!(!migrate_update_settings(&mut settings));
+        assert!(!settings.auto_check);
+        assert!(!settings.auto_install);
+        assert!(!settings.remind_on_update);
+        assert_eq!(settings.skipped_version, "1.7.2");
+    }
 }

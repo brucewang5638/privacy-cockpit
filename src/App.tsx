@@ -786,6 +786,9 @@ function MainApp() {
   const updateCancelRequestedRef = useRef(false);
   const updateDownloadTaskIdRef = useRef(0);
   const updateDownloadOwnerRef = useRef<'none' | 'shared' | 'linux'>('none');
+  const runSharedUpdateDownloadRef = useRef<
+    ((expectedVersion: string, initialUpdate?: UpdaterUpdate) => Promise<string | undefined>) | null
+  >(null);
   const updateCheckInFlightRef = useRef(false);
   const updateCheckRequestIdRef = useRef(0);
   const updatePromptPolicyRef = useRef(new UpdatePromptPolicy());
@@ -1395,7 +1398,13 @@ function MainApp() {
   }, []);
 
   const runModalUpdateCheck = useCallback(async (source: UpdateCheckSource) => {
-    if (updateDownloadOwnerRef.current === 'linux') {
+    if (
+      updateDownloadOwnerRef.current === 'linux'
+      || updateAction.state === 'downloading'
+      || updateAction.state === 'ready'
+      || updateAction.state === 'authorizing'
+      || updateAction.state === 'installing'
+    ) {
       openUpdateNotificationDetails(source);
       return;
     }
@@ -1409,8 +1418,28 @@ function MainApp() {
     openUpdateNotification(source);
 
     try {
+      const runtimeInfo = await loadUpdateRuntimeInfo();
+      if (runtimeInfo?.updater_configured === false || runtimeInfo?.external_network_enabled === false) {
+        if (updateCheckRequestIdRef.current !== requestId) {
+          return;
+        }
+        const message = runtimeInfo.updater_configured === false
+          ? '当前构建未配置自动更新端点'
+          : '已关闭外部联网，跳过更新检查';
+        writeUpdateLog('info', `交互式更新检查跳过: ${message}`);
+        updatePromptPolicyRef.current.close();
+        setShowUpdateNotification(false);
+        setUpdateNotificationInfo(null);
+        handleUpdateCheckResult({
+          source,
+          status: 'failed',
+          error: message,
+        });
+        return;
+      }
+
       const update = await retryWithBackoff(
-        async () => runUpdaterCheck(),
+        async () => runUpdaterCheck(runtimeInfo),
         {
           delaysMs: UPDATE_CHECK_RETRY_DELAYS_MS,
           shouldRetry: isRetryableUpdaterError,
@@ -1452,7 +1481,30 @@ function MainApp() {
           currentVersion: info.current_version,
           latestVersion: info.latest_version,
         });
-        await closeUpdaterHandle(update);
+
+        const settings = await invoke<{ auto_install?: boolean }>('get_update_settings').catch(() => null);
+        if (updateCheckRequestIdRef.current !== requestId) {
+          await closeUpdaterHandle(update);
+          return;
+        }
+        const autoInstall = settings?.auto_install ?? true;
+        const linuxManaged = runtimeInfo?.platform === 'linux' && runtimeInfo.linux_managed_install_supported;
+        const inAppSupported = canInstallUpdateInAppForRuntime(runtimeInfo, isLinux || isWindowsPlatform());
+        if (
+          autoInstall
+          && inAppSupported
+          && !linuxManaged
+          && updateDownloadOwnerRef.current === 'none'
+          && !pendingSilentUpdateRef.current
+          && runSharedUpdateDownloadRef.current
+        ) {
+          writeUpdateLog('info', `手动检查发现新版本，默认启动后台下载: version=${update.version}`);
+          void runSharedUpdateDownloadRef.current(update.version, update).catch((err) => {
+            writeUpdateLog('warn', `手动检查触发自动下载失败: error=${sanitizeUpdaterErrorMessage(err)}`);
+          });
+        } else {
+          await closeUpdaterHandle(update);
+        }
         return;
       }
 
@@ -1494,11 +1546,14 @@ function MainApp() {
   }, [
     closeUpdaterHandle,
     handleUpdateCheckResult,
+    isLinux,
+    loadUpdateRuntimeInfo,
     openUpdateNotification,
     openUpdateNotificationDetails,
     prepareUpdateNotificationInfo,
     runUpdaterCheck,
     t,
+    updateAction.state,
     writeUpdateLog,
   ]);
 
@@ -1845,6 +1900,8 @@ function MainApp() {
     }
   }, [closeUpdaterHandle, runUpdaterCheck, t, writeUpdateLog]);
 
+  runSharedUpdateDownloadRef.current = runSharedUpdateDownload;
+
   const cancelUpdateDownload = useCallback(async () => {
     if (updateAction.state !== 'downloading') {
       return;
@@ -1988,7 +2045,6 @@ function MainApp() {
 
     openUpdateNotificationDetails();
   }, [openUpdateNotificationDetails, updateAction.state, updateRemindersEnabled, versionJumpInfo]);
-  void handleQuickUpdateActionClick;
 
   const handleSkipUpdateVersion = useCallback(async () => {
     const targetVersion = updateNotificationInfo?.latest_version;
@@ -2237,6 +2293,16 @@ function MainApp() {
         console.log(`[StartupPerf][UpdateCheck] ${triggerLabel} update check started`);
         writeUpdateLog('info', `${triggerLabel}触发自动更新检查流程`);
 
+        const runtimeInfo = await loadUpdateRuntimeInfo();
+        if (runtimeInfo?.updater_configured === false) {
+          writeUpdateLog('info', '当前构建未配置自动更新端点，跳过自动更新检查');
+          return;
+        }
+        if (runtimeInfo?.external_network_enabled === false) {
+          writeUpdateLog('info', '已关闭外部联网，跳过自动更新检查');
+          return;
+        }
+
         const settingsInvokeStartedAt = performance.now();
         const preferenceRevision = updatePromptPolicyRef.current.revision;
         const settings = await invoke<{
@@ -2250,128 +2316,60 @@ function MainApp() {
         console.log(
           `[StartupPerf][UpdateCheck] get_update_settings completed in ${settingsInvokeElapsed.toFixed(2)}ms`,
         );
-        const autoInstall = settings?.auto_install ?? false;
-        applyUpdateReminderPreference(settings?.remind_on_update ?? true, preferenceRevision);
+        const autoCheck = settings?.auto_check ?? true;
+        const autoInstall = settings?.auto_install ?? true;
+        const remindOnUpdate = settings?.remind_on_update ?? true;
+        applyUpdateReminderPreference(remindOnUpdate, preferenceRevision);
         const skippedVersion = (settings?.skipped_version ?? '').trim();
-        const remoteConfigState = await fetchRemoteConfigState(false);
-        const updatePromptMode = remoteConfigState.updatePromptMode;
         writeUpdateLog(
           'info',
-          `读取更新设置: auto_install=${autoInstall}, update_prompt_mode=${updatePromptMode}；启动始终执行更新检查`,
+          `读取更新设置: auto_check=${autoCheck}, auto_install=${autoInstall}, remind_on_update=${remindOnUpdate}`,
         );
+        if (!autoCheck) {
+          writeUpdateLog('info', '用户已关闭自动检查更新，跳过本次检查');
+          return;
+        }
 
-        writeUpdateLog('info', '启动检查立即执行');
-
-        const runtimeInfo = await loadUpdateRuntimeInfo();
         const linuxManagedUpdate = runtimeInfo?.platform === 'linux'
           && runtimeInfo.linux_managed_install_supported;
         const inAppUpdateSupported = canInstallUpdateInAppForRuntime(runtimeInfo, isLinux || isWindowsPlatform());
 
-        if (autoInstall && inAppUpdateSupported && !linuxManagedUpdate) {
-          // Silent update: check and download in background, install on restart
-          console.log('[App] Auto-install enabled, attempting silent update...');
-          writeUpdateLog('info', '后台自动更新已开启，尝试静默检查并下载');
-          let preparedUpdateInfo: UpdateInfo | null = null;
-          try {
-            const silentCheckStartedAt = performance.now();
-            const update = await retryWithBackoff(
-              async () => runUpdaterCheck(runtimeInfo),
-              {
-                delaysMs: UPDATE_CHECK_RETRY_DELAYS_MS,
-                shouldRetry: isRetryableUpdaterError,
-                onRetry: ({ retryIndex, totalRetries, delayMs, error }) => {
-                  const compactError = sanitizeUpdaterErrorMessage(error);
-                  console.warn(
-                    `[App] Silent update check failed, retrying (${retryIndex}/${totalRetries}) in ${delayMs}ms:`,
-                    error,
-                  );
-                  writeUpdateLog(
-                    'warn',
-                    `静默更新检查失败，准备重试(${retryIndex}/${totalRetries})，delay=${delayMs}ms，error=${compactError}`,
-                  );
-                },
-              },
-            );
-            console.log(
-              `[StartupPerf][UpdateCheck] silent runUpdaterCheck completed in ${(performance.now() - silentCheckStartedAt).toFixed(2)}ms; hasUpdate=${Boolean(update)}`,
-            );
-            if (updateDownloadOwnerRef.current !== 'none' || pendingSilentUpdateRef.current) {
-              await closeUpdaterHandle(update);
-              return;
-            }
-            if (update) {
-              if (skippedVersion && update.version === skippedVersion) {
-                console.log('[App] Update skipped by user, ignoring:', update.version);
-                writeUpdateLog('info', `检测到新版本但已跳过: version=${update.version}`);
-                await closeUpdaterHandle(update);
-                setUpdateAction((prev) => {
-                  if (prev.state === 'available' && prev.version === update.version) {
-                    return {
-                      state: 'hidden',
-                      version: null,
-                      progress: 0,
-                      requiresInstall: true,
-                    };
-                  }
-                  return prev;
-                });
-              } else {
-                preparedUpdateInfo = await prepareUpdateNotificationInfo(update);
-                if (updateDownloadOwnerRef.current !== 'none' || pendingSilentUpdateRef.current) {
-                  await closeUpdaterHandle(update);
-                  return;
-                }
-                setUpdateNotificationInfo(preparedUpdateInfo);
-                handleUpdateCheckResult({
-                  source: 'auto',
-                  status: 'has_update',
-                  currentVersion: preparedUpdateInfo.current_version,
-                  latestVersion: preparedUpdateInfo.latest_version,
-                });
-                console.log('[App] Update found, downloading silently with retry...');
-                writeUpdateLog('info', `检测到新版本，开始静默下载: version=${update.version}`);
-                const silentDownloadStartedAt = performance.now();
-                const stagedVersion = await runSharedUpdateDownload(update.version, update);
-                // Cancellation and superseded downloads also resolve. Prompt only for the
-                // version actually staged for restart, never while it is downloading.
-                if (stagedVersion === update.version) {
-                  openAutomaticUpdatePrompt(update.version, updatePromptMode);
-                }
-                console.log(
-                  `[StartupPerf][UpdateCheck] silent update download finished in ${(performance.now() - silentDownloadStartedAt).toFixed(2)}ms; version=${update.version}`,
+        let preparedUpdateInfo: UpdateInfo | null = null;
+        try {
+          const checkStartedAt = performance.now();
+          const update = await retryWithBackoff(
+            async () => runUpdaterCheck(runtimeInfo),
+            {
+              delaysMs: UPDATE_CHECK_RETRY_DELAYS_MS,
+              shouldRetry: isRetryableUpdaterError,
+              onRetry: ({ retryIndex, totalRetries, delayMs, error }) => {
+                const compactError = sanitizeUpdaterErrorMessage(error);
+                console.warn(
+                  `[App] Background update check failed, retrying (${retryIndex}/${totalRetries}) in ${delayMs}ms:`,
+                  error,
                 );
-              }
-            } else {
-              console.log('[App] No update available.');
-              writeUpdateLog('info', '更新检查完成：当前已是最新版本');
-              setUpdateRetryStatus('');
-              setUpdateDownloadError('');
-              setUpdateErrorDetails('');
+                writeUpdateLog(
+                  'warn',
+                  `后台更新检查失败，准备重试(${retryIndex}/${totalRetries})，delay=${delayMs}ms，error=${compactError}`,
+                );
+              },
+            },
+          );
+          console.log(
+            `[StartupPerf][UpdateCheck] runUpdaterCheck completed in ${(performance.now() - checkStartedAt).toFixed(2)}ms; hasUpdate=${Boolean(update)}`,
+          );
+          if (updateDownloadOwnerRef.current !== 'none' || pendingSilentUpdateRef.current) {
+            await closeUpdaterHandle(update);
+            return;
+          }
+
+          if (update) {
+            if (skippedVersion && update.version === skippedVersion) {
+              console.log('[App] Update skipped by user, ignoring:', update.version);
+              writeUpdateLog('info', `检测到新版本但已跳过: version=${update.version}`);
+              await closeUpdaterHandle(update);
               setUpdateAction((prev) => {
-                if (prev.state === 'ready') {
-                  return prev;
-                }
-                return {
-                  state: 'hidden',
-                  version: null,
-                  progress: 0,
-                  requiresInstall: true,
-                };
-              });
-            }
-          } catch (err) {
-            console.error('[App] Silent update failed:', err);
-            if (updateDownloadOwnerRef.current !== 'none' || pendingSilentUpdateRef.current) return;
-            writeUpdateLog(
-              'error',
-              `静默更新失败，保留左上角更新入口: error=${sanitizeUpdaterErrorMessage(err)}`,
-            );
-            if (!updatePromptPolicyRef.current.enabled) {
-              setUpdateRetryStatus('');
-              setUpdateDownloadError('');
-              setUpdateErrorDetails('');
-              setUpdateAction((prev) => {
-                if (prev.state === 'downloading' || prev.state === 'available') {
+                if (prev.state === 'available' && prev.version === update.version) {
                   return {
                     state: 'hidden',
                     version: null,
@@ -2381,121 +2379,90 @@ function MainApp() {
                 }
                 return prev;
               });
-            }
-            if (preparedUpdateInfo && updatePromptPolicyRef.current.enabled) {
+            } else {
+              preparedUpdateInfo = await prepareUpdateNotificationInfo(update);
+              if (updateDownloadOwnerRef.current !== 'none' || pendingSilentUpdateRef.current) {
+                await closeUpdaterHandle(update);
+                return;
+              }
               setUpdateNotificationInfo(preparedUpdateInfo);
-              setUpdateAction({
-                state: 'available',
-                version: preparedUpdateInfo.latest_version,
+              handleUpdateCheckResult({
+                source: 'auto',
+                status: 'has_update',
+                currentVersion: preparedUpdateInfo.current_version,
+                latestVersion: preparedUpdateInfo.latest_version,
+              });
+
+              // Immediately prompt when remind_on_update is enabled (default true),
+              // without depending on disconnected remote config updatePromptMode.
+              const openedPrompt = openAutomaticUpdatePrompt(update.version, 'popup');
+              writeUpdateLog(
+                'info',
+                openedPrompt
+                  ? `检测到新版本，已自动提示更新: version=${update.version}`
+                  : `检测到新版本，已在顶栏显示更新入口: version=${update.version}`,
+              );
+
+              if (autoInstall && inAppUpdateSupported && !linuxManagedUpdate) {
+                console.log('[App] Update found, downloading in background by default...');
+                writeUpdateLog('info', `检测到新版本，默认后台自动下载: version=${update.version}`);
+                const silentDownloadStartedAt = performance.now();
+                await runSharedUpdateDownload(update.version, update);
+                console.log(
+                  `[StartupPerf][UpdateCheck] background update download finished in ${(performance.now() - silentDownloadStartedAt).toFixed(2)}ms; version=${update.version}`,
+                );
+              } else {
+                await closeUpdaterHandle(update);
+                if (autoInstall && linuxManagedUpdate) {
+                  writeUpdateLog(
+                    'info',
+                    `Linux 包管理安装(${runtimeInfo?.linux_install_kind || 'unknown'})跳过自动静默下载，保留一键安装入口`,
+                  );
+                } else if (autoInstall && !inAppUpdateSupported) {
+                  writeUpdateLog(
+                    'info',
+                    `当前安装方式(${runtimeInfo?.platform || 'unknown'})不支持应用内自动下载，保留手动下载入口`,
+                  );
+                }
+              }
+            }
+          } else {
+            console.log('[App] No update available.');
+            writeUpdateLog('info', '更新检查完成：当前已是最新版本');
+            setUpdateRetryStatus('');
+            setUpdateDownloadError('');
+            setUpdateErrorDetails('');
+            setUpdateAction((prev) => {
+              if (prev.state === 'ready') {
+                return prev;
+              }
+              return {
+                state: 'hidden',
+                version: null,
                 progress: 0,
                 requiresInstall: true,
-              });
-              writeUpdateLog('info', `静默更新失败后已在左上角显示更新入口: version=${preparedUpdateInfo.latest_version}`);
-            }
+              };
+            });
           }
-        } else {
-          // Auto-check only opens the dialog after a real update is found.
-          if (autoInstall && linuxManagedUpdate) {
+        } catch (err) {
+          console.error('[App] Background update check/download failed:', err);
+          if (updateDownloadOwnerRef.current !== 'none' || pendingSilentUpdateRef.current) return;
+          if (preparedUpdateInfo) {
+            setUpdateNotificationInfo(preparedUpdateInfo);
+            setUpdateAction({
+              state: 'available',
+              version: preparedUpdateInfo.latest_version,
+              progress: 0,
+              requiresInstall: true,
+            });
             writeUpdateLog(
-              'info',
-              `Linux 包管理安装(${runtimeInfo?.linux_install_kind || 'unknown'})跳过静默下载，改为左上角一键安装入口`,
-            );
-          } else if (autoInstall && !inAppUpdateSupported) {
-            writeUpdateLog(
-              'info',
-              `当前安装方式(${runtimeInfo?.platform || 'unknown'})跳过静默下载，仅展示手动下载入口`,
+              'error',
+              `后台自动下载失败，保留更新入口供重试或手动下载: error=${sanitizeUpdaterErrorMessage(err)}`,
             );
           } else {
-            writeUpdateLog('info', '后台自动更新关闭，先执行无弹窗检查，仅在发现新版本时显示左上角入口');
-          }
-          try {
-            const manualCheckStartedAt = performance.now();
-            const update = await retryWithBackoff(
-              async () => runUpdaterCheck(runtimeInfo),
-              {
-                delaysMs: UPDATE_CHECK_RETRY_DELAYS_MS,
-                shouldRetry: isRetryableUpdaterError,
-                onRetry: ({ retryIndex, totalRetries, delayMs, error }) => {
-                  const compactError = sanitizeUpdaterErrorMessage(error);
-                  console.warn(
-                    `[App] Background manual update check failed, retrying (${retryIndex}/${totalRetries}) in ${delayMs}ms:`,
-                    error,
-                  );
-                  writeUpdateLog(
-                    'warn',
-                    `后台手动更新检查失败，准备重试(${retryIndex}/${totalRetries})，delay=${delayMs}ms，error=${compactError}`,
-                  );
-                },
-              },
-            );
-            console.log(
-              `[StartupPerf][UpdateCheck] manual runUpdaterCheck completed in ${(performance.now() - manualCheckStartedAt).toFixed(2)}ms; hasUpdate=${Boolean(update)}`,
-            );
-            if (updateDownloadOwnerRef.current !== 'none' || pendingSilentUpdateRef.current) {
-              await closeUpdaterHandle(update);
-              return;
-            }
-
-            if (update) {
-              if (skippedVersion && update.version === skippedVersion) {
-                console.log('[App] Update skipped by user, ignoring:', update.version);
-                writeUpdateLog('info', `检测到新版本但已跳过: version=${update.version}`);
-                await closeUpdaterHandle(update);
-                setUpdateAction((prev) => {
-                  if (prev.state === 'available' && prev.version === update.version) {
-                    return {
-                      state: 'hidden',
-                      version: null,
-                      progress: 0,
-                      requiresInstall: true,
-                    };
-                  }
-                  return prev;
-                });
-              } else {
-                const info = await prepareUpdateNotificationInfo(update);
-                if (updateDownloadOwnerRef.current !== 'none' || pendingSilentUpdateRef.current) {
-                  await closeUpdaterHandle(update);
-                  return;
-                }
-                setUpdateNotificationInfo(info);
-                handleUpdateCheckResult({
-                  source: 'auto',
-                  status: 'has_update',
-                  currentVersion: info.current_version,
-                  latestVersion: info.latest_version,
-                });
-                const openedPrompt = openAutomaticUpdatePrompt(update.version, updatePromptMode);
-                writeUpdateLog(
-                  'info',
-                  openedPrompt
-                    ? `检测到新版本，已按远端策略打开更新弹框: version=${update.version}`
-                    : `检测到新版本，已在左上角显示更新入口: version=${update.version}`,
-                );
-                await closeUpdaterHandle(update);
-              }
-            } else {
-              writeUpdateLog('info', '更新检查完成：当前已是最新版本');
-              setUpdateRetryStatus('');
-              setUpdateDownloadError('');
-              setUpdateErrorDetails('');
-              setUpdateAction((prev) => {
-                if (prev.state === 'ready') {
-                  return prev;
-                }
-                return {
-                  state: 'hidden',
-                  version: null,
-                  progress: 0,
-                  requiresInstall: true,
-                };
-              });
-            }
-          } catch (err) {
-            console.error('[App] Background update check failed:', err);
             writeUpdateLog(
               'warn',
-              `后台手动更新检查失败，跳过弹窗: error=${sanitizeUpdaterErrorMessage(err)}`,
+              `后台更新检查失败，跳过弹窗: error=${sanitizeUpdaterErrorMessage(err)}`,
             );
           }
         }
@@ -2534,7 +2501,6 @@ function MainApp() {
   }, [
     applyUpdateReminderPreference,
     closeUpdaterHandle,
-    fetchRemoteConfigState,
     handleUpdateCheckResult,
     isLinux,
     loadUpdateRuntimeInfo,
@@ -3599,6 +3565,9 @@ function MainApp() {
         onOpenLogViewer={() => setLogViewerMode('expanded')}
         guideRequest={guideRequest}
         onGuideRequestHandled={() => setGuideRequest(null)}
+        updateAction={updateAction}
+        updateRemindersEnabled={updateRemindersEnabled}
+        onOpenUpdateModal={handleQuickUpdateActionClick}
       >
         {/* overview 现在是合并后的账号总览页面 */}
         <Suspense fallback={suspenseFallback}>
@@ -3668,6 +3637,8 @@ function MainApp() {
             <SongsongSettingsPage
               onOpenGuide={() => setGuideRequest('manual')}
               onOpenLogViewer={() => setLogViewerMode('expanded')}
+              updateAction={updateAction}
+              onOpenUpdateModal={handleQuickUpdateActionClick}
             />
           </VisibleBootPage>
         </Suspense>

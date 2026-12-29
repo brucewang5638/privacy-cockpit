@@ -63,6 +63,8 @@ pub struct UpdateRuntimeInfo {
     pub updater_target: Option<String>,
     pub macos_translocated: bool,
     pub windows_portable: bool,
+    pub updater_configured: bool,
+    pub external_network_enabled: bool,
 }
 
 /// Gatekeeper App Translocation runs quarantined apps from a read-only mount whose path
@@ -234,6 +236,8 @@ mod imp {
             updater_target: current_platform_key(install_kind).ok(),
             macos_translocated: false,
             windows_portable: false,
+            updater_configured: true,
+            external_network_enabled: true,
         }
     }
 
@@ -744,6 +748,8 @@ mod imp {
                 .unwrap_or(false),
             #[cfg(not(target_os = "windows"))]
             windows_portable: false,
+            updater_configured: true,
+            external_network_enabled: true,
         }
     }
 

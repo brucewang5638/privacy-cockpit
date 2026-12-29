@@ -12,6 +12,7 @@ import {
   Activity,
   ChevronDown,
   ChevronRight,
+  Download,
   GripVertical,
   HardDrive,
   HelpCircle,
@@ -19,15 +20,18 @@ import {
   LayoutGrid,
   Minus,
   Puzzle,
+  RefreshCw,
   ScrollText,
   Search,
   Settings,
   ShieldCheck,
+  Sparkles,
   Square,
   Users,
   X,
 } from 'lucide-react';
 import type { Page } from '../../types/navigation';
+import type { UpdateAction } from '../../types/updater';
 import {
   MENU_VISIBLE_PLATFORM_IDS,
   PLATFORM_PAGE_MAP,
@@ -65,6 +69,9 @@ interface SongsongShellProps {
   onOpenLogViewer: () => void;
   guideRequest?: GuideMode | null;
   onGuideRequestHandled?: () => void;
+  updateAction?: UpdateAction;
+  updateRemindersEnabled?: boolean;
+  onOpenUpdateModal?: () => void;
   children: ReactNode;
 }
 
@@ -112,6 +119,9 @@ export function SongsongShell({
   onOpenLogViewer,
   guideRequest,
   onGuideRequestHandled,
+  updateAction,
+  updateRemindersEnabled = true,
+  onOpenUpdateModal,
   children,
 }: SongsongShellProps) {
   const { t } = useTranslation();
@@ -353,8 +363,8 @@ export function SongsongShell({
   const drawerMeta = useMemo(() => {
     if (section === 'privacy') {
       return {
-        title: '隐私防护范围',
-        allLabel: '全局共用防护',
+        title: '防护范围',
+        allLabel: '全局默认',
         allIcon: <ShieldCheck size={14} />,
       };
     }
@@ -467,6 +477,7 @@ export function SongsongShell({
       { id: 'nav-data-manager', label: '数据管理', group: '核心功能', hint: '全 Agent 占用与清理', icon: <HardDrive size={14} />, run: () => { setSelectedAgent('all'); setPage('data-manager'); } },
       { id: 'nav-settings', label: '设置', group: '核心功能', icon: <Settings size={14} />, run: () => setPage('settings') },
       { id: 'act-guide', label: '打开大白话使用指南', group: '快捷操作', icon: <HelpCircle size={14} />, run: () => { setGuideMode('manual'); setGuideOpen(true); } },
+      { id: 'act-check-update', label: '检查软件更新', group: '快捷操作', hint: '自动下载', icon: <Download size={14} />, run: () => { window.dispatchEvent(new CustomEvent('update-check-requested', { detail: { source: 'manual' } })); } },
       { id: 'act-ambient', label: '切换下一天光时段', group: '快捷操作', hint: '四季昼夜', run: () => { cycleAmbientPreview(); } },
       { id: 'act-logs', label: '打开运行日志', group: '快捷操作', icon: <ScrollText size={14} />, run: onOpenLogViewer },
     ];
@@ -603,7 +614,7 @@ export function SongsongShell({
           )}
           <span className="ss-drawer-item-icon">{renderPlatformIcon(item.id, 15)}</span>
           <span className="ss-drawer-item-label">{item.label}</span>
-          {section !== 'extensions' && (
+          {section !== 'extensions' && section !== 'privacy' && (
             <AgentVerificationBadge platformId={item.id} variant="compact" />
           )}
           {renderCoverageBadge(item.id)}
@@ -627,6 +638,20 @@ export function SongsongShell({
   const scoreState =
     pillState.tone === 'safe' ? 'safe' : pillState.tone === 'warning' ? 'warning' : pillState.tone === 'risk' ? 'risk' : undefined;
   const showOthers = filteredPlatforms.searching || moreExpanded;
+  const showUpdatePill = Boolean(
+    updateAction
+    && updateAction.state !== 'hidden'
+    && (updateRemindersEnabled || updateAction.state !== 'available'),
+  );
+  const updatePillLabel = updateAction
+    ? updateAction.state === 'downloading'
+      ? `更新中 ${Math.max(0, Math.min(100, Math.round(updateAction.progress)))}%`
+      : updateAction.state === 'ready'
+        ? `重启更新${updateAction.version ? ` v${updateAction.version}` : ''}`
+        : updateAction.state === 'installing' || updateAction.state === 'authorizing'
+          ? '正在安装更新…'
+          : `新版本${updateAction.version ? ` v${updateAction.version}` : ''}`
+    : '';
 
   return (
     <div className="ss-shell">
@@ -692,6 +717,28 @@ export function SongsongShell({
         </div>
 
         <div className="ss-tb-right">
+          {showUpdatePill && updateAction && (
+            <button
+              type="button"
+              className="ss-update-pill"
+              data-state={updateAction.state === 'authorizing' ? 'installing' : updateAction.state}
+              onClick={() => onOpenUpdateModal?.()}
+              disabled={updateAction.state === 'installing'}
+              title={updatePillLabel}
+              aria-label={updatePillLabel}
+            >
+              {updateAction.state === 'downloading'
+                || updateAction.state === 'installing'
+                || updateAction.state === 'authorizing' ? (
+                <RefreshCw size={12} className="ss-update-spin" aria-hidden="true" />
+              ) : updateAction.state === 'ready' ? (
+                <Sparkles size={12} aria-hidden="true" />
+              ) : (
+                <Download size={12} aria-hidden="true" />
+              )}
+              <span>{updatePillLabel}</span>
+            </button>
+          )}
           <AmbientThemeSwitcher />
 
           <button
@@ -862,6 +909,27 @@ export function SongsongShell({
 
               {filteredPlatforms.primary.length === 0 && filteredPlatforms.others.length === 0 && (
                 <div className="ss-drawer-empty">未找到匹配 Agent</div>
+              )}
+
+              {section === 'privacy' && (
+                <div className="ss-drawer-group" style={{ marginTop: 'auto', paddingTop: 10, borderTop: '1px solid var(--dt-border)' }}>
+                  <button
+                    type="button"
+                    className="ss-drawer-item"
+                    onClick={() => window.dispatchEvent(new CustomEvent('privacy-open-support-scope'))}
+                  >
+                    <span className="ss-drawer-item-icon"><HelpCircle size={14} /></span>
+                    <span className="ss-drawer-item-label">支持范围</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ss-drawer-item"
+                    onClick={() => setPage('settings')}
+                  >
+                    <span className="ss-drawer-item-icon"><Settings size={14} /></span>
+                    <span className="ss-drawer-item-label">松松的数据</span>
+                  </button>
+                </div>
               )}
             </div>
           </aside>

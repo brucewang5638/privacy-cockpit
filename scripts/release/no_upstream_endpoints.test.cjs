@@ -56,11 +56,23 @@ test('active runtime configs, modules, and workflows contain no upstream update/
   assert.deepEqual(hits, [], `Unexpected upstream endpoint/identifier references:\n${hits.join('\n')}`);
 });
 
-test('tauri.conf.json uses Privacy Cockpit identity, isolated scheme, and no upstream updater key', () => {
+test('tauri.conf.json uses Privacy Cockpit identity, isolated scheme, and independent updater config', () => {
   const conf = JSON.parse(read('src-tauri/tauri.conf.json'));
   assert.equal(conf.productName, 'Privacy Cockpit');
   assert.equal(conf.identifier, 'io.github.brucewang5638.privacycockpit');
-  assert.equal(conf.bundle?.createUpdaterArtifacts, false);
-  assert.equal(conf.plugins?.updater, undefined);
+  assert.equal(conf.bundle?.createUpdaterArtifacts, true);
+  const updater = conf.plugins?.updater;
+  assert.ok(updater && typeof updater === 'object');
+  assert.equal(typeof updater.pubkey, 'string');
+  assert.ok(updater.pubkey.trim().length > 0);
+  assert.notEqual(
+    updater.pubkey.trim(),
+    'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEMxRkU1RTdBRDdCRUUzM0QKUldROTQ3N1hlbDcrd1ZVQ2E3b1ZoVUdXL3BWQmpjdzNnWllNUW1LNHVwcE9wdGI1Q1UxQmdnQ0oK',
+  );
+  assert.ok(Array.isArray(updater.endpoints) && updater.endpoints.length > 0);
+  for (const endpoint of updater.endpoints) {
+    assert.equal(typeof endpoint, 'string');
+    assert.ok(endpoint.startsWith('https://github.com/brucewang5638/privacy-cockpit/releases/'));
+  }
   assert.deepEqual(conf.plugins?.['deep-link']?.desktop?.schemes, ['privacy-cockpit', 'zcode']);
 });

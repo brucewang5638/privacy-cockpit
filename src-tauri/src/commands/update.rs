@@ -5,12 +5,9 @@ use crate::modules::update_checker::{
 };
 use std::time::Instant;
 
-/// Check if we should check for updates (based on interval settings)
-#[tauri::command]
-pub fn should_check_updates(app: tauri::AppHandle) -> Result<bool, String> {
+pub fn is_updater_configured(app: &tauri::AppHandle) -> bool {
     // Only allow update probes when an independent updater pubkey + endpoint are explicitly configured.
-    let updater_configured = app
-        .config()
+    app.config()
         .plugins
         .0
         .get("updater")
@@ -31,8 +28,13 @@ pub fn should_check_updates(app: tauri::AppHandle) -> Result<bool, String> {
                 .unwrap_or(false);
             Some(!pubkey.is_empty() && has_endpoint)
         })
-        .unwrap_or(false);
-    if !updater_configured {
+        .unwrap_or(false)
+}
+
+/// Check if we should check for updates (based on interval settings)
+#[tauri::command]
+pub fn should_check_updates(app: tauri::AppHandle) -> Result<bool, String> {
+    if !is_updater_configured(&app) {
         return Ok(false);
     }
     // #1104: respect external-network kill switch for auto update probes.
@@ -208,14 +210,19 @@ pub fn update_log(level: String, message: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn get_update_runtime_info() -> Result<UpdateRuntimeInfo, String> {
-    tokio::time::timeout(
+pub async fn get_update_runtime_info(app: tauri::AppHandle) -> Result<UpdateRuntimeInfo, String> {
+    let updater_configured = is_updater_configured(&app);
+    let external_network_enabled = crate::modules::config::get_user_config().external_network_enabled;
+    let mut info = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         tokio::task::spawn_blocking(linux_updater::get_update_runtime_info),
     )
     .await
     .map_err(|_| "UPDATE_RUNTIME_DETECTION_TIMEOUT")?
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    info.updater_configured = updater_configured;
+    info.external_network_enabled = external_network_enabled;
+    Ok(info)
 }
 
 #[tauri::command]
