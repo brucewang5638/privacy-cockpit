@@ -2122,8 +2122,18 @@ pub fn run() {
             commands::vault_migration::vault_delete_custom_provider,
             commands::vault_migration::vault_set_active_custom_provider,
             // Agent Data & Storage Manager Commands
+            commands::agent_data_manager::agent_data_get_cached_overview,
             commands::agent_data_manager::agent_data_scan_overview,
+            commands::agent_data_manager::agent_data_scan_single_agent,
             commands::agent_data_manager::agent_data_clean_targets,
+            commands::agent_data_manager::agent_data_list_sessions,
+            commands::agent_data_manager::agent_data_delete_sessions,
+            commands::agent_data_manager::agent_data_export_backup,
+            commands::agent_data_manager::agent_data_preview_backup,
+            commands::agent_data_manager::agent_data_import_backup,
+            commands::agent_data_manager::agent_data_list_backups,
+            commands::agent_data_manager::agent_data_delete_backup,
+            commands::agent_data_manager::agent_data_list_audit_logs,
             commands::agent_data_manager::agent_data_open_path,
         ])
         .build(context)

@@ -90,17 +90,24 @@ interface EChartBoxProps {
   option: EChartsCoreOption;
   height?: number;
   ariaLabel?: string;
+  onChartClick?: (params: { dataIndex?: number; name?: string; seriesName?: string }) => void;
 }
 
-export function EChartBox({ option, height = 228, ariaLabel }: EChartBoxProps) {
+export function EChartBox({ option, height = 228, ariaLabel, onChartClick }: EChartBoxProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
+  const clickHandlerRef = useRef(onChartClick);
+  clickHandlerRef.current = onChartClick;
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const chart = echarts.init(el, undefined, { renderer: 'canvas' });
     chartRef.current = chart;
+
+    chart.on('click', (params: { dataIndex?: number; name?: string; seriesName?: string }) => {
+      clickHandlerRef.current?.(params);
+    });
 
     const ro = new ResizeObserver(() => {
       chart.resize();

@@ -1,17 +1,19 @@
-//! Read-only disk accounting and strictly whitelisted safe cleanup across all
-//! installed AI coding agents and Songsong Desk itself.
+//! Fast cached, streaming disk accounting and strictly whitelisted safe cleanup
+//! across all installed AI coding agents and Privacy Cockpit itself.
 //!
 //! Safety guarantees:
-//! 1. Traversal uses `symlink_metadata()` and NEVER follows symlinks/junctions.
+//! 1. Traversal uses `entry.file_type()` / `symlink_metadata()` and NEVER follows symlinks/junctions.
 //! 2. Per-root traversal is bounded (`MAX_ENTRIES_PER_ROOT`) and marks `incomplete = true`.
 //! 3. Core credentials/configs (`auth.json`, `.credentials.json`, `settings.json`,
 //!    `config.toml`, `state.vscdb`, DPAPI vault, provider manifests, `accounts.json`, etc.)
 //!    are classified as `core` and HARD-BLOCKED from deletion even inside subdirectories.
-//! 4. Cleanup ONLY executes against target IDs verified by the last scan registry.
+//! 4. Cleanup ONLY executes against target IDs verified by the scan registry.
 //! 5. `sessions` targets are never cleaned unless `allow_sessions == true`.
+//! 6. Default deletion moves files to the OS Recycle Bin (`DeleteMode::Trash`).
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,9 +21,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const MAX_ENTRIES_PER_ROOT: usize = 60_000;
+use crate::modules::agent_data_backup;
+use crate::modules::atomic_write;
 
-const PROTECTED_FILENAMES: &[&str] = &[
+const MAX_ENTRIES_PER_ROOT: usize = 60_000;
+const LARGE_ITEM_THRESHOLD_BYTES: u64 = 5 * 1024 * 1024; // 5 MB
+const MAX_LARGE_ITEMS: usize = 15;
+const SCAN_CACHE_FILENAME: &str = "agent_data_scan_cache.json";
+const AUDIT_LOG_FILENAME: &str = "data_manager_audit.jsonl";
+
+pub(crate) const PROTECTED_FILENAMES: &[&str] = &[
     "auth.json",
     ".credentials.json",
     ".claude.json",
@@ -41,9 +50,34 @@ const PROTECTED_FILENAMES: &[&str] = &[
     "codex_oauth_auth.json",
 ];
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeleteMode {
+    #[default]
+    Trash,
+    Permanent,
+}
+
+impl DeleteMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeleteMode::Trash => "trash",
+            DeleteMode::Permanent => "permanent",
+        }
+    }
+
+    pub fn from_option(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("permanent") => DeleteMode::Permanent,
+            _ => DeleteMode::Trash,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ValidatedTarget {
     agent_id: String,
+    agent_name: String,
     category: String,
     path: PathBuf,
     allowed_root: PathBuf,
@@ -51,6 +85,9 @@ struct ValidatedTarget {
 
 static LAST_SCAN_TARGETS: LazyLock<Mutex<HashMap<String, ValidatedTarget>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+static LAST_SCAN_OVERVIEW: LazyLock<Mutex<Option<AgentDataOverview>>> =
+    LazyLock::new(|| Mutex::new(None));
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,6 +140,17 @@ pub struct CleanableTarget {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LargeDataItem {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub label: String,
+    pub path: String,
+    pub category: String,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentStorageEntry {
     pub agent_id: String,
     pub name: String,
@@ -122,6 +170,20 @@ pub struct AgentDataOverview {
     pub sessions_bytes: u64,
     pub core_bytes: u64,
     pub agents: Vec<AgentStorageEntry>,
+    #[serde(default)]
+    pub large_items: Vec<LargeDataItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgressEvent {
+    pub scan_id: String,
+    pub completed_agents: usize,
+    pub total_agents: usize,
+    pub current_agent_id: String,
+    pub current_agent_name: String,
+    pub percent: u8,
+    pub partial_entry: Option<AgentStorageEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,7 +207,31 @@ pub struct AgentCleanupReport {
     pub deleted_dirs: u64,
     pub skipped_locked: u64,
     pub rejected: u64,
+    #[serde(default)]
+    pub delete_mode: String,
+    #[serde(default)]
+    pub backup_path: Option<String>,
     pub items: Vec<CleanupItemOutcome>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataManagerAuditEntry {
+    pub timestamp_ms: u64,
+    pub action: String, // "clean_targets" | "delete_sessions" | "export_backup" | "import_backup"
+    pub agent_id: String,
+    pub target_count: usize,
+    pub bytes: u64,
+    pub delete_mode: Option<String>,
+    pub backup_path: Option<String>,
+    pub summary: String,
+}
+
+pub(crate) fn resolve_default_dirs() -> (PathBuf, Option<PathBuf>, Option<PathBuf>) {
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let roaming = dirs::config_dir();
+    let local_app = dirs::data_local_dir();
+    (home, roaming, local_app)
 }
 
 fn target_id_for(agent_id: &str, path: &Path) -> String {
@@ -163,12 +249,16 @@ fn target_id_for(agent_id: &str, path: &Path) -> String {
     )
 }
 
-fn is_protected_filename(path: &Path) -> bool {
+pub(crate) fn is_protected_filename(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
     let lower = name.to_ascii_lowercase();
     PROTECTED_FILENAMES.iter().any(|p| *p == lower) || lower.ends_with(".bak")
+}
+
+fn should_skip_heavy_dir(name: &str) -> bool {
+    matches!(name.to_ascii_lowercase().as_str(), "node_modules" | ".git")
 }
 
 fn classify_entry_name(name: &str, is_dir: bool) -> &'static str {
@@ -236,8 +326,8 @@ fn category_label(cat: &str, name: &str) -> String {
     }
 }
 
-/// Computes total size & file count without following symlinks.
-fn measure_path(path: &Path, remaining_entries: &mut usize) -> (u64, u64, bool) {
+/// Computes total size & file count without following symlinks, using cached `entry.file_type()`.
+fn measure_path(path: &Path, remaining_entries: &mut usize, skip_heavy: bool) -> (u64, u64, bool) {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return (0, 0, false);
     };
@@ -267,19 +357,29 @@ fn measure_path(path: &Path, remaining_entries: &mut usize) -> (u64, u64, bool) 
                 return (bytes, files, incomplete);
             }
             *remaining_entries -= 1;
-            let p = entry.path();
-            let Ok(m) = fs::symlink_metadata(&p) else {
+            let Ok(ft) = entry.file_type() else {
                 incomplete = true;
                 continue;
             };
-            if m.file_type().is_symlink() {
+            if ft.is_symlink() {
                 continue;
             }
-            if m.is_file() {
-                bytes = bytes.saturating_add(m.len());
-                files = files.saturating_add(1);
-            } else if m.is_dir() {
-                stack.push(p);
+            if ft.is_file() {
+                if let Ok(m) = entry.metadata() {
+                    bytes = bytes.saturating_add(m.len());
+                    files = files.saturating_add(1);
+                } else {
+                    incomplete = true;
+                }
+            } else if ft.is_dir() {
+                if skip_heavy {
+                    let name = entry.file_name();
+                    if should_skip_heavy_dir(&name.to_string_lossy()) {
+                        incomplete = true;
+                        continue;
+                    }
+                }
+                stack.push(entry.path());
             }
         }
     }
@@ -289,6 +389,7 @@ fn measure_path(path: &Path, remaining_entries: &mut usize) -> (u64, u64, bool) 
 
 fn scan_root_dir(
     agent_id: &str,
+    agent_name: &str,
     root: &Path,
     sizes: &mut DataBucketSizes,
     targets: &mut Vec<CleanableTarget>,
@@ -316,19 +417,19 @@ fn scan_root_dir(
             break;
         }
         remaining -= 1;
-        let path = entry.path();
-        let Ok(m) = fs::symlink_metadata(&path) else {
+        let Ok(ft) = entry.file_type() else {
             incomplete = true;
             continue;
         };
-        if m.file_type().is_symlink() {
+        if ft.is_symlink() {
             continue;
         }
+        let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        let cat = classify_entry_name(&name, m.is_dir());
+        let cat = classify_entry_name(&name, ft.is_dir());
 
-        if m.is_file() {
-            let len = m.len();
+        if ft.is_file() {
+            let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
             sizes.add(cat, len);
             if cat != "core" && len > 0 && !is_protected_filename(&path) {
                 let tid = target_id_for(agent_id, &path);
@@ -336,6 +437,7 @@ fn scan_root_dir(
                     tid.clone(),
                     ValidatedTarget {
                         agent_id: agent_id.to_string(),
+                        agent_name: agent_name.to_string(),
                         category: cat.to_string(),
                         path: path.clone(),
                         allowed_root: root.to_path_buf(),
@@ -355,9 +457,9 @@ fn scan_root_dir(
             continue;
         }
 
-        if m.is_dir() {
+        if ft.is_dir() {
             if cat != "core" {
-                let (b, f, inc) = measure_path(&path, &mut remaining);
+                let (b, f, inc) = measure_path(&path, &mut remaining, false);
                 if inc {
                     incomplete = true;
                 }
@@ -368,6 +470,7 @@ fn scan_root_dir(
                         tid.clone(),
                         ValidatedTarget {
                             agent_id: agent_id.to_string(),
+                            agent_name: agent_name.to_string(),
                             category: cat.to_string(),
                             path: path.clone(),
                             allowed_root: root.to_path_buf(),
@@ -384,6 +487,8 @@ fn scan_root_dir(
                         safe_by_default: cat != "sessions",
                     });
                 }
+            } else if should_skip_heavy_dir(&name) {
+                incomplete = true;
             } else {
                 // One level deeper for Electron/Chromium dirs like `User/Cache` or `CachedData`
                 let Ok(sub_rd) = fs::read_dir(&path) else {
@@ -396,17 +501,21 @@ fn scan_root_dir(
                         break;
                     }
                     remaining -= 1;
-                    let sp = sub.path();
-                    let Ok(sm) = fs::symlink_metadata(&sp) else {
+                    let Ok(sft) = sub.file_type() else {
                         incomplete = true;
                         continue;
                     };
-                    if sm.file_type().is_symlink() {
+                    if sft.is_symlink() {
                         continue;
                     }
+                    let sp = sub.path();
                     let sname = sub.file_name().to_string_lossy().to_string();
-                    let scat = classify_entry_name(&sname, sm.is_dir());
-                    let (sb, sf, sinc) = measure_path(&sp, &mut remaining);
+                    let scat = classify_entry_name(&sname, sft.is_dir());
+                    if sft.is_dir() && scat == "core" && should_skip_heavy_dir(&sname) {
+                        incomplete = true;
+                        continue;
+                    }
+                    let (sb, sf, sinc) = measure_path(&sp, &mut remaining, scat == "core");
                     if sinc {
                         incomplete = true;
                     }
@@ -417,6 +526,7 @@ fn scan_root_dir(
                             tid.clone(),
                             ValidatedTarget {
                                 agent_id: agent_id.to_string(),
+                                agent_name: agent_name.to_string(),
                                 category: scat.to_string(),
                                 path: sp.clone(),
                                 allowed_root: root.to_path_buf(),
@@ -441,7 +551,7 @@ fn scan_root_dir(
     incomplete
 }
 
-fn agent_specs(
+pub(crate) fn agent_specs(
     home: &Path,
     roaming: Option<&Path>,
     local_app: Option<&Path>,
@@ -559,6 +669,152 @@ fn agent_specs(
     ]
 }
 
+fn scan_one_spec(
+    agent_id: &'static str,
+    name: &'static str,
+    roots: Vec<PathBuf>,
+) -> (AgentStorageEntry, HashMap<String, ValidatedTarget>) {
+    let mut sizes = DataBucketSizes::default();
+    let mut targets = Vec::new();
+    let mut registry = HashMap::new();
+    let mut incomplete = false;
+    for r in &roots {
+        if scan_root_dir(agent_id, name, r, &mut sizes, &mut targets, &mut registry) {
+            incomplete = true;
+        }
+    }
+    targets.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    let entry = AgentStorageEntry {
+        agent_id: agent_id.to_string(),
+        name: name.to_string(),
+        detected: !roots.is_empty(),
+        roots: roots
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        sizes,
+        cleanable_targets: targets,
+        incomplete,
+    };
+    (entry, registry)
+}
+
+fn compute_large_items(agents: &[AgentStorageEntry]) -> Vec<LargeDataItem> {
+    let mut items = Vec::new();
+    for a in agents {
+        for t in &a.cleanable_targets {
+            if t.bytes >= LARGE_ITEM_THRESHOLD_BYTES {
+                items.push(LargeDataItem {
+                    agent_id: a.agent_id.clone(),
+                    agent_name: a.name.clone(),
+                    label: t.label.clone(),
+                    path: t.path.clone(),
+                    category: t.category.clone(),
+                    bytes: t.bytes,
+                });
+            }
+        }
+    }
+    items.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    items.truncate(MAX_LARGE_ITEMS);
+    items
+}
+
+fn build_overview(mut agents: Vec<AgentStorageEntry>) -> AgentDataOverview {
+    agents.sort_by(|a, b| b.sizes.total.cmp(&a.sizes.total));
+    let mut total_bytes = 0u64;
+    let mut safe_cleanable_bytes = 0u64;
+    let mut sessions_bytes = 0u64;
+    let mut core_bytes = 0u64;
+    for a in &agents {
+        total_bytes = total_bytes.saturating_add(a.sizes.total);
+        safe_cleanable_bytes = safe_cleanable_bytes.saturating_add(a.sizes.safe_cleanable);
+        sessions_bytes = sessions_bytes.saturating_add(a.sizes.sessions);
+        core_bytes = core_bytes.saturating_add(a.sizes.core);
+    }
+    let large_items = compute_large_items(&agents);
+    let scanned_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    AgentDataOverview {
+        scanned_at_ms,
+        total_bytes,
+        safe_cleanable_bytes,
+        sessions_bytes,
+        core_bytes,
+        agents,
+        large_items,
+    }
+}
+
+fn persist_overview_cache(overview: &AgentDataOverview) {
+    if let Ok(dir) = crate::modules::account::get_data_dir() {
+        let path = dir.join(SCAN_CACHE_FILENAME);
+        if let Ok(bytes) = serde_json::to_vec(overview) {
+            let _ = atomic_write::write_bytes_atomic(&path, &bytes);
+        }
+    }
+}
+
+fn rebuild_registry_from_overview(
+    overview: &AgentDataOverview,
+    home: &Path,
+    roaming: Option<&Path>,
+    local_app: Option<&Path>,
+) -> HashMap<String, ValidatedTarget> {
+    let specs = agent_specs(home, roaming, local_app);
+    let root_map: HashMap<&str, (&str, Vec<PathBuf>)> = specs
+        .into_iter()
+        .map(|(id, name, roots)| (id, (name, roots)))
+        .collect();
+    let mut registry = HashMap::new();
+    for agent in &overview.agents {
+        let Some((aname, roots)) = root_map.get(agent.agent_id.as_str()) else {
+            continue;
+        };
+        for t in &agent.cleanable_targets {
+            let p = PathBuf::from(&t.path);
+            if is_protected_filename(&p) {
+                continue;
+            }
+            if let Some(root) = roots.iter().find(|r| p.starts_with(r)) {
+                registry.insert(
+                    t.id.clone(),
+                    ValidatedTarget {
+                        agent_id: agent.agent_id.clone(),
+                        agent_name: (*aname).to_string(),
+                        category: t.category.clone(),
+                        path: p,
+                        allowed_root: root.clone(),
+                    },
+                );
+            }
+        }
+    }
+    registry
+}
+
+pub fn get_cached_overview() -> Option<AgentDataOverview> {
+    if let Ok(guard) = LAST_SCAN_OVERVIEW.lock() {
+        if let Some(ov) = guard.as_ref() {
+            return Some(ov.clone());
+        }
+    }
+    let dir = crate::modules::account::get_data_dir().ok()?;
+    let bytes = fs::read(dir.join(SCAN_CACHE_FILENAME)).ok()?;
+    let overview: AgentDataOverview = serde_json::from_slice(&bytes).ok()?;
+    let (home, roaming, local_app) = resolve_default_dirs();
+    let rebuilt = rebuild_registry_from_overview(&overview, &home, roaming.as_deref(), local_app.as_deref());
+    if let Ok(mut reg_guard) = LAST_SCAN_TARGETS.lock() {
+        *reg_guard = rebuilt;
+    }
+    if let Ok(mut ov_guard) = LAST_SCAN_OVERVIEW.lock() {
+        *ov_guard = Some(overview.clone());
+    }
+    Some(overview)
+}
+
 fn scan_with_registry(
     home: &Path,
     roaming: Option<&Path>,
@@ -566,75 +822,141 @@ fn scan_with_registry(
 ) -> (AgentDataOverview, HashMap<String, ValidatedTarget>) {
     let mut registry = HashMap::new();
     let mut agents = Vec::new();
-    let mut total_bytes = 0u64;
-    let mut safe_cleanable_bytes = 0u64;
-    let mut sessions_bytes = 0u64;
-    let mut core_bytes = 0u64;
-
     for (agent_id, name, roots) in agent_specs(home, roaming, local_app) {
-        let mut sizes = DataBucketSizes::default();
-        let mut targets = Vec::new();
-        let mut incomplete = false;
-        let detected = !roots.is_empty();
-
-        for r in &roots {
-            if scan_root_dir(agent_id, r, &mut sizes, &mut targets, &mut registry) {
-                incomplete = true;
-            }
+        if roots.is_empty() {
+            continue;
         }
-        targets.sort_by(|a, b| b.bytes.cmp(&a.bytes));
-
-        total_bytes = total_bytes.saturating_add(sizes.total);
-        safe_cleanable_bytes = safe_cleanable_bytes.saturating_add(sizes.safe_cleanable);
-        sessions_bytes = sessions_bytes.saturating_add(sizes.sessions);
-        core_bytes = core_bytes.saturating_add(sizes.core);
-
-        if detected {
-            agents.push(AgentStorageEntry {
-                agent_id: agent_id.to_string(),
-                name: name.to_string(),
-                detected,
-                roots: roots
-                    .into_iter()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .collect(),
-                sizes,
-                cleanable_targets: targets,
-                incomplete,
-            });
-        }
+        let (entry, sub_reg) = scan_one_spec(agent_id, name, roots);
+        registry.extend(sub_reg);
+        agents.push(entry);
     }
-
-    agents.sort_by(|a, b| b.sizes.total.cmp(&a.sizes.total));
-    let scanned_at_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-
-    let overview = AgentDataOverview {
-        scanned_at_ms,
-        total_bytes,
-        safe_cleanable_bytes,
-        sessions_bytes,
-        core_bytes,
-        agents,
-    };
-    (overview, registry)
+    (build_overview(agents), registry)
 }
 
-pub fn scan_all_agents() -> AgentDataOverview {
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let roaming = dirs::config_dir();
-    let local_app = dirs::data_local_dir();
-    let (overview, registry) = scan_with_registry(&home, roaming.as_deref(), local_app.as_deref());
+pub fn scan_all_agents_with_progress<F>(scan_id: String, on_progress: F) -> AgentDataOverview
+where
+    F: Fn(ScanProgressEvent) + Sync,
+{
+    let (home, roaming, local_app) = resolve_default_dirs();
+    let specs: Vec<(&'static str, &'static str, Vec<PathBuf>)> =
+        agent_specs(&home, roaming.as_deref(), local_app.as_deref())
+            .into_iter()
+            .filter(|(_, _, roots)| !roots.is_empty())
+            .collect();
+    let total = specs.len();
+
+    on_progress(ScanProgressEvent {
+        scan_id: scan_id.clone(),
+        completed_agents: 0,
+        total_agents: total,
+        current_agent_id: String::new(),
+        current_agent_name: if total > 0 {
+            "正在准备并行扫描…".to_string()
+        } else {
+            "未检测到已安装的 Agent".to_string()
+        },
+        percent: if total == 0 { 100 } else { 0 },
+        partial_entry: None,
+    });
+
+    let results: Mutex<(Vec<AgentStorageEntry>, HashMap<String, ValidatedTarget>, usize)> =
+        Mutex::new((Vec::with_capacity(total), HashMap::new(), 0));
+
+    let chunk_size = 4usize;
+    for chunk in specs.chunks(chunk_size) {
+        std::thread::scope(|scope| {
+            for (agent_id, name, roots) in chunk {
+                let agent_id = *agent_id;
+                let name = *name;
+                let roots = roots.clone();
+                let results_ref = &results;
+                let progress_ref = &on_progress;
+                let scan_id_ref = &scan_id;
+                scope.spawn(move || {
+                    let (entry, sub_reg) = scan_one_spec(agent_id, name, roots);
+                    let completed = {
+                        let mut guard = results_ref.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.0.push(entry.clone());
+                        guard.1.extend(sub_reg);
+                        guard.2 += 1;
+                        guard.2
+                    };
+                    let pct = if total > 0 {
+                        ((completed * 100) / total).min(100) as u8
+                    } else {
+                        100
+                    };
+                    progress_ref(ScanProgressEvent {
+                        scan_id: scan_id_ref.clone(),
+                        completed_agents: completed,
+                        total_agents: total,
+                        current_agent_id: agent_id.to_string(),
+                        current_agent_name: name.to_string(),
+                        percent: pct,
+                        partial_entry: Some(entry),
+                    });
+                });
+            }
+        });
+    }
+
+    let (agents, registry, _) = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    let overview = build_overview(agents);
     if let Ok(mut guard) = LAST_SCAN_TARGETS.lock() {
         *guard = registry;
     }
+    if let Ok(mut guard) = LAST_SCAN_OVERVIEW.lock() {
+        *guard = Some(overview.clone());
+    }
+    persist_overview_cache(&overview);
     overview
+}
+
+#[allow(dead_code)]
+pub fn scan_all_agents() -> AgentDataOverview {
+    scan_all_agents_with_progress("direct".to_string(), |_| {})
+}
+
+pub fn scan_single_agent(agent_id: &str) -> Result<AgentDataOverview, String> {
+    let (home, roaming, local_app) = resolve_default_dirs();
+    let Some((spec_id, spec_name, roots)) =
+        agent_specs(&home, roaming.as_deref(), local_app.as_deref())
+            .into_iter()
+            .find(|(id, _, _)| *id == agent_id)
+    else {
+        return Err(format!("未知的 Agent: {agent_id}"));
+    };
+
+    let (updated_entry, updated_reg) = scan_one_spec(spec_id, spec_name, roots);
+
+    let mut agents = get_cached_overview().map(|ov| ov.agents).unwrap_or_default();
+    agents.retain(|a| a.agent_id != spec_id);
+    if updated_entry.detected {
+        agents.push(updated_entry);
+    }
+
+    if let Ok(mut reg_guard) = LAST_SCAN_TARGETS.lock() {
+        reg_guard.retain(|_, v| v.agent_id != spec_id);
+        reg_guard.extend(updated_reg);
+    }
+    let overview = build_overview(agents);
+    if let Ok(mut ov_guard) = LAST_SCAN_OVERVIEW.lock() {
+        *ov_guard = Some(overview.clone());
+    }
+    persist_overview_cache(&overview);
+    Ok(overview)
+}
+
+fn remove_single_file(path: &Path, mode: DeleteMode) -> Result<(), String> {
+    match mode {
+        DeleteMode::Trash => trash::delete(path).map_err(|e| e.to_string()),
+        DeleteMode::Permanent => fs::remove_file(path).map_err(|e| e.to_string()),
+    }
 }
 
 fn delete_path_contents_safe(
     target: &Path,
+    mode: DeleteMode,
     freed: &mut u64,
     deleted_files: &mut u64,
     deleted_dirs: &mut u64,
@@ -649,7 +971,7 @@ fn delete_path_contents_safe(
     }
     if meta.is_file() {
         let len = meta.len();
-        match fs::remove_file(target) {
+        match remove_single_file(target, mode) {
             Ok(()) => {
                 *freed = freed.saturating_add(len);
                 *deleted_files += 1;
@@ -679,13 +1001,13 @@ fn delete_path_contents_safe(
             continue;
         }
         if m.is_dir() {
-            delete_path_contents_safe(&p, freed, deleted_files, deleted_dirs, skipped_files);
+            delete_path_contents_safe(&p, mode, freed, deleted_files, deleted_dirs, skipped_files);
             if fs::remove_dir(&p).is_ok() {
                 *deleted_dirs += 1;
             }
         } else if m.is_file() {
             let len = m.len();
-            match fs::remove_file(&p) {
+            match remove_single_file(&p, mode) {
                 Ok(()) => {
                     *freed = freed.saturating_add(len);
                     *deleted_files += 1;
@@ -701,10 +1023,16 @@ fn delete_path_contents_safe(
 fn clean_targets_from_map(
     target_ids: &[String],
     allow_sessions: bool,
+    delete_mode: DeleteMode,
+    backup_before_delete: bool,
     registry: &HashMap<String, ValidatedTarget>,
-) -> AgentCleanupReport {
-    let mut report = AgentCleanupReport::default();
+) -> Result<AgentCleanupReport, String> {
+    let mut report = AgentCleanupReport {
+        delete_mode: delete_mode.as_str().to_string(),
+        ..Default::default()
+    };
     let mut seen = HashSet::new();
+    let mut ready: Vec<(String, ValidatedTarget)> = Vec::new();
 
     for tid in target_ids {
         if !seen.insert(tid.as_str()) {
@@ -781,13 +1109,26 @@ fn clean_targets_from_map(
                 continue;
             }
         }
+        ready.push((tid.clone(), vt.clone()));
+    }
 
+    if backup_before_delete && !ready.is_empty() {
+        let snap_inputs: Vec<(String, String, PathBuf)> = ready
+            .iter()
+            .map(|(_, vt)| (vt.agent_id.clone(), vt.agent_name.clone(), vt.path.clone()))
+            .collect();
+        let snap = agent_data_backup::create_pre_delete_snapshot(&snap_inputs)?;
+        report.backup_path = Some(snap.to_string_lossy().to_string());
+    }
+
+    for (tid, vt) in ready {
         let mut freed = 0u64;
         let mut del_files = 0u64;
         let mut del_dirs = 0u64;
         let mut skipped = 0u64;
         delete_path_contents_safe(
             &vt.path,
+            delete_mode,
             &mut freed,
             &mut del_files,
             &mut del_dirs,
@@ -801,9 +1142,14 @@ fn clean_targets_from_map(
         } else {
             "skipped_locked"
         };
+        let mode_hint = if matches!(delete_mode, DeleteMode::Trash) {
+            "移入回收站"
+        } else {
+            "永久删除"
+        };
         let message = match status {
-            "cleaned" => format!("已清理 {del_files} 个文件。"),
-            "partial" => format!("已清理 {del_files} 个文件，跳过 {skipped} 个被占用或受保护文件。"),
+            "cleaned" => format!("已{mode_hint} {del_files} 个文件。"),
+            "partial" => format!("已{mode_hint} {del_files} 个文件，跳过 {skipped} 个被占用或受保护文件。"),
             _ => format!("跳过 {skipped} 个被占用或受保护文件。"),
         };
 
@@ -812,9 +1158,9 @@ fn clean_targets_from_map(
         report.deleted_dirs = report.deleted_dirs.saturating_add(del_dirs);
         report.skipped_locked = report.skipped_locked.saturating_add(skipped);
         report.items.push(CleanupItemOutcome {
-            target_id: tid.clone(),
+            target_id: tid,
             path: vt.path.to_string_lossy().to_string(),
-            category: vt.category.clone(),
+            category: vt.category,
             status: status.to_string(),
             freed_bytes: freed,
             deleted_files: del_files,
@@ -823,15 +1169,87 @@ fn clean_targets_from_map(
         });
     }
 
-    report
+    Ok(report)
 }
 
-pub fn clean_targets(target_ids: &[String], allow_sessions: bool) -> AgentCleanupReport {
+pub fn clean_targets_with_options(
+    target_ids: &[String],
+    allow_sessions: bool,
+    delete_mode: DeleteMode,
+    backup_before_delete: bool,
+) -> Result<AgentCleanupReport, String> {
     let snapshot = LAST_SCAN_TARGETS
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
-    clean_targets_from_map(target_ids, allow_sessions, &snapshot)
+    let report = clean_targets_from_map(
+        target_ids,
+        allow_sessions,
+        delete_mode,
+        backup_before_delete,
+        &snapshot,
+    )?;
+    if report.deleted_files > 0 || report.freed_bytes > 0 {
+        append_audit_log(DataManagerAuditEntry {
+            timestamp_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+            action: "clean_targets".to_string(),
+            agent_id: "selected".to_string(),
+            target_count: report.deleted_files as usize,
+            bytes: report.freed_bytes,
+            delete_mode: Some(delete_mode.as_str().to_string()),
+            backup_path: report.backup_path.clone(),
+            summary: format!(
+                "清理 {} 个文件（{}，跳过 {}，拒绝 {}）",
+                report.deleted_files,
+                if matches!(delete_mode, DeleteMode::Trash) {
+                    "移入回收站"
+                } else {
+                    "永久删除"
+                },
+                report.skipped_locked,
+                report.rejected
+            ),
+        });
+    }
+    Ok(report)
+}
+
+#[allow(dead_code)]
+pub fn clean_targets(target_ids: &[String], allow_sessions: bool) -> AgentCleanupReport {
+    clean_targets_with_options(target_ids, allow_sessions, DeleteMode::Trash, false)
+        .unwrap_or_default()
+}
+
+pub(crate) fn append_audit_log(entry: DataManagerAuditEntry) {
+    let Ok(dir) = crate::modules::account::get_data_dir() else {
+        return;
+    };
+    let path = dir.join(AUDIT_LOG_FILENAME);
+    if let Ok(line) = serde_json::to_string(&entry) {
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
+pub fn list_audit_logs(limit: usize) -> Vec<DataManagerAuditEntry> {
+    let Ok(dir) = crate::modules::account::get_data_dir() else {
+        return Vec::new();
+    };
+    let Ok(file) = fs::File::open(dir.join(AUDIT_LOG_FILENAME)) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<DataManagerAuditEntry> = BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str::<DataManagerAuditEntry>(&line).ok())
+        .collect();
+    rows.reverse();
+    rows.truncate(limit.max(1));
+    rows
 }
 
 #[cfg(test)]
@@ -863,7 +1281,6 @@ mod tests {
         assert_eq!(entry.sizes.sessions, 2048);
         assert_eq!(entry.sizes.safe_cleanable, 1024 + 512 + 256);
         assert!(entry.sizes.core > 0);
-        // Core file auth.json must NEVER appear in cleanable targets or registry
         assert!(!entry.cleanable_targets.iter().any(|t| t.path.ends_with("auth.json")));
         assert!(!registry.values().any(|v| v.path.ends_with("auth.json")));
     }
@@ -876,7 +1293,6 @@ mod tests {
         fs::create_dir_all(codex.join("Cache")).unwrap();
         fs::create_dir_all(codex.join("sessions")).unwrap();
         fs::write(codex.join("Cache/item.bin"), vec![1u8; 1000]).unwrap();
-        // Protected file placed INSIDE cache directory must still survive!
         fs::write(codex.join("Cache/auth.json"), b"protected").unwrap();
         fs::write(codex.join("sessions/s1.jsonl"), vec![2u8; 500]).unwrap();
         fs::write(codex.join("auth.json"), b"root-protected").unwrap();
@@ -888,20 +1304,27 @@ mod tests {
             .map(|t| t.id.clone())
             .collect();
 
-        // Attempt cleanup WITHOUT allow_sessions
-        let report = clean_targets_from_map(&ids, false, &registry);
+        let report =
+            clean_targets_from_map(&ids, false, DeleteMode::Permanent, false, &registry).unwrap();
         assert_eq!(report.freed_bytes, 1000);
-        assert_eq!(report.rejected, 1); // sessions rejected
+        assert_eq!(report.rejected, 1);
         assert!(!codex.join("Cache/item.bin").exists());
-        assert!(codex.join("Cache/auth.json").exists(), "Protected file inside Cache must survive!");
-        assert!(codex.join("sessions/s1.jsonl").exists(), "Sessions must survive when not authorized!");
+        assert!(codex.join("Cache/auth.json").exists());
+        assert!(codex.join("sessions/s1.jsonl").exists());
         assert!(codex.join("auth.json").exists());
     }
 
     #[test]
     fn cleanup_rejects_unknown_ids_and_protected_files() {
         let registry = HashMap::new();
-        let report = clean_targets_from_map(&["dm-nonexistent".to_string()], true, &registry);
+        let report = clean_targets_from_map(
+            &["dm-nonexistent".to_string()],
+            true,
+            DeleteMode::Permanent,
+            false,
+            &registry,
+        )
+        .unwrap();
         assert_eq!(report.rejected, 1);
         assert_eq!(report.freed_bytes, 0);
         assert_eq!(report.items[0].status, "rejected");
@@ -920,7 +1343,6 @@ mod tests {
         fs::write(codex.join("config.toml.bak"), b"bak").unwrap();
         fs::write(codex.join("vault_manifest.json"), b"manifest").unwrap();
 
-        // Upstream Cockpit Tools directory must NEVER be scanned as Privacy Cockpit self data.
         let upstream_home = home.join(".cockpit_tools");
         let upstream_local = local_app.join("com.jlcodes.cockpit-tools");
         fs::create_dir_all(upstream_home.join("Cache")).unwrap();

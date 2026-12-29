@@ -369,5 +369,7 @@ pub mod privacy_net_guard;
 pub mod privacy_runtime_guard;
 pub mod vault_migration;
 pub mod agent_data_manager;
+pub mod agent_data_sessions;
+pub mod agent_data_backup;
 #[cfg(test)]
 pub(crate) mod account_storage_tests;
