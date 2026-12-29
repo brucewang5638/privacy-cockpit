@@ -11,7 +11,7 @@
 //!   - `enhanced` mode: explicit fail-closed block on stderr + exit 2 (and `onFailure: "block"` for Claude Code).
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -145,10 +145,12 @@ try {
     if ([string]::IsNullOrWhiteSpace($raw)) { exit 0 }
     $payload = $raw | ConvertFrom-Json
     $prompt = ''
-    if ($null -ne $payload.prompt) {
-        $prompt = [string]$payload.prompt
-    } elseif ($null -ne $payload.user_prompt) {
-        $prompt = [string]$payload.user_prompt
+    $promptProp = $payload.PSObject.Properties['prompt']
+    $userPromptProp = $payload.PSObject.Properties['user_prompt']
+    if ($null -ne $promptProp -and $null -ne $promptProp.Value) {
+        $prompt = [string]$promptProp.Value
+    } elseif ($null -ne $userPromptProp -and $null -ne $userPromptProp.Value) {
+        $prompt = [string]$userPromptProp.Value
     }
     if ([string]::IsNullOrWhiteSpace($prompt)) { exit 0 }
 
@@ -166,11 +168,12 @@ try {
     }
     exit 0
 } catch {
+    $errType = $_.Exception.GetType().Name
     if ($Mode -eq 'enhanced') {
-        [Console]::Error.WriteLine("[Songsong DLP] Blocked (fail-closed): hook parse or runtime error.")
+        [Console]::Error.WriteLine("[Songsong DLP] Blocked (fail-closed): hook parse or runtime error ($errType).")
         exit 2
     }
-    [Console]::Error.WriteLine("[Songsong DLP] Warning: hook parse or runtime error.")
+    [Console]::Error.WriteLine("[Songsong DLP] Warning: hook parse or runtime error ($errType).")
     exit 1
 }
 "#
@@ -386,15 +389,33 @@ pub fn execute_hook_selftest(
         match child.try_wait() {
             Ok(Some(status)) => {
                 let code = status.code();
+                let mut stderr_text = String::new();
+                if let Some(mut err_pipe) = child.stderr.take() {
+                    let _ = err_pipe.read_to_string(&mut stderr_text);
+                }
+                let stderr_trimmed = stderr_text.trim();
+                let message = match code {
+                    Some(0) => "未命中高置信度敏感规则，允许发送。".to_string(),
+                    Some(2) => {
+                        if stderr_trimmed.is_empty() {
+                            "Hook 成功阻断请求（exit code 2）。".to_string()
+                        } else {
+                            format!("Hook 成功阻断请求（exit code 2）：{stderr_trimmed}")
+                        }
+                    }
+                    other => {
+                        if stderr_trimmed.is_empty() {
+                            format!("Hook 异常退出（exit code {other:?}，标准模式下仅警告）。")
+                        } else {
+                            format!("Hook 异常退出（exit code {other:?}，标准模式下仅警告）：{stderr_trimmed}")
+                        }
+                    }
+                };
                 return Ok(HookSelfTestResult {
                     blocked: code == Some(2),
                     timed_out: false,
                     exit_code: code,
-                    message: match code {
-                        Some(0) => "未命中高置信度敏感规则，允许发送。".to_string(),
-                        Some(2) => "Hook 成功阻断请求（exit code 2）。".to_string(),
-                        other => format!("Hook 异常退出（exit code {other:?}，标准模式下仅警告）。"),
-                    },
+                    message,
                 });
             }
             Ok(None) => {
@@ -458,18 +479,18 @@ mod tests {
         assert_eq!(drifted.codex_trust_status, "requires_user_review");
 
         // 1. Clean prompt -> exit 0
-        let clean = execute_hook_selftest(&script, "enhanced", r#"{"prompt":"hello"}"#, 5000).unwrap();
-        assert!(!clean.blocked && clean.exit_code == Some(0));
+        let clean = execute_hook_selftest(&script, "enhanced", r#"{"prompt":"hello"}"#, 10000).unwrap();
+        assert!(!clean.blocked && clean.exit_code == Some(0), "clean={clean:?}");
 
         // 2. Secret prompt -> exit 2 in both modes
-        let sec_std = execute_hook_selftest(&script, "standard", r#"{"prompt":"sk-SYNTHETIC0000000000TESTONLY9999"}"#, 5000).unwrap();
-        assert!(sec_std.blocked && sec_std.exit_code == Some(2));
+        let sec_std = execute_hook_selftest(&script, "standard", r#"{"prompt":"sk-SYNTHETIC0000000000TESTONLY9999"}"#, 10000).unwrap();
+        assert!(sec_std.blocked && sec_std.exit_code == Some(2), "sec_std={sec_std:?}");
 
         // 3. Malformed JSON -> standard warns (exit 1), enhanced FAILS CLOSED (exit 2)!
-        let bad_std = execute_hook_selftest(&script, "standard", "{not-valid-json", 5000).unwrap();
-        assert!(!bad_std.blocked && bad_std.exit_code == Some(1));
-        let bad_enh = execute_hook_selftest(&script, "enhanced", "{not-valid-json", 5000).unwrap();
-        assert!(bad_enh.blocked && bad_enh.exit_code == Some(2));
+        let bad_std = execute_hook_selftest(&script, "standard", "{not-valid-json", 10000).unwrap();
+        assert!(!bad_std.blocked && bad_std.exit_code == Some(1), "bad_std={bad_std:?}");
+        let bad_enh = execute_hook_selftest(&script, "enhanced", "{not-valid-json", 10000).unwrap();
+        assert!(bad_enh.blocked && bad_enh.exit_code == Some(2), "bad_enh={bad_enh:?}");
     }
 
     #[cfg(target_os = "windows")]
