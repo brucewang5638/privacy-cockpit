@@ -5,6 +5,12 @@ import { changedClients } from './reload';
 import { reloadQueues } from './reloadStore';
 import { errorLines, type Kind, type Snapshot } from './matrix';
 
+function notifyInventoryUpdated(kind: Kind) {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('cockpit:client-extensions-updated', { detail: { kind } }));
+  }
+}
+
 // One scan per resource across window focus, explicit refresh and strict-mode mounts.
 // Only keep the last in-memory view. MCP secrets never go into web storage.
 const views = new Map<Kind, Snapshot>();
@@ -18,7 +24,10 @@ function scan(kind: Kind) {
   const version = revision[kind];
   const task = (kind === 'mcp' ? getMcpSnapshot() : getSkillsSnapshot())
     .then((next) => {
-      if (revision[kind] === version) views.set(kind, next);
+      if (revision[kind] === version) {
+        views.set(kind, next);
+        notifyInventoryUpdated(kind);
+      }
       return next;
     })
     .finally(() => {
@@ -92,6 +101,7 @@ export function useInventory(kind: Kind) {
     try {
       const next = await task;
       views.set(kind, { ...next, syncErrors: [], changedTargetIds: [] });
+      notifyInventoryUpdated(kind);
       reloadQueues[kind].apply(changedClients(kind, next));
       if (id === sequence.current) setData(next);
       const errors = errorLines(next);

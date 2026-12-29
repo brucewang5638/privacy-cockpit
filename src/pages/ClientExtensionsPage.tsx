@@ -55,6 +55,7 @@ import {
   groupCounts,
   isActive,
   physicalGroups,
+  platformAliases,
   readLayout,
   rowsFor,
   matrixColumnLimit,
@@ -113,7 +114,27 @@ function Pager({
   );
 }
 
-export default function ClientExtensionsPage({ kind }: { kind: Kind }) {
+export interface ClientExtensionsPageProps {
+  kind: Kind;
+  embedded?: boolean;
+  agentScope?: string;
+  hidePlatformFilter?: boolean;
+  addTriggerSeq?: number;
+  refreshTriggerSeq?: number;
+  onSummaryChange?: (summary: { total: number; reading: boolean; busy: boolean }) => void;
+  onSelectAgentScope?: (agentKey: string) => void;
+}
+
+export default function ClientExtensionsPage({
+  kind,
+  embedded = false,
+  agentScope,
+  hidePlatformFilter = false,
+  addTriggerSeq = 0,
+  refreshTriggerSeq = 0,
+  onSummaryChange,
+  onSelectAgentScope,
+}: ClientExtensionsPageProps) {
   const { t } = useTranslation();
   const mcp = kind === 'mcp';
   const heading = t(mcp ? 'clientExtensions.mcp.pageTitle' : 'clientExtensions.skills.pageTitle');
@@ -144,6 +165,7 @@ export default function ClientExtensionsPage({ kind }: { kind: Kind }) {
   const rows = useMemo(() => rowsFor(data, mcp ? 'name' : skillOrder), [data, mcp, skillOrder]);
   const { sidebarMenuEntries, moreMenuEntries } = useSideNavEntries();
   const inventory = data?.targets ?? noTargets;
+  const isScopedAgent = Boolean(agentScope && agentScope !== 'all');
   const all = useMemo(
     () =>
       byPlatform(inventory, kind, menuOrder(sidebarMenuEntries, moreMenuEntries)).map((col) =>
@@ -151,8 +173,15 @@ export default function ClientExtensionsPage({ kind }: { kind: Kind }) {
       ),
     [inventory, kind, sidebarMenuEntries, moreMenuEntries, t],
   );
+  const scopedCols = useMemo(
+    () =>
+      isScopedAgent
+        ? all.filter((c) => c.key === agentScope || (platformAliases[c.key] ?? c.key) === agentScope)
+        : all,
+    [all, agentScope, isScopedAgent],
+  );
   const targets = useMemo(() => all.flatMap((col) => col.targets), [all]);
-  const focused = all.find((c) => c.key === scope);
+  const focused = !isScopedAgent ? all.find((c) => c.key === scope) : undefined;
   const selectedLayout = useMemo(
     () =>
       layout ?? {
@@ -161,7 +190,8 @@ export default function ClientExtensionsPage({ kind }: { kind: Kind }) {
       },
     [all, layout],
   );
-  const active = all.filter((c) => !selectedLayout.hidden.includes(c.key));
+  const active = isScopedAgent ? scopedCols : all.filter((c) => !selectedLayout.hidden.includes(c.key));
+  const scopedTargets = useMemo(() => scopedCols.flatMap((c) => c.targets), [scopedCols]);
   const visible = focused
     ? physicalGroups(focused.targets, kind).map((group) => ({
         key: group[0].targetId,
@@ -184,9 +214,30 @@ export default function ClientExtensionsPage({ kind }: { kind: Kind }) {
     [rows, query, diff, onlyOn, focused],
   );
   const activityFilter = !focused ? activity : 'all';
-  const filtered = useMemo(() => activityFilter === 'all' ? matching
-    : matching.filter(row => (row.activeCount > 0) === (activityFilter === 'active')), [matching, activityFilter]);
-  const activeRows = !focused ? matching.reduce((total, row) => total + Number(row.activeCount > 0), 0) : 0;
+  const filtered = useMemo(
+    () =>
+      activityFilter === 'all'
+        ? matching
+        : matching.filter((row) => {
+            const on = isScopedAgent
+              ? scopedTargets.some((site) => isActive(row.sites.get(site.targetId)))
+              : row.activeCount > 0;
+            return on === (activityFilter === 'active');
+          }),
+    [matching, activityFilter, isScopedAgent, scopedTargets],
+  );
+  const activeRows = !focused
+    ? matching.reduce(
+        (total, row) =>
+          total +
+          Number(
+            isScopedAgent
+              ? scopedTargets.some((site) => isActive(row.sites.get(site.targetId)))
+              : row.activeCount > 0,
+          ),
+        0,
+      )
+    : 0;
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const index = Math.min(page, pages - 1);
   const displayed = filtered.slice(index * PAGE_SIZE, (index + 1) * PAGE_SIZE);
@@ -204,6 +255,33 @@ export default function ClientExtensionsPage({ kind }: { kind: Kind }) {
     ro.observe(el);
     return () => ro.disconnect();
   }, [focused?.key]);
+
+  const prevAddSeq = useRef(addTriggerSeq);
+  const prevRefreshSeq = useRef(refreshTriggerSeq);
+  useEffect(() => {
+    if (addTriggerSeq > prevAddSeq.current) {
+      prevAddSeq.current = addTriggerSeq;
+      clearDialogError();
+      setModal(mcp ? { type: 'mcp', editor: { create: true } } : { type: 'skills' });
+    }
+  }, [addTriggerSeq, clearDialogError, mcp]);
+  useEffect(() => {
+    if (refreshTriggerSeq > prevRefreshSeq.current) {
+      prevRefreshSeq.current = refreshTriggerSeq;
+      void refresh();
+    }
+  }, [refreshTriggerSeq, refresh]);
+  useEffect(() => {
+    onSummaryChange?.({ total: rows.length, reading, busy });
+  }, [onSummaryChange, rows.length, reading, busy]);
+  useEffect(() => {
+    if (isScopedAgent) {
+      setStart(0);
+      setScope('');
+      setExpanded(null);
+      setPage(0);
+    }
+  }, [agentScope, isScopedAgent]);
 
   useEffect(() => {
     if (scroll.current) scroll.current.scrollTop = 0;
@@ -477,30 +555,32 @@ export default function ClientExtensionsPage({ kind }: { kind: Kind }) {
   const titleCell = t(mcp ? 'clientExtensions.matrix.services' : 'clientExtensions.skills.pageTitle');
   const unavailable = error || (!modal && dialogError);
   return (
-    <main className="main-content cx-page" aria-label={heading}>
-      <header className="cx-toolbar">
-        <div className="cx-caption">
-          {mcp ? <PlugZap size={22} /> : <Blocks size={22} />}
-          <h1>{heading}</h1>
-          <span>{rows.length}</span>
-        </div>
-        <div className="cx-actions">
-          <IconButton
-            label={t('common.refresh')}
-            onClick={() => void refresh()}
-            disabled={reading || busy}
-          >
-            <RefreshCw size={16} className={reading ? 'cx-spin' : ''} />
-          </IconButton>
-          <button type="button" className="btn btn-primary" onClick={add} disabled={busy}>
-            <Plus size={16} />
-            <span className="cx-truncate">
-              {t(mcp ? 'clientExtensions.mcp.addServer' : 'clientExtensions.matrix.addSkill')}
-            </span>
-          </button>
-        </div>
-      </header>
-      {!focused && rows.length > 0 && (
+    <main className={`main-content cx-page${embedded ? ' is-embedded' : ''}`} aria-label={heading}>
+      {!embedded && (
+        <header className="cx-toolbar">
+          <div className="cx-caption">
+            {mcp ? <PlugZap size={22} /> : <Blocks size={22} />}
+            <h1>{heading}</h1>
+            <span>{rows.length}</span>
+          </div>
+          <div className="cx-actions">
+            <IconButton
+              label={t('common.refresh')}
+              onClick={() => void refresh()}
+              disabled={reading || busy}
+            >
+              <RefreshCw size={16} className={reading ? 'cx-spin' : ''} />
+            </IconButton>
+            <button type="button" className="btn btn-primary" onClick={add} disabled={busy}>
+              <Plus size={16} />
+              <span className="cx-truncate">
+                {t(mcp ? 'clientExtensions.mcp.addServer' : 'clientExtensions.matrix.addSkill')}
+              </span>
+            </button>
+          </div>
+        </header>
+      )}
+      {!focused && rows.length > 0 && (!isScopedAgent || scopedCols.length > 0) && (
         <ResultSegments<typeof activity> name={t('common.status')} value={activity}
           onChange={value => { setActivity(value); resetRows(); }} items={[
             { value: 'all', label: t('accounts.filters.all'), count: matching.length },
@@ -543,24 +623,26 @@ export default function ClientExtensionsPage({ kind }: { kind: Kind }) {
                 }}
               />
             )}
-            {focused && (
+            {!hidePlatformFilter && !isScopedAgent && focused && (
               <IconButton label={t('clientExtensions.matrix.platforms')} onClick={() => focus('')}>
                 <ChevronLeft size={16} />
               </IconButton>
             )}
-            <SingleSelectDropdown
-              className="cx-picker cx-platform-picker"
-              options={platformOptions}
-              value={focused?.key ?? ''}
-              variant="compact"
-              onChange={focus}
-              menuWidth={275}
-              ariaLabel={t('clientExtensions.matrix.platforms')}
-              search={{
-                label: t('common.search'),
-                emptyLabel: t('clientExtensions.common.noMatchingTitle'),
-              }}
-            />
+            {!hidePlatformFilter && !isScopedAgent && (
+              <SingleSelectDropdown
+                className="cx-picker cx-platform-picker"
+                options={platformOptions}
+                value={focused?.key ?? ''}
+                variant="compact"
+                onChange={focus}
+                menuWidth={275}
+                ariaLabel={t('clientExtensions.matrix.platforms')}
+                search={{
+                  label: t('common.search'),
+                  emptyLabel: t('clientExtensions.common.noMatchingTitle'),
+                }}
+              />
+            )}
             {focused && (
               <button
                 type="button"
@@ -703,7 +785,13 @@ export default function ClientExtensionsPage({ kind }: { kind: Kind }) {
                           type="button"
                           className="cx-col"
                           title={label + ' · ' + targetPath(col.targets[0], kind)}
-                          onClick={() => focus(focused ? '' : col.key)}
+                          onClick={() => {
+                            if (onSelectAgentScope && !isScopedAgent) {
+                              onSelectAgentScope(platformAliases[col.key] ?? col.key);
+                            } else {
+                              focus(focused ? '' : col.key);
+                            }
+                          }}
                         >
                           <PlatformIcon name={col.targets[0].platformKey} size={17} />
                           <span className="cx-truncate">{label}</span>
@@ -748,6 +836,16 @@ export default function ClientExtensionsPage({ kind }: { kind: Kind }) {
             <div className="cx-empty" role="status">
               <Loader2 size={20} className="cx-spin" />
               {t('common.loading')}
+            </div>
+          ) : data && isScopedAgent && scopedCols.length === 0 ? (
+            <div className="cx-empty" role="status">
+              {mcp ? <PlugZap size={24} /> : <Blocks size={24} />}
+              <strong>暂未检测到该平台的本地 {mcp ? 'MCP' : 'Skills'} 配置入口</strong>
+              {onSelectAgentScope && (
+                <button type="button" className="cx-text" onClick={() => onSelectAgentScope('all')}>
+                  返回全局一览
+                </button>
+              )}
             </div>
           ) : data && rows.length === 0 ? (
             <div className="cx-empty" role="status">

@@ -4,6 +4,10 @@ import { getMcpSnapshot, getSkillsSnapshot } from './clientExtensionsService';
 import { platformAliases } from '../components/client-extensions/matrix';
 import { isTauriRuntime } from './privacyShieldService';
 
+export const CLIENT_EXTENSIONS_UPDATED_EVENT = 'cockpit:client-extensions-updated';
+
+const SOURCE_ONLY_PLATFORMS = new Set(['agents', 'codex_system', 'plugin_cache']);
+
 export interface ExtensionItemStatus {
   id: string;
   name: string;
@@ -21,80 +25,54 @@ export interface AgentExtensionCoverage {
 }
 
 export interface CoverageSnapshot {
-  isPreview: boolean;
+  loading: boolean;
+  error: string | null;
   byAgent: Partial<Record<PlatformId, AgentExtensionCoverage>>;
   totalItems: number;
+  mcpTotal: number;
+  skillsTotal: number;
+  builtinMcpCount: number;
+  builtinSkillsCount: number;
 }
 
-const PREVIEW_CATALOG: Array<{ id: string; name: string; kind: 'mcp' | 'skills' }> = [
-  { id: 'filesystem', name: 'filesystem (文件读写)', kind: 'mcp' },
-  { id: 'github', name: 'github (仓库检索)', kind: 'mcp' },
-  { id: 'privacy-guard', name: 'privacy-guard (隐私规则)', kind: 'skills' },
-  { id: 'code-review', name: 'code-review (代码审查)', kind: 'skills' },
-];
-
-const PREVIEW_INSTALLED_MAP: Partial<Record<PlatformId, string[]>> = {
-  codex: ['filesystem', 'github', 'privacy-guard'],
-  claude_manager: ['filesystem', 'github', 'privacy-guard', 'code-review'],
-  antigravity: ['filesystem', 'privacy-guard', 'code-review'],
-  cursor: ['filesystem', 'code-review'],
-  'github-copilot': ['github'],
-  windsurf: ['filesystem', 'privacy-guard'],
-  trae: [],
+const EMPTY_SNAPSHOT: CoverageSnapshot = {
+  loading: false,
+  error: null,
+  byAgent: {},
+  totalItems: 0,
+  mcpTotal: 0,
+  skillsTotal: 0,
+  builtinMcpCount: 0,
+  builtinSkillsCount: 0,
 };
-
-function buildPreviewCoverage(): CoverageSnapshot {
-  const byAgent: Partial<Record<PlatformId, AgentExtensionCoverage>> = {};
-  (Object.keys(PREVIEW_INSTALLED_MAP) as PlatformId[]).forEach((pid) => {
-    const installedSet = new Set(PREVIEW_INSTALLED_MAP[pid] ?? []);
-    const items = PREVIEW_CATALOG.map((c) => ({
-      ...c,
-      installed: installedSet.has(c.id),
-    }));
-    const mcps = items.filter((i) => i.kind === 'mcp');
-    const skills = items.filter((i) => i.kind === 'skills');
-    byAgent[pid] = {
-      platformId: pid,
-      mcpInstalled: mcps.filter((i) => i.installed).length,
-      mcpTotal: mcps.length,
-      skillsInstalled: skills.filter((i) => i.installed).length,
-      skillsTotal: skills.length,
-      items,
-    };
-  });
-  return {
-    isPreview: true,
-    byAgent,
-    totalItems: PREVIEW_CATALOG.length,
-  };
-}
 
 function normalizePlatform(key: string): PlatformId | null {
   if (key in platformAliases) return platformAliases[key];
   return key as PlatformId;
 }
 
+export function emitClientExtensionsUpdated(kind: 'mcp' | 'skills'): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(CLIENT_EXTENSIONS_UPDATED_EVENT, { detail: { kind } }));
+}
+
 export function useExtensionCoverage(): CoverageSnapshot & { reload: () => void } {
-  const [snapshot, setSnapshot] = useState<CoverageSnapshot>(() => buildPreviewCoverage());
+  const [snapshot, setSnapshot] = useState<CoverageSnapshot>(() => ({
+    ...EMPTY_SNAPSHOT,
+    loading: isTauriRuntime(),
+  }));
 
   const load = useCallback(async () => {
     if (!isTauriRuntime()) {
-      setSnapshot(buildPreviewCoverage());
+      setSnapshot(EMPTY_SNAPSHOT);
       return;
     }
+    setSnapshot((prev) => ({ ...prev, loading: true, error: null }));
     try {
       const [mcpSnap, skillsSnap] = await Promise.all([
         getMcpSnapshot(),
         getSkillsSnapshot(),
       ]);
-      const hasTargets =
-        (mcpSnap?.targets?.length ?? 0) > 0 || (skillsSnap?.targets?.length ?? 0) > 0;
-      const hasEntries =
-        (mcpSnap?.entries?.length ?? 0) > 0 || (skillsSnap?.entries?.length ?? 0) > 0;
-      if (!hasTargets || !hasEntries) {
-        setSnapshot(buildPreviewCoverage());
-        return;
-      }
 
       const byAgent: Partial<Record<PlatformId, AgentExtensionCoverage>> = {};
       const ensure = (pid: PlatformId): AgentExtensionCoverage => {
@@ -111,12 +89,27 @@ export function useExtensionCoverage(): CoverageSnapshot & { reload: () => void 
         return byAgent[pid]!;
       };
 
-      const mcpEntries = mcpSnap.entries ?? [];
-      mcpSnap.targets.forEach((target) => {
+      // Only count real user-writable client targets (exclude plugin_cache / codex_system / read-only).
+      const mcpTargets = (mcpSnap?.targets ?? []).filter(
+        (t) =>
+          t.supportsMcp &&
+          !t.mcpReadOnly &&
+          !SOURCE_ONLY_PLATFORMS.has(t.platformKey) &&
+          (t.detected || Boolean(t.readError)),
+      );
+      const mcpTargetIdSet = new Set(mcpTargets.map((t) => t.targetId));
+      const mcpEntries = mcpSnap?.entries ?? [];
+      const userMcpEntries = mcpEntries.filter(
+        (e) =>
+          e.placements.some((p) => mcpTargetIdSet.has(p.targetId)) ||
+          Boolean(e.inLibrary && !e.isBuiltin),
+      );
+
+      mcpTargets.forEach((target) => {
         const pid = normalizePlatform(target.platformKey);
         if (!pid) return;
         const cov = ensure(pid);
-        mcpEntries.forEach((entry) => {
+        userMcpEntries.forEach((entry) => {
           const id = entry.serverId;
           if (!id || cov.items.some((i) => i.kind === 'mcp' && i.id === id)) return;
           const installed = entry.placements.some(
@@ -128,12 +121,26 @@ export function useExtensionCoverage(): CoverageSnapshot & { reload: () => void 
         });
       });
 
-      const skillEntries = skillsSnap.entries ?? [];
-      skillsSnap.targets.forEach((target) => {
+      const skillTargets = (skillsSnap?.targets ?? []).filter(
+        (t) =>
+          t.supportsSkills &&
+          !t.skillsReadOnly &&
+          !SOURCE_ONLY_PLATFORMS.has(t.platformKey) &&
+          (t.detected || Boolean(t.readError)),
+      );
+      const skillTargetIdSet = new Set(skillTargets.map((t) => t.targetId));
+      const skillEntries = skillsSnap?.entries ?? [];
+      const userSkillEntries = skillEntries.filter(
+        (e) =>
+          e.placements.some((p) => skillTargetIdSet.has(p.targetId)) ||
+          Boolean(e.inLibrary && !e.isBuiltin),
+      );
+
+      skillTargets.forEach((target) => {
         const pid = normalizePlatform(target.platformKey);
         if (!pid) return;
         const cov = ensure(pid);
-        skillEntries.forEach((entry) => {
+        userSkillEntries.forEach((entry) => {
           const id = entry.skillId;
           const name = entry.name || id;
           if (!id || cov.items.some((i) => i.kind === 'skills' && i.id === id)) return;
@@ -147,17 +154,33 @@ export function useExtensionCoverage(): CoverageSnapshot & { reload: () => void 
       });
 
       setSnapshot({
-        isPreview: false,
+        loading: false,
+        error: null,
         byAgent,
-        totalItems: mcpEntries.length + skillEntries.length,
+        totalItems: userMcpEntries.length + userSkillEntries.length,
+        mcpTotal: userMcpEntries.length,
+        skillsTotal: userSkillEntries.length,
+        builtinMcpCount: Math.max(0, mcpEntries.length - userMcpEntries.length),
+        builtinSkillsCount: Math.max(0, skillEntries.length - userSkillEntries.length),
       });
-    } catch {
-      setSnapshot(buildPreviewCoverage());
+    } catch (err) {
+      setSnapshot({
+        ...EMPTY_SNAPSHOT,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }, []);
 
   useEffect(() => {
     void load();
+    if (typeof window === 'undefined') return;
+    const onUpdated = () => {
+      void load();
+    };
+    window.addEventListener(CLIENT_EXTENSIONS_UPDATED_EVENT, onUpdated);
+    return () => {
+      window.removeEventListener(CLIENT_EXTENSIONS_UPDATED_EVENT, onUpdated);
+    };
   }, [load]);
 
   return { ...snapshot, reload: () => void load() };
