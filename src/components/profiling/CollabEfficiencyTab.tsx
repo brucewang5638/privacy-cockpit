@@ -116,32 +116,34 @@ export function CollabEfficiencyTab({ profile, palette }: CollabEfficiencyTabPro
             <span className="oc-card-meta">平均人工干预次数</span>
           </div>
 
-          <div className="oc-worry-list">
-            {collabEfficiency.aiWorryFree.map((row) => (
-              <div key={row.platformId} className="oc-worry-item">
-                <div className="oc-worry-top">
-                  <span className="oc-worry-name">{row.name}</span>
-                  <span className="oc-worry-meta">
-                    样本 {row.sampleSize} · 首通 {row.firstPassPct}%
-                  </span>
-                  <strong className="oc-worry-val">{row.avgInterventions} 次</strong>
+          {collabEfficiency.aiWorryFree.length === 0 ? (
+            <p className="oc-body-text" style={{ padding: '16px 0' }}>
+              暂未采集到跨 Agent 验收与人工干预数据，本页不展示模拟排名。
+            </p>
+          ) : (
+            <div className="oc-worry-list">
+              {collabEfficiency.aiWorryFree.map((row) => (
+                <div key={row.platformId} className="oc-worry-item">
+                  <div className="oc-worry-top">
+                    <span className="oc-worry-name">{row.name}</span>
+                    <span className="oc-worry-meta">
+                      样本 {row.sampleSize} · 首通 {row.firstPassPct}%
+                    </span>
+                    <strong className="oc-worry-val">{row.avgInterventions} 次</strong>
+                  </div>
+                  <div className="oc-worry-track">
+                    <div
+                      className="oc-worry-fill"
+                      style={{
+                        width: `${Math.min(100, (row.avgInterventions / 5) * 100)}%`,
+                        background: row.color,
+                      }}
+                    />
+                  </div>
                 </div>
-                <div className="oc-worry-track">
-                  <div
-                    className="oc-worry-fill"
-                    style={{
-                      width: `${Math.min(100, (row.avgInterventions / 5) * 100)}%`,
-                      background: row.color,
-                    }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <p className="oc-body-text">
-            在已有明确验收结果的同类开发任务中，<b>Codex</b> 平均仅需你干预 <b>1.8 次</b>，自主完成度最高。
-          </p>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* AI Division Map */}
@@ -153,19 +155,27 @@ export function CollabEfficiencyTab({ profile, palette }: CollabEfficiencyTabPro
             </div>
             <span className="oc-card-meta">Agent × 任务交叉占比</span>
           </div>
-          <EChartBox option={matrixOption} height={246} ariaLabel="AI 分工地图矩阵" />
-          <div className="oc-role-list">
-            {collabEfficiency.divisionRoles.map((r, i) => (
-              <div key={r.role} className="oc-role-row">
-                <span className="oc-role-icon" style={{ color: r.color }}>
-                  {roleIcons[i % roleIcons.length]}
-                </span>
-                <span className="oc-role-text">
-                  <b>{r.role} · {r.agent}</b> — {r.summary}
-                </span>
+          {collabEfficiency.divisionMatrix.length > 0 ? (
+            <>
+              <EChartBox option={matrixOption} height={246} ariaLabel="AI 分工地图矩阵" />
+              <div className="oc-role-list">
+                {collabEfficiency.divisionRoles.map((r, i) => (
+                  <div key={r.role} className="oc-role-row">
+                    <span className="oc-role-icon" style={{ color: r.color }}>
+                      {roleIcons[i % roleIcons.length]}
+                    </span>
+                    <span className="oc-role-text">
+                      <b>{r.role} · {r.agent}</b> — {r.summary}
+                    </span>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </>
+          ) : (
+            <p className="oc-body-text" style={{ padding: '16px 0' }}>
+              暂未采集到跨 Agent 任务分工记录。
+            </p>
+          )}
         </div>
       </section>
     </div>

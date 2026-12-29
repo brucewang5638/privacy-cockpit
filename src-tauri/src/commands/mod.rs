@@ -56,6 +56,7 @@ pub mod orca;
 pub mod privacy_shield;
 pub mod vault_migration;
 pub mod agent_data_manager;
+pub mod profiling_index;
 pub mod provider_current;
 pub mod qoder;
 pub mod qoder_cn;

@@ -1,186 +1,849 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
-  CheckCircle2,
-  Sparkles,
+  FolderGit2,
+  TrendingDown,
+  TrendingUp,
 } from 'lucide-react';
 import { EChartBox, type ChartPalette } from '../charts/EChartBox';
 import { Eli5Tip } from '../common/Eli5Tip';
-import { formatUsd } from '../../services/sessionAnalyticsService';
 import {
-  PILLAR_META,
-  type ObjectProfileSnapshot,
-  type PillarId,
-  type ProfileTabId,
-} from '../../services/objectProfilingService';
+  aggregateWeeklySeries,
+  buildFactualOverviewSummary,
+  buildKeyChangeInsights,
+  type ProfilingQueryResponse,
+  type ProfilingViewId,
+} from '../../services/profilingIndexService';
+import {
+  DIAGNOSTIC_KIND_META,
+  TOOL_CATEGORY_LABELS,
+  formatDiagnosticHeadline,
+  formatDurationMsSafe,
+  formatExactInt,
+  formatPctSafe,
+  formatShortDate,
+  formatTokensSafe,
+  formatUsdSafe,
+} from '../../utils/profilingFormat';
+import { MetricKpiCard } from './shared/MetricKpiCard';
+import { MetricCredibilityBadge, DataFidelityBadge } from './shared/MetricBadge';
 
 interface OverviewProfileTabProps {
-  profile: ObjectProfileSnapshot;
+  data: ProfilingQueryResponse;
   palette: ChartPalette;
-  onSelectTab: (tab: ProfileTabId) => void;
+  resolveAgentLabel: (agentId: string) => string;
+  onSelectView: (view: ProfilingViewId) => void;
+  onSelectAgent: (agentId: string) => void;
+  onSelectProject: (project: string) => void;
+  onSelectModel: (model: string) => void;
 }
 
-const PILLAR_ORDER: PillarId[] = ['resource', 'productivity', 'behavior', 'diagnosis'];
+type TrendMetricMode = 'tokens' | 'sessions' | 'prompts' | 'cost';
+type GranularityMode = 'day' | 'week';
+type DistMetricMode = 'tokens' | 'sessions' | 'prompts' | 'tools';
+type DistGroupMode = 'agent' | 'model' | 'tool';
+
+function formatDiagnosticSuggestion(kind: string): string {
+  switch (kind) {
+    case 'repeated_failure':
+      return '建议检查重复报错原因，尝试补充上下文或拆分步骤。';
+    case 'repeated_file_read':
+      return '短时重复读取同一文件，可确认是否缺少关键摘要或缓存上下文。';
+    case 'bloated_context':
+      return '高轮次长会话，可考虑适时开启新会话以降低缓存读取成本。';
+    case 'high_abort_rate':
+      return '主动中止偏多，建议在首条指令明确约束范围与验收条件。';
+    case 'frequent_compaction':
+      return '上下文频繁压缩可能丢失早期细节，建议按阶段拆分任务。';
+    default:
+      return '点击查看对应会话与统计证据，自行判断是否需要优化。';
+  }
+}
 
 export function OverviewProfileTab({
-  profile,
+  data,
   palette,
-  onSelectTab,
+  resolveAgentLabel,
+  onSelectView,
+  onSelectAgent,
+  onSelectProject,
+  onSelectModel,
 }: OverviewProfileTabProps) {
-  const radarOption = useMemo(() => {
-    const dims = profile.dimensions12;
+  const [trendMode, setTrendMode] = useState<TrendMetricMode>('tokens');
+  const [granularity, setGranularity] = useState<GranularityMode>(
+    data.rangeDays === 90 ? 'week' : 'day',
+  );
+  const [comparePrev, setComparePrev] = useState(false);
+  const [selectedBucket, setSelectedBucket] = useState<{
+    label: string;
+    startDay: string;
+    endDay: string;
+  } | null>(null);
+
+  const [distGroup, setDistGroup] = useState<DistGroupMode>(
+    data.agentId === 'all' && data.byAgent.length > 1 ? 'agent' : 'model',
+  );
+  const [distMetric, setDistMetric] = useState<DistMetricMode>('tokens');
+
+  const effectiveGranularity: GranularityMode = data.rangeDays === 90 ? granularity : 'day';
+  const effectiveDistGroup: DistGroupMode =
+    distGroup === 'agent' && (data.agentId !== 'all' || data.byAgent.length === 0)
+      ? 'model'
+      : distGroup;
+
+  const summary = useMemo(
+    () => buildFactualOverviewSummary(data, resolveAgentLabel),
+    [data, resolveAgentLabel],
+  );
+  const changeInsights = useMemo(() => buildKeyChangeInsights(data), [data]);
+
+  const seriesColors = useMemo(
+    () => [palette.accent, palette.ok, palette.purple, palette.cyan, palette.warn, palette.err],
+    [palette],
+  );
+
+  const { curPts, prevPts } = useMemo(() => {
+    const normalizeDay = (pts: typeof data.dailySeries) =>
+      pts.map((p) => ({
+        ...p,
+        label: p.day.slice(5),
+        startDay: p.day,
+        endDay: p.day,
+      }));
+    if (effectiveGranularity === 'week') {
+      return {
+        curPts: aggregateWeeklySeries(data.dailySeries),
+        prevPts: aggregateWeeklySeries(data.previousDailySeries ?? []),
+      };
+    }
+    return {
+      curPts: normalizeDay(data.dailySeries),
+      prevPts: normalizeDay(data.previousDailySeries ?? []),
+    };
+  }, [data.dailySeries, data.previousDailySeries, effectiveGranularity]);
+
+  const trendOption = useMemo(() => {
+    const labels = curPts.map((p) => p.label);
+    const showCompare = comparePrev && data.growth.previousWindowCovered && prevPts.length > 0;
+    const pickVal = (p: (typeof curPts)[number] | undefined) => {
+      if (!p) return 0;
+      if (trendMode === 'tokens') return p.totalTokens;
+      if (trendMode === 'sessions') return p.sessions;
+      if (trendMode === 'prompts') return p.prompts;
+      return Number(p.estimatedUsd.toFixed(2));
+    };
+
+    const yAxisFormatter = (v: number) => {
+      if (trendMode === 'tokens') return formatTokensSafe(v);
+      if (trendMode === 'cost') return `$${v}`;
+      return `${v}`;
+    };
+
+    const series: Array<Record<string, unknown>> =
+      trendMode === 'tokens'
+        ? [
+            {
+              name: '缓存读取',
+              type: 'bar',
+              stack: 'tok',
+              barMaxWidth: effectiveGranularity === 'week' ? 28 : 16,
+              itemStyle: { color: palette.ok, opacity: 0.78 },
+              data: curPts.map((p) => p.cacheReadTokens),
+            },
+            {
+              name: '新增输入/写入',
+              type: 'bar',
+              stack: 'tok',
+              barMaxWidth: effectiveGranularity === 'week' ? 28 : 16,
+              itemStyle: { color: palette.accent },
+              data: curPts.map((p) => p.inputTokens + p.cacheWriteTokens),
+            },
+            {
+              name: '输出与思考',
+              type: 'bar',
+              stack: 'tok',
+              barMaxWidth: effectiveGranularity === 'week' ? 28 : 16,
+              itemStyle: { color: palette.purple, borderRadius: [3, 3, 0, 0] },
+              data: curPts.map((p) => p.outputTokens + p.thinkingTokens),
+            },
+          ]
+        : [
+            {
+              name:
+                trendMode === 'sessions'
+                  ? '活跃会话'
+                  : trendMode === 'prompts'
+                    ? '用户指令'
+                    : 'API 等价费用（估算）',
+              type: trendMode === 'cost' ? 'line' : 'bar',
+              smooth: true,
+              barMaxWidth: effectiveGranularity === 'week' ? 28 : 16,
+              areaStyle: trendMode === 'cost' ? { color: palette.warn, opacity: 0.14 } : undefined,
+              lineStyle: trendMode === 'cost' ? { color: palette.warn, width: 2 } : undefined,
+              itemStyle: {
+                color:
+                  trendMode === 'sessions'
+                    ? palette.accent
+                    : trendMode === 'prompts'
+                      ? palette.ok
+                      : palette.warn,
+                borderRadius: trendMode === 'cost' ? undefined : [3, 3, 0, 0],
+              },
+              data: curPts.map((p) => pickVal(p)),
+            },
+          ];
+
+    if (showCompare) {
+      series.push({
+        name: '上一周期',
+        type: 'line',
+        smooth: true,
+        symbol: 'none',
+        lineStyle: { color: palette.fg3, width: 1.5, type: 'dashed' },
+        itemStyle: { color: palette.fg3 },
+        data: curPts.map((_, i) => pickVal(prevPts[i])),
+      });
+    }
+
+    return {
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: palette.surface,
+        borderColor: palette.border,
+        textStyle: { color: palette.fg, fontSize: 12 },
+        formatter: (params: Array<{ dataIndex: number }>) => {
+          const idx = params[0]?.dataIndex ?? 0;
+          const pt = curPts[idx];
+          if (!pt) return '';
+          const title =
+            pt.startDay === pt.endDay ? pt.startDay : `${pt.startDay} 至 ${pt.endDay}`;
+          const lines = [`<div style="font-weight:600;margin-bottom:4px">${title}</div>`];
+          if (trendMode === 'tokens') {
+            lines.push(`总处理 Token：<b>${formatExactInt(pt.totalTokens)}</b>`);
+            lines.push(`缓存读取：${formatExactInt(pt.cacheReadTokens)}`);
+            lines.push(`新增输入/写入：${formatExactInt(pt.inputTokens + pt.cacheWriteTokens)}`);
+            lines.push(`输出与思考：${formatExactInt(pt.outputTokens + pt.thinkingTokens)}`);
+          } else if (trendMode === 'sessions') {
+            lines.push(`活跃会话：<b>${formatExactInt(pt.sessions)}</b>`);
+            lines.push(`用户指令：${formatExactInt(pt.prompts)}`);
+          } else if (trendMode === 'prompts') {
+            lines.push(`用户指令：<b>${formatExactInt(pt.prompts)}</b>`);
+            lines.push(`工具调用：${formatExactInt(pt.toolCalls)}`);
+          } else {
+            lines.push(`API 等价费用（估算）：<b>${formatUsdSafe(pt.estimatedUsd)}</b>`);
+            lines.push(`缓存费用差额（估算）：${formatUsdSafe(pt.cacheSavingsUsd)}`);
+          }
+          if (showCompare && prevPts[idx]) {
+            lines.push(
+              `<span style="color:${palette.fg3}">上周期同期：${yAxisFormatter(pickVal(prevPts[idx]))}</span>`,
+            );
+          }
+          lines.push(
+            `<span style="color:${palette.accent};font-size:11px">点击下钻查看该时段高消耗会话</span>`,
+          );
+          return lines.join('<br/>');
+        },
+      },
+      legend: {
+        top: 0,
+        right: 4,
+        itemWidth: 10,
+        itemHeight: 8,
+        textStyle: { color: palette.fg2, fontSize: 11 },
+      },
+      grid: { left: 56, right: 16, top: 32, bottom: 26 },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisLine: { lineStyle: { color: palette.border } },
+        axisLabel: { color: palette.fg3, fontSize: 10.5 },
+      },
+      yAxis: {
+        type: 'value',
+        splitLine: { lineStyle: { color: palette.border, type: 'dashed' } },
+        axisLabel: { color: palette.fg3, fontSize: 10.5, formatter: yAxisFormatter },
+      },
+      series,
+    };
+  }, [comparePrev, curPts, data.growth.previousWindowCovered, effectiveGranularity, palette, prevPts, trendMode]);
+
+  const drilldownSessions = useMemo(() => {
+    if (!selectedBucket) return [];
+    return data.topSessions
+      .filter((s) => {
+        const ts = s.endedAtMs ?? s.startedAtMs;
+        if (!ts) return false;
+        const d = formatShortDate(ts);
+        return d >= selectedBucket.startDay && d <= selectedBucket.endDay;
+      })
+      .slice(0, 5);
+  }, [data.topSessions, selectedBucket]);
+
+  const distMetricLabel =
+    distMetric === 'tokens'
+      ? 'Token 占比'
+      : distMetric === 'sessions'
+        ? '会话占比'
+        : distMetric === 'prompts'
+          ? '指令占比'
+          : '工具调用占比';
+
+  const distItems = useMemo(() => {
+    if (effectiveDistGroup === 'agent') {
+      const totalBy = (a: (typeof data.byAgent)[number]) =>
+        distMetric === 'tokens'
+          ? a.totalTokens
+          : distMetric === 'sessions'
+            ? a.sessions
+            : distMetric === 'prompts'
+              ? a.prompts
+              : a.toolCalls;
+      const denom = data.byAgent.reduce((s, a) => s + totalBy(a), 0) || 1;
+      const totalSess = data.byAgent.reduce((s, a) => s + a.sessions, 0) || 1;
+      return [...data.byAgent]
+        .sort((a, b) => totalBy(b) - totalBy(a))
+        .slice(0, 6)
+        .map((a) => {
+          const val = totalBy(a);
+          const pct = (val / denom) * 100;
+          const sessPct = (a.sessions / totalSess) * 100;
+          return {
+            key: a.agentId,
+            label: resolveAgentLabel(a.agentId),
+            value: val,
+            sharePct: pct,
+            meta: `${formatTokensSafe(a.totalTokens)} Token · ${sessPct.toFixed(1)}% 会话（${formatExactInt(a.sessions)} 场）`,
+          };
+        });
+    }
+    if (effectiveDistGroup === 'model') {
+      return data.byModel.slice(0, 6).map((m) => ({
+        key: m.model,
+        label: m.model,
+        value: m.tokens > 0 ? m.tokens : m.turns,
+        sharePct: m.sharePct,
+        meta: `${formatTokensSafe(m.tokens)} Token · ${formatUsdSafe(m.estimatedUsd)}（估算）`,
+      }));
+    }
+    return data.byToolCategory.slice(0, 7).map((tc) => ({
+      key: tc.toolCategory,
+      label: TOOL_CATEGORY_LABELS[tc.toolCategory] ?? tc.toolCategory,
+      value: tc.calls,
+      sharePct: tc.sharePct,
+      meta: `${formatExactInt(tc.calls)} 次 · 报错 ${formatPctSafe(tc.errorRatePct, 1)}`,
+    }));
+  }, [data.byAgent, data.byModel, data.byToolCategory, distMetric, effectiveDistGroup, resolveAgentLabel]);
+
+  const distOption = useMemo(() => {
     return {
       tooltip: {
         trigger: 'item',
         backgroundColor: palette.surface,
         borderColor: palette.border,
         textStyle: { color: palette.fg, fontSize: 12 },
-      },
-      radar: {
-        radius: '67%',
-        center: ['50%', '52%'],
-        splitNumber: 4,
-        axisName: {
-          color: palette.fg2,
-          fontSize: 11,
-        },
-        splitLine: { lineStyle: { color: palette.border } },
-        splitArea: { areaStyle: { color: ['transparent'] } },
-        axisLine: { lineStyle: { color: palette.border } },
-        indicator: dims.map((d) => ({ name: d.name, max: 100 })),
+        formatter: (p: { name: string; value: number; percent: number }) =>
+          `${p.name}<br/><b>${formatExactInt(p.value)}</b>（${p.percent.toFixed(1)}%）`,
       },
       series: [
         {
-          type: 'radar',
-          data: [
-            {
-              name: profile.scopeLabel,
-              value: dims.map((d) => d.score),
-              areaStyle: { color: palette.accent, opacity: 0.2 },
-              lineStyle: { color: palette.accent, width: 2 },
-              itemStyle: { color: palette.accent },
-              symbolSize: 5,
-            },
-          ],
+          type: 'pie',
+          radius: ['54%', '79%'],
+          center: ['50%', '50%'],
+          avoidLabelOverlap: true,
+          itemStyle: { borderColor: palette.surface, borderWidth: 2 },
+          label: { show: false },
+          data: distItems.map((it, idx) => ({
+            name: it.label,
+            value: it.value,
+            itemStyle: { color: seriesColors[idx % seriesColors.length] },
+          })),
         },
       ],
     };
-  }, [palette, profile.dimensions12, profile.scopeLabel]);
+  }, [distItems, palette, seriesColors]);
+
+  const cacheReadShare = useMemo(() => {
+    const cr = data.current.cacheReadTokens.value ?? 0;
+    const tot = data.current.totalTokens.value ?? 0;
+    return tot > 0 ? (cr / tot) * 100 : null;
+  }, [data.current.cacheReadTokens.value, data.current.totalTokens.value]);
+
+  const handleTrendClick = (params: { dataIndex?: number }) => {
+    const idx = params.dataIndex;
+    if (typeof idx !== 'number' || !curPts[idx]) return;
+    const pt = curPts[idx];
+    setSelectedBucket({
+      label: pt.startDay === pt.endDay ? pt.startDay : `${pt.startDay} 至 ${pt.endDay}`,
+      startDay: pt.startDay,
+      endDay: pt.endDay,
+    });
+  };
 
   return (
     <div className="oc-tab-stack">
-      {/* First Layer: Persona Identity Card */}
-      <section className="dt-group oc-hero-card">
-        <div className="oc-hero-left">
-          <span className="oc-eyebrow">你的 AI 协作名片</span>
-          <div className="oc-hero-title-row">
-            <h2 className="oc-hero-title">{profile.habitPersonality.personalityTitle}</h2>
-            <span className="oc-badge is-accent">{profile.intensity.levelBadge}</span>
-          </div>
-          <p className="oc-hero-sub">{profile.habitPersonality.personalitySubtitle}</p>
-        </div>
-
-        <div className="oc-hero-stats">
-          <button type="button" className="oc-mini-kpi" onClick={() => onSelectTab('value')}>
-            <span className="oc-mini-label">订阅回本估算</span>
-            <span className="oc-mini-val">{profile.valueCost.paybackMultiple}x</span>
-            <span className="oc-mini-sub">等价 {formatUsd(profile.valueCost.apiEquivalentUsd)}</span>
-          </button>
-          <button type="button" className="oc-mini-kpi" onClick={() => onSelectTab('work')}>
-            <span className="oc-mini-label">关联提交成果</span>
-            <span className="oc-mini-val">{profile.workOutcome.commitsLinked}</span>
-            <span className="oc-mini-sub">{profile.workOutcome.projectsCount} 个项目</span>
-          </button>
-          <button type="button" className="oc-mini-kpi" onClick={() => onSelectTab('growth')}>
-            <span className="oc-mini-label">连续活跃连击</span>
-            <span className="oc-mini-val">{profile.intensity.currentStreak} 天</span>
-            <span className="oc-mini-sub">日均 {profile.intensity.dailyPrompts} 次指令</span>
-          </button>
-          <button type="button" className="oc-mini-kpi" onClick={() => onSelectTab('diagnosis')}>
-            <span className="oc-mini-label">待关注疑似异常</span>
-            <span className="oc-mini-val" style={{ color: 'var(--dt-warn)' }}>
-              {profile.diagnosisOptimize.anomalies.length} 处
+      {/* 1. Cross-Metric Personal Portrait Summary */}
+      <section className="dt-group oc-portrait-card" aria-label="你的 AI 协作画像">
+        <div className="oc-portrait-head">
+          <div className="oc-portrait-title-block">
+            <span className="oc-portrait-eyebrow">
+              {data.windowStartDay} 至 {data.windowEndDay} ·{' '}
+              {data.agentId === 'all' ? '全部对象' : resolveAgentLabel(data.agentId)}
             </span>
-            <span className="oc-mini-sub">{profile.diagnosisOptimize.opportunities.length} 条优化建议</span>
-          </button>
+            <h2 className="oc-portrait-title">{summary.title}</h2>
+          </div>
+          <div className="oc-lead-aside-stack">
+            <DataFidelityBadge fidelity={data.dataFidelity} />
+            <span className="oc-card-meta">
+              最早记录 {formatShortDate(data.earliestRecordMs)} · 查询 {data.queryElapsedMs}ms
+            </span>
+          </div>
         </div>
+
+        <ul className="oc-portrait-bullets">
+          {summary.bullets.map((b) => (
+            <li key={b.label} className="oc-portrait-bullet">
+              <span className={`oc-bullet-tag is-${b.tone}`}>{b.label}</span>
+              <span className="oc-bullet-text">{b.text}</span>
+            </li>
+          ))}
+        </ul>
       </section>
 
-      {/* Core Findings: Understand / Remind / Help */}
-      <section className="oc-finding-grid" aria-label="核心画像结论">
-        {profile.coreFindings.map((f) => (
-          <button
-            key={f.id}
-            type="button"
-            className={`dt-group oc-finding-card is-${f.tone}`}
-            onClick={() => onSelectTab(f.targetTab)}
+      {/* 2. Two-Tier KPI Hierarchy: 4 Primary + 4 Secondary */}
+      <section className="oc-kpi-primary-grid" aria-label="一级核心指标">
+        <MetricKpiCard
+          label="活跃天数"
+          metric={data.current.activeDays}
+          format="days"
+          subText={`当前连击 ${formatExactInt(data.currentStreakDays)} 天 · 最长 ${formatExactInt(data.longestStreakDays)} 天`}
+          delta={data.growth.previousWindowCovered ? data.growth.activeDays : undefined}
+          onClick={() => onSelectView('habits')}
+        />
+        <MetricKpiCard
+          label="协作会话"
+          metric={data.current.sessions}
+          format="count"
+          subText={
+            data.current.prompts.value !== null
+              ? `${formatExactInt(data.current.prompts.value)} 条用户指令`
+              : undefined
+          }
+          delta={data.growth.previousWindowCovered ? data.growth.sessions : undefined}
+          onClick={() => onSelectView('collab')}
+        />
+        <MetricKpiCard
+          label="涉及项目"
+          metric={data.current.distinctProjects}
+          format="count"
+          subText={
+            data.current.projectSwitches.value !== null
+              ? `切换 ${formatExactInt(data.current.projectSwitches.value)} 次`
+              : undefined
+          }
+          delta={data.growth.previousWindowCovered ? data.growth.distinctProjects : undefined}
+          onClick={() => onSelectView('projects')}
+        />
+        <MetricKpiCard
+          label="总处理 Token"
+          metric={data.current.totalTokens}
+          format="tokens"
+          subText={
+            cacheReadShare !== null
+              ? `缓存读取 ${cacheReadShare.toFixed(1)}% · 输入 ${formatTokensSafe(data.current.inputTokens.value)} · 输出 ${formatTokensSafe((data.current.outputTokens.value ?? 0) + (data.current.thinkingTokens.value ?? 0))}`
+              : undefined
+          }
+          delta={data.growth.previousWindowCovered ? data.growth.totalTokens : undefined}
+          onClick={() => onSelectView('usage-cost')}
+        />
+      </section>
+
+      <section className="dt-group oc-kpi-secondary-strip" aria-label="二级辅助指标">
+        <button type="button" className="oc-sec-cell" onClick={() => onSelectView('collab')}>
+          <div className="oc-sec-top">
+            <span className="oc-kpi-label">工具调用</span>
+            <MetricCredibilityBadge credibility={data.current.toolCalls.credibility} />
+          </div>
+          <div className="oc-sec-val" title={`精确调用：${formatExactInt(data.current.toolCalls.value)}`}>
+            {data.current.toolCalls.value !== null
+              ? formatExactInt(data.current.toolCalls.value)
+              : '—'}
+          </div>
+          <span className="oc-sec-sub">
+            均值 {(data.current.avgToolCallsPerPrompt.value ?? 0).toFixed(1)} 次/指令 · 报错{' '}
+            {formatPctSafe(data.current.toolErrorRatePct.value ?? 0, 1)}
+          </span>
+        </button>
+
+        <button type="button" className="oc-sec-cell" onClick={() => onSelectView('usage-cost')}>
+          <div className="oc-sec-top">
+            <span className="oc-kpi-label">API 等价费用（估算）</span>
+            <MetricCredibilityBadge credibility={data.current.estimatedUsd.credibility} />
+          </div>
+          <div
+            className="oc-sec-val is-warn"
+            title="按内置公开 API 单价表估算，不代表你实际支付的订阅费用或账单金额"
           >
-            <div className="oc-finding-head">
-              {f.tone === 'ok' ? (
-                <CheckCircle2 size={14} className="oc-f-icon" />
-              ) : f.tone === 'warn' ? (
-                <AlertTriangle size={14} className="oc-f-icon" />
-              ) : (
-                <Sparkles size={14} className="oc-f-icon" />
-              )}
-              <span className="oc-finding-tag">{f.label}</span>
-              <ArrowRight size={13} className="oc-finding-arrow" />
-            </div>
-            <div className="oc-finding-title">{f.title}</div>
-            <p className="oc-finding-detail">{f.detail}</p>
-          </button>
-        ))}
+            {data.current.estimatedUsd.value !== null
+              ? formatUsdSafe(data.current.estimatedUsd.value)
+              : '—'}
+          </div>
+          <span className="oc-sec-sub">按参考 API 单价估算，非实际账单</span>
+        </button>
+
+        <button type="button" className="oc-sec-cell" onClick={() => onSelectView('usage-cost')}>
+          <div className="oc-sec-top">
+            <span className="oc-kpi-label">缓存费用差额（估算）</span>
+            <MetricCredibilityBadge credibility={data.current.cacheSavingsUsd.credibility} />
+          </div>
+          <div
+            className="oc-sec-val is-ok"
+            title="按参考 API 价格估算「命中缓存计费」与「全量输入计费」的费用差额，非实际现金节省"
+          >
+            {data.current.cacheSavingsUsd.value !== null
+              ? formatUsdSafe(data.current.cacheSavingsUsd.value)
+              : '—'}
+          </div>
+          <span className="oc-sec-sub">
+            缓存命中 {formatPctSafe(data.current.cacheHitPct.value ?? 0, 1)}
+          </span>
+        </button>
+
+        <button type="button" className="oc-sec-cell" onClick={() => onSelectView('habits')}>
+          <div className="oc-sec-top">
+            <span className="oc-kpi-label">活跃时长（估算）</span>
+            <MetricCredibilityBadge credibility={data.current.activeDurationMs.credibility} />
+          </div>
+          <div className="oc-sec-val">
+            {data.current.activeDurationMs.value !== null
+              ? formatDurationMsSafe(data.current.activeDurationMs.value)
+              : '—'}
+          </div>
+          <span className="oc-sec-sub">按 15 分钟空闲阈值切片估算</span>
+        </button>
       </section>
 
-      {/* Second & Third Layer: 12-Dimension Panorama */}
+      {/* 3. Trend + Period Comparison & Explicit-Metric Distribution */}
       <section className="oc-two-col">
         <div className="dt-group oc-card">
           <div className="oc-card-head">
             <div className="oc-card-head-left">
-              <span className="oc-card-title">12 维对象刻画全景</span>
-              <Eli5Tip text="覆盖「资源与价值、工作与生产力、行为与成长、诊断与决策」四大支柱，每个角都可以从右侧清单直达深度证据。" />
+              <span className="oc-card-title">
+                使用趋势（近 {data.rangeDays} 天{effectiveGranularity === 'week' ? ' · 按周' : ' · 按天'}）
+              </span>
+              <Eli5Tip text="与顶部时间范围严格对齐；开启「对比上周期」可叠加前一段等长周期虚线。点击任意柱/点查看当日高消耗会话。" />
             </div>
-            <span className="oc-card-meta">我是谁 · 做什么 · 做得怎样</span>
+            <div className="oc-chart-controls">
+              {data.rangeDays === 90 && (
+                <div className="dt-seg" role="tablist" aria-label="聚合粒度">
+                  <button
+                    type="button"
+                    className={`dt-seg-btn${effectiveGranularity === 'day' ? ' is-active' : ''}`}
+                    onClick={() => setGranularity('day')}
+                  >
+                    天
+                  </button>
+                  <button
+                    type="button"
+                    className={`dt-seg-btn${effectiveGranularity === 'week' ? ' is-active' : ''}`}
+                    onClick={() => setGranularity('week')}
+                  >
+                    周
+                  </button>
+                </div>
+              )}
+              <div className="dt-seg" role="tablist" aria-label="趋势指标">
+                {(
+                  [
+                    { id: 'tokens', label: 'Token' },
+                    { id: 'sessions', label: '会话' },
+                    { id: 'prompts', label: '指令' },
+                    { id: 'cost', label: '费用' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`dt-seg-btn${trendMode === opt.id ? ' is-active' : ''}`}
+                    onClick={() => setTrendMode(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className={`dt-btn oc-compare-btn${comparePrev ? ' is-on' : ''}`}
+                disabled={!data.growth.previousWindowCovered}
+                title={
+                  data.growth.previousWindowCovered
+                    ? `叠加对比 ${data.growth.previousWindowStartDay} 至 ${data.growth.previousWindowEndDay}`
+                    : data.growth.previousCoverageNote || '上周期数据未完整覆盖，暂无法叠加对比'
+                }
+                onClick={() => setComparePrev((v) => !v)}
+              >
+                对比上期
+              </button>
+            </div>
           </div>
-          <EChartBox option={radarOption} height={310} ariaLabel="12 维对象刻画雷达图" />
+
+          <EChartBox
+            option={trendOption}
+            height={272}
+            ariaLabel="使用趋势与周期对比图"
+            onChartClick={handleTrendClick}
+          />
+
+          {selectedBucket && (
+            <div className="oc-drilldown-box">
+              <div className="oc-drilldown-head">
+                <span>
+                  下钻时段：<strong>{selectedBucket.label}</strong>
+                </span>
+                <button
+                  type="button"
+                  className="dt-btn-ghost"
+                  onClick={() => setSelectedBucket(null)}
+                >
+                  关闭
+                </button>
+              </div>
+              {drilldownSessions.length === 0 ? (
+                <span className="oc-card-meta">该时段未命中前 30 名高消耗会话，可前往「用量与成本」查看更多。</span>
+              ) : (
+                <div className="oc-mini-table">
+                  {drilldownSessions.map((s) => (
+                    <div key={s.fileKey} className="oc-drilldown-row">
+                      <span className="oc-pill is-muted">{resolveAgentLabel(s.agentId)}</span>
+                      <span className="oc-drilldown-proj">{s.primaryProject || '未识别项目'}</span>
+                      <span className="oc-card-meta">{s.primaryModel || '—'}</span>
+                      <span className="oc-drilldown-tok">{formatTokensSafe(s.totalTokens)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="dt-group oc-card">
           <div className="oc-card-head">
-            <span className="oc-card-title">四大支柱 · 12 个维度直达</span>
-            <span className="oc-card-meta">点击任意维度查看依据</span>
+            <div className="oc-card-head-left">
+              <span className="oc-card-title">
+                分布构成
+                {effectiveDistGroup === 'agent' && (
+                  <span className="oc-card-subtag">按 {distMetricLabel}</span>
+                )}
+              </span>
+              <Eli5Tip text="明确标注当前百分比所代表的统计口径，避免将 Token 占比误解为使用频率或工作贡献度。" />
+            </div>
+            <div className="oc-chart-controls">
+              <div className="dt-seg" role="tablist" aria-label="分布维度">
+                {data.agentId === 'all' && data.byAgent.length > 0 && (
+                  <button
+                    type="button"
+                    className={`dt-seg-btn${effectiveDistGroup === 'agent' ? ' is-active' : ''}`}
+                    onClick={() => setDistGroup('agent')}
+                  >
+                    Agent
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`dt-seg-btn${effectiveDistGroup === 'model' ? ' is-active' : ''}`}
+                  onClick={() => setDistGroup('model')}
+                >
+                  模型
+                </button>
+                <button
+                  type="button"
+                  className={`dt-seg-btn${effectiveDistGroup === 'tool' ? ' is-active' : ''}`}
+                  onClick={() => setDistGroup('tool')}
+                >
+                  工具
+                </button>
+              </div>
+              {effectiveDistGroup === 'agent' && (
+                <select
+                  className="oc-select oc-select-sm"
+                  aria-label="Agent 占比统计口径"
+                  value={distMetric}
+                  onChange={(e) => setDistMetric(e.target.value as DistMetricMode)}
+                >
+                  <option value="tokens">按 Token</option>
+                  <option value="sessions">按会话</option>
+                  <option value="prompts">按指令</option>
+                  <option value="tools">按工具</option>
+                </select>
+              )}
+            </div>
           </div>
-          <div className="oc-pillar-grid">
-            {PILLAR_ORDER.map((pillarId) => {
-              const meta = PILLAR_META[pillarId];
-              const items = profile.dimensions12.filter((d) => d.pillar === pillarId);
-              return (
-                <div key={pillarId} className="oc-pillar-box">
-                  <div className="oc-pillar-head">
-                    <span className="oc-pillar-dot" style={{ background: meta.color }} />
-                    <span>{meta.label}</span>
-                  </div>
-                  <div className="oc-dim-list">
-                    {items.map((dim) => (
-                      <button
-                        key={dim.id}
-                        type="button"
-                        className="oc-dim-row"
-                        onClick={() => onSelectTab(dim.targetTab)}
-                      >
-                        <span className="oc-dim-name">{dim.name}</span>
-                        <span className="oc-dim-headline">{dim.headline}</span>
-                        <span className="oc-dim-score" style={{ color: dim.color }}>
-                          {dim.score}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
+
+          {distItems.length === 0 ? (
+            <div className="oc-empty-inline">该维度暂无已索引数据</div>
+          ) : (
+            <div className="oc-dist-split">
+              <div className="oc-dist-chart">
+                <EChartBox option={distOption} height={224} ariaLabel="分布占比环图" />
+              </div>
+              <div className="oc-dist-list">
+                {distItems.map((it, idx) => (
+                  <button
+                    key={it.key}
+                    type="button"
+                    className={`oc-dist-row${effectiveDistGroup === 'tool' ? ' is-static' : ''}`}
+                    disabled={effectiveDistGroup === 'tool'}
+                    onClick={() => {
+                      if (effectiveDistGroup === 'agent') onSelectAgent(it.key);
+                      else if (effectiveDistGroup === 'model') onSelectModel(it.key);
+                    }}
+                  >
+                    <span
+                      className="oc-dist-dot"
+                      style={{ background: seriesColors[idx % seriesColors.length] }}
+                    />
+                    <span className="oc-dist-main">
+                      <span className="oc-dist-name" title={it.label}>
+                        {it.label}
+                      </span>
+                      <span className="oc-dist-meta">{it.meta}</span>
+                    </span>
+                    <span className="oc-dist-pct">{it.sharePct.toFixed(1)}%</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 4. Top 3–5 Notable Changes (replaces repetitive 7-KPI strip) */}
+      <section className="dt-group oc-card" aria-label="近期值得关注的变化">
+        <div className="oc-card-head">
+          <div className="oc-card-head-left">
+            <span className="oc-card-title">近期值得关注的变化</span>
+            <span className={`oc-pill ${data.growth.previousWindowCovered ? 'is-ok' : 'is-warn'}`}>
+              {data.growth.previousWindowCovered
+                ? `已覆盖 ${data.growth.previousWindowStartDay} 至 ${data.growth.previousWindowEndDay}`
+                : '上周期未完整覆盖'}
+            </span>
           </div>
+          <button type="button" className="dt-btn-ghost" onClick={() => onSelectView('growth')}>
+            <span>完整环比与里程碑</span>
+            <ArrowRight size={12} />
+          </button>
+        </div>
+
+        <div className="oc-insight-grid">
+          {changeInsights.map((ins) => (
+            <button
+              key={ins.id}
+              type="button"
+              className={`oc-insight-card is-${ins.tone}`}
+              onClick={() => onSelectView(ins.targetView)}
+            >
+              <div className="oc-insight-head">
+                {ins.tone === 'bad' ? (
+                  <TrendingDown size={14} />
+                ) : (
+                  <TrendingUp size={14} />
+                )}
+                <span className="oc-insight-title">{ins.title}</span>
+              </div>
+              <p className="oc-insight-detail">{ins.detail}</p>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* 5. Actionable Problems & Top Projects */}
+      <section className="oc-two-col">
+        <div className="dt-group oc-card">
+          <div className="oc-card-head">
+            <div className="oc-card-head-left">
+              <AlertTriangle
+                size={14}
+                style={{
+                  color: data.diagnostics.length > 0 ? 'var(--dt-warn)' : 'var(--dt-ok)',
+                }}
+              />
+              <span className="oc-card-title">值得关注的问题与建议</span>
+            </div>
+            <button type="button" className="dt-btn-ghost" onClick={() => onSelectView('diagnosis')}>
+              <span>查看全部诊断（{data.diagnostics.length}）</span>
+              <ArrowRight size={12} />
+            </button>
+          </div>
+          {data.diagnostics.length === 0 ? (
+            <div className="oc-empty-inline">
+              当前筛选范围内未检测到连续失败、重复读取或超长高耗等疑似异常。
+            </div>
+          ) : (
+            <div className="oc-diag-action-list">
+              {data.diagnostics.slice(0, 3).map((d) => {
+                const meta = DIAGNOSTIC_KIND_META[d.kind] ?? { label: d.kind, tone: 'info' as const };
+                return (
+                  <div key={d.id} className="oc-diag-action-card">
+                    <div className="oc-diag-action-head">
+                      <span className={`oc-pill is-${meta.tone}`}>{meta.label}</span>
+                      <span className="oc-diag-action-title">
+                        {resolveAgentLabel(d.agentId)} · {formatDiagnosticHeadline(d.kind, d.count)}
+                      </span>
+                      <span className="oc-card-meta">{formatShortDate(d.detectedAtMs)}</span>
+                    </div>
+                    <p className="oc-diag-action-desc">{formatDiagnosticSuggestion(d.kind)}</p>
+                    <button
+                      type="button"
+                      className="dt-btn-ghost oc-diag-link"
+                      onClick={() => onSelectView('diagnosis')}
+                    >
+                      <span>查看原始证据与处理建议</span>
+                      <ArrowRight size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="dt-group oc-card">
+          <div className="oc-card-head">
+            <div className="oc-card-head-left">
+              <FolderGit2 size={14} style={{ color: 'var(--dt-accent)' }} />
+              <span className="oc-card-title">活跃项目 Top 5</span>
+            </div>
+            <button type="button" className="dt-btn-ghost" onClick={() => onSelectView('projects')}>
+              <span>项目与 Agent 矩阵</span>
+              <ArrowRight size={12} />
+            </button>
+          </div>
+          {data.byProject.length === 0 ? (
+            <div className="oc-empty-inline">暂无项目级活动记录</div>
+          ) : (
+            <div className="oc-mini-table">
+              {data.byProject.slice(0, 5).map((p) => (
+                <button
+                  key={p.project}
+                  type="button"
+                  className="oc-proj-row"
+                  onClick={() => onSelectProject(p.project)}
+                  title={`点击筛选项目：${p.project}`}
+                >
+                  <span className="oc-proj-name">{p.project}</span>
+                  <span className="oc-proj-bar-wrap">
+                    <span
+                      className="oc-proj-bar"
+                      style={{ width: `${Math.min(100, Math.max(4, p.sharePct))}%` }}
+                    />
+                  </span>
+                  <span className="oc-proj-meta" title={`精确 Token：${formatExactInt(p.tokens)}`}>
+                    {formatTokensSafe(p.tokens)} · {formatExactInt(p.sessions)} 会话
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </section>
     </div>

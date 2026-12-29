@@ -1,0 +1,717 @@
+/**
+ * Frontend IPC client for the unified incremental profiling index (`profiling_index.sqlite`).
+ *
+ * Guarantees:
+ * - Zero fake/demo data fallback on error or non-Tauri environments.
+ * - Memory cache keyed by `agentId|rangeDays|project|model|schemaVersion|metricVersion`.
+ * - Monotonic request sequence guard so rapid Agent/filter switches never render stale data.
+ */
+
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import {
+  formatLargeNumber,
+  formatPctSafe,
+  formatTokensSafe,
+  type DataFidelity,
+  type MetricCredibility,
+  type MetricValueState,
+} from '../utils/profilingFormat';
+
+export const PROFILING_PROGRESS_EVENT = 'profiling:index-progress';
+
+export interface AnnotatedMetric<T> {
+  value: T | null;
+  credibility: MetricCredibility;
+  state: MetricValueState;
+  note?: string;
+}
+
+export interface ProfilingQueryRequest {
+  agentId: string;
+  rangeDays: 7 | 30 | 90;
+  project?: string | null;
+  model?: string | null;
+}
+
+export interface ProfilingSyncRequest {
+  priorityAgent?: string | null;
+  rebuild?: boolean;
+  rangeDays?: number | null;
+}
+
+export interface AgentCoverageStatus {
+  agentId: string;
+  totalFiles: number;
+  indexedFiles: number;
+  partialFiles: number;
+  deferredFiles: number;
+  failedFiles: number;
+  sessionsCount: number;
+  hasTokens: boolean;
+  hasBehavior: boolean;
+  dataFidelity: DataFidelity;
+  earliestEventMs: number | null;
+  latestEventMs: number | null;
+}
+
+export interface ProfilingIndexStatus {
+  schemaVersion: number;
+  metricVersion: number;
+  totalFiles: number;
+  indexedFiles: number;
+  partialFiles: number;
+  deferredFiles: number;
+  failedFiles: number;
+  verifiedRecentDays: number;
+  isIndexing: boolean;
+  isPaused: boolean;
+  authorized: boolean;
+  indexSizeBytes: number;
+  lastUpdatedAtMs: number;
+  priorityAgent: string | null;
+  agents: AgentCoverageStatus[];
+  lastError?: string;
+}
+
+export interface ProfilingProgressEvent {
+  status: ProfilingIndexStatus;
+  phase: string;
+  currentAgent: string | null;
+  processedInRun: number;
+}
+
+export interface DailyPoint {
+  day: string;
+  sessions: number;
+  prompts: number;
+  turns: number;
+  toolCalls: number;
+  toolErrors: number;
+  activeDurationMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  estimatedUsd: number;
+  cacheSavingsUsd: number;
+}
+
+export interface HourWeekdayCell {
+  weekday: number;
+  hour: number;
+  tokens: number;
+  prompts: number;
+  turns: number;
+  activeDurationMs: number;
+}
+
+export interface ModelSlice {
+  model: string;
+  tokens: number;
+  estimatedUsd: number;
+  turns: number;
+  sharePct: number;
+}
+
+export interface ProjectSlice {
+  project: string;
+  sessions: number;
+  prompts: number;
+  tokens: number;
+  estimatedUsd: number;
+  activeDurationMs: number;
+  sharePct: number;
+}
+
+export interface ProjectAgentCell {
+  project: string;
+  agentId: string;
+  sessions: number;
+  prompts: number;
+  tokens: number;
+}
+
+export interface AgentSlice {
+  agentId: string;
+  sessions: number;
+  prompts: number;
+  turns: number;
+  toolCalls: number;
+  toolErrors: number;
+  userAborts: number;
+  subagentCalls: number;
+  mcpCalls: number;
+  planModeUses: number;
+  totalTokens: number;
+  estimatedUsd: number;
+  activeDurationMs: number;
+  dataFidelity: DataFidelity;
+  sharePct: number;
+}
+
+export interface ToolCategorySlice {
+  toolCategory: string;
+  calls: number;
+  errors: number;
+  errorRatePct: number;
+  sharePct: number;
+}
+
+export interface SessionSummaryRow {
+  fileKey: string;
+  agentId: string;
+  sessionId: string;
+  titleRedacted: string;
+  primaryProject: string | null;
+  primaryModel: string | null;
+  startedAtMs: number | null;
+  endedAtMs: number | null;
+  activeDurationMs: number;
+  turns: number;
+  userPrompts: number;
+  toolCalls: number;
+  toolErrors: number;
+  userAborts: number;
+  compactionCount: number;
+  totalTokens: number;
+  cacheHitPct: number;
+  estimatedUsd: number;
+  dataFidelity: DataFidelity;
+}
+
+export interface DiagnosticRow {
+  id: string;
+  fileKey: string;
+  agentId: string;
+  sessionId: string;
+  kind: string;
+  severity: string;
+  detectedAtMs: number;
+  count: number;
+  evidenceJson: Record<string, unknown>;
+}
+
+export interface WindowAggregates {
+  activeDays: AnnotatedMetric<number>;
+  sessions: AnnotatedMetric<number>;
+  prompts: AnnotatedMetric<number>;
+  turns: AnnotatedMetric<number>;
+  totalTokens: AnnotatedMetric<number>;
+  inputTokens: AnnotatedMetric<number>;
+  outputTokens: AnnotatedMetric<number>;
+  thinkingTokens: AnnotatedMetric<number>;
+  cacheReadTokens: AnnotatedMetric<number>;
+  cacheWriteTokens: AnnotatedMetric<number>;
+  cacheHitPct: AnnotatedMetric<number>;
+  estimatedUsd: AnnotatedMetric<number>;
+  cacheSavingsUsd: AnnotatedMetric<number>;
+  toolCalls: AnnotatedMetric<number>;
+  toolErrors: AnnotatedMetric<number>;
+  toolErrorRatePct: AnnotatedMetric<number>;
+  avgToolCallsPerPrompt: AnnotatedMetric<number>;
+  avgPromptsPerSession: AnnotatedMetric<number>;
+  fileReads: AnnotatedMetric<number>;
+  fileEdits: AnnotatedMetric<number>;
+  commandsRun: AnnotatedMetric<number>;
+  testsRun: AnnotatedMetric<number>;
+  docsWritten: AnnotatedMetric<number>;
+  subagentCalls: AnnotatedMetric<number>;
+  mcpCalls: AnnotatedMetric<number>;
+  planModeUses: AnnotatedMetric<number>;
+  userAborts: AnnotatedMetric<number>;
+  compactionCount: AnnotatedMetric<number>;
+  activeDurationMs: AnnotatedMetric<number>;
+  distinctProjects: AnnotatedMetric<number>;
+  projectSwitches: AnnotatedMetric<number>;
+  maxConcurrentAgents: AnnotatedMetric<number>;
+  concurrentAgentMinutes: AnnotatedMetric<number>;
+  shortSessions: AnnotatedMetric<number>;
+  longSessions: AnnotatedMetric<number>;
+}
+
+export interface PeriodDelta {
+  current: number | null;
+  previous: number | null;
+  deltaAbs: number | null;
+  deltaPct: number | null;
+  state: MetricValueState;
+}
+
+export interface GrowthComparison {
+  previousWindowDays: number;
+  previousWindowStartDay: string;
+  previousWindowEndDay: string;
+  previousWindowCovered: boolean;
+  previousCoverageGapDays: number;
+  previousCoverageNote?: string;
+  activeDays: PeriodDelta;
+  sessions: PeriodDelta;
+  totalTokens: PeriodDelta;
+  avgToolCallsPerPrompt: PeriodDelta;
+  toolErrorRatePct: PeriodDelta;
+  subagentCalls: PeriodDelta;
+  distinctProjects: PeriodDelta;
+}
+
+export interface ProfilingQueryResponse {
+  schemaVersion: number;
+  metricVersion: number;
+  agentId: string;
+  rangeDays: number;
+  projectFilter: string | null;
+  modelFilter: string | null;
+  windowStartDay: string;
+  windowEndDay: string;
+  dataFidelity: DataFidelity;
+  status: ProfilingIndexStatus;
+  current: WindowAggregates;
+  growth: GrowthComparison;
+  dailySeries: DailyPoint[];
+  previousDailySeries: DailyPoint[];
+  calendar90d: DailyPoint[];
+  hourWeekdayMatrix: HourWeekdayCell[];
+  weekdaySessions: number;
+  weekendSessions: number;
+  currentStreakDays: number;
+  longestStreakDays: number;
+  availableProjects: string[];
+  availableModels: string[];
+  byModel: ModelSlice[];
+  byProject: ProjectSlice[];
+  projectAgentMatrix: ProjectAgentCell[];
+  byAgent: AgentSlice[];
+  byToolCategory: ToolCategorySlice[];
+  topSessions: SessionSummaryRow[];
+  diagnostics: DiagnosticRow[];
+  earliestRecordMs: number | null;
+  queryElapsedMs: number;
+}
+
+export type ProfilingViewId =
+  | 'overview'
+  | 'usage-cost'
+  | 'projects'
+  | 'collab'
+  | 'habits'
+  | 'growth'
+  | 'diagnosis';
+
+export function buildProfilingCacheKey(
+  req: ProfilingQueryRequest,
+  schemaVersion = 1,
+  metricVersion = 1,
+): string {
+  const agent = (req.agentId || 'all').trim() || 'all';
+  const project = (req.project || 'all').trim() || 'all';
+  const model = (req.model || 'all').trim() || 'all';
+  return `${agent}|${req.rangeDays}|${project}|${model}|s${schemaVersion}|m${metricVersion}`;
+}
+
+export function isTauriRuntime(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__)
+  );
+}
+
+const queryCache = new Map<string, ProfilingQueryResponse>();
+const MAX_CACHE_ENTRIES = 64;
+
+export function getCachedProfilingQuery(req: ProfilingQueryRequest): ProfilingQueryResponse | null {
+  const baseKey = buildProfilingCacheKey(req);
+  const direct = queryCache.get(baseKey);
+  if (direct) return direct;
+  const prefix = `${(req.agentId || 'all').trim()}|${req.rangeDays}|${(req.project || 'all').trim()}|${(req.model || 'all').trim()}|`;
+  for (const [k, v] of queryCache.entries()) {
+    if (k.startsWith(prefix)) return v;
+  }
+  return null;
+}
+
+export function setCachedProfilingQuery(resp: ProfilingQueryResponse): void {
+  const key = buildProfilingCacheKey(
+    {
+      agentId: resp.agentId,
+      rangeDays: (resp.rangeDays === 7 || resp.rangeDays === 90 ? resp.rangeDays : 30) as 7 | 30 | 90,
+      project: resp.projectFilter ?? 'all',
+      model: resp.modelFilter ?? 'all',
+    },
+    resp.schemaVersion,
+    resp.metricVersion,
+  );
+  if (queryCache.has(key)) {
+    queryCache.delete(key);
+  } else if (queryCache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = queryCache.keys().next().value;
+    if (oldest) queryCache.delete(oldest);
+  }
+  queryCache.set(key, resp);
+}
+
+export function clearProfilingQueryCache(): void {
+  queryCache.clear();
+}
+
+export class StaleProfilingRequestGuard {
+  private seq = 0;
+
+  next(): number {
+    this.seq += 1;
+    return this.seq;
+  }
+
+  isLatest(token: number): boolean {
+    return token === this.seq;
+  }
+
+  invalidate(): void {
+    this.seq += 1;
+  }
+}
+
+export async function queryProfilingIndex(
+  request: ProfilingQueryRequest,
+  fetcher: (req: ProfilingQueryRequest) => Promise<ProfilingQueryResponse> = (req) =>
+    invoke<ProfilingQueryResponse>('profiling_query_index', { request: req }),
+): Promise<ProfilingQueryResponse> {
+  const resp = await fetcher(request);
+  setCachedProfilingQuery(resp);
+  return resp;
+}
+
+export async function getProfilingIndexStatus(): Promise<ProfilingIndexStatus> {
+  return invoke<ProfilingIndexStatus>('profiling_get_index_status');
+}
+
+export async function startProfilingIndexSync(
+  request?: ProfilingSyncRequest,
+): Promise<ProfilingIndexStatus> {
+  return invoke<ProfilingIndexStatus>('profiling_start_index_sync', { request: request ?? null });
+}
+
+export async function pauseProfilingIndexSync(): Promise<void> {
+  await invoke('profiling_pause_index_sync');
+}
+
+export async function clearProfilingIndex(): Promise<void> {
+  await invoke('profiling_clear_index');
+  clearProfilingQueryCache();
+}
+
+export async function subscribeProfilingProgress(
+  handler: (event: ProfilingProgressEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<ProfilingProgressEvent>(PROFILING_PROGRESS_EVENT, (ev) => {
+    handler(ev.payload);
+  });
+}
+
+export interface OverviewCrossInsight {
+  label: string;
+  text: string;
+  tone: 'accent' | 'ok' | 'warn' | 'muted';
+}
+
+export interface KeyChangeInsight {
+  id: string;
+  title: string;
+  detail: string;
+  tone: 'good' | 'bad' | 'accent' | 'muted';
+  targetView: ProfilingViewId;
+}
+
+export interface SeriesBucketPoint extends DailyPoint {
+  label: string;
+  startDay: string;
+  endDay: string;
+}
+
+/**
+ * Group a daily series into ~7-day buckets for readable 90-day trend views.
+ */
+export function aggregateWeeklySeries(points: DailyPoint[]): SeriesBucketPoint[] {
+  if (points.length === 0) return [];
+  const buckets: SeriesBucketPoint[] = [];
+  for (let i = 0; i < points.length; i += 7) {
+    const slice = points.slice(i, i + 7);
+    const first = slice[0];
+    const last = slice[slice.length - 1];
+    const acc: SeriesBucketPoint = {
+      day: first.day,
+      label: `${first.day.slice(5)}~${last.day.slice(5)}`,
+      startDay: first.day,
+      endDay: last.day,
+      sessions: 0,
+      prompts: 0,
+      turns: 0,
+      toolCalls: 0,
+      toolErrors: 0,
+      activeDurationMs: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      thinkingTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      totalTokens: 0,
+      estimatedUsd: 0,
+      cacheSavingsUsd: 0,
+    };
+    for (const pt of slice) {
+      acc.sessions += pt.sessions;
+      acc.prompts += pt.prompts;
+      acc.turns += pt.turns;
+      acc.toolCalls += pt.toolCalls;
+      acc.toolErrors += pt.toolErrors;
+      acc.activeDurationMs += pt.activeDurationMs;
+      acc.inputTokens += pt.inputTokens;
+      acc.outputTokens += pt.outputTokens;
+      acc.thinkingTokens += pt.thinkingTokens;
+      acc.cacheReadTokens += pt.cacheReadTokens;
+      acc.cacheWriteTokens += pt.cacheWriteTokens;
+      acc.totalTokens += pt.totalTokens;
+      acc.estimatedUsd += pt.estimatedUsd;
+      acc.cacheSavingsUsd += pt.cacheSavingsUsd;
+    }
+    buckets.push(acc);
+  }
+  return buckets;
+}
+
+/**
+ * Cross-metric factual portrait builder for the Overview view.
+ * Avoids repeating raw KPI counts and never outputs deterministic growth claims
+ * when the previous equal-length window is not fully covered.
+ */
+export function buildFactualOverviewSummary(
+  resp: ProfilingQueryResponse,
+  resolveAgentLabel: (id: string) => string,
+): {
+  title: string;
+  bullets: OverviewCrossInsight[];
+} {
+  const sessions = resp.current.sessions.value ?? 0;
+  const activeAgents = resp.byAgent.filter((a) => a.sessions > 0);
+  const totalSessionsFromAgents = activeAgents.reduce((s, a) => s + a.sessions, 0) || sessions;
+  const totalTokensFromAgents =
+    activeAgents.reduce((s, a) => s + a.totalTokens, 0) || (resp.current.totalTokens.value ?? 0);
+
+  if (sessions === 0) {
+    return {
+      title: resp.status.isIndexing
+        ? '正在整理你的本机 AI 使用记录…'
+        : `近 ${resp.rangeDays} 天内暂无符合当前筛选条件的记录`,
+      bullets: [
+        {
+          label: '数据状态',
+          text: resp.status.isIndexing
+            ? '首批会话分析完成后将自动呈现跨指标画像与行为发现。'
+            : '无模拟数据填充；可切换其他时间跨度或查看全部对象。',
+          tone: 'muted',
+        },
+      ],
+    };
+  }
+
+  let totalWeight = 0;
+  let nightWeight = 0;
+  for (const cell of resp.hourWeekdayMatrix) {
+    const w = cell.prompts > 0 ? cell.prompts : cell.turns;
+    totalWeight += w;
+    if (cell.hour >= 19 || cell.hour <= 2) nightWeight += w;
+  }
+  const nightSharePct = totalWeight > 0 ? (nightWeight / totalWeight) * 100 : null;
+
+  const bySessions = [...activeAgents].sort((a, b) => b.sessions - a.sessions);
+  const leadAgent = bySessions[0];
+  const bullets: OverviewCrossInsight[] = [];
+
+  // Title anchored on dominant habit (agent + time preference)
+  const timePhrase =
+    nightSharePct !== null && nightSharePct >= 50
+      ? '并习惯在夜间（19:00–03:00）集中协作'
+      : nightSharePct !== null && nightSharePct >= 30
+        ? '晚间交互活跃度偏高'
+        : '主要集中在日间时段协作';
+  const title =
+    resp.agentId === 'all' && leadAgent
+      ? `你以 ${resolveAgentLabel(leadAgent.agentId)} 为日常主力，${timePhrase}`
+      : `${resolveAgentLabel(resp.agentId)} · ${timePhrase}`;
+
+  // Bullet 1: Explicit session share vs token share distinction
+  if (resp.agentId === 'all' && leadAgent && totalSessionsFromAgents > 0) {
+    const leadSessShare = (leadAgent.sessions / totalSessionsFromAgents) * 100;
+    const leadTokShare =
+      totalTokensFromAgents > 0 ? (leadAgent.totalTokens / totalTokensFromAgents) * 100 : 0;
+    bullets.push({
+      label: '日常主力',
+      text: `${resolveAgentLabel(leadAgent.agentId)} 承担了 ${leadSessShare.toFixed(1)}% 的会话（${leadAgent.sessions} / ${totalSessionsFromAgents} 场），占总 Token 消耗的 ${leadTokShare.toFixed(1)}%。`,
+      tone: 'accent',
+    });
+  }
+
+  // Bullet 2: High-concentration agent discovery (e.g. Claude few sessions, high token ratio)
+  if (resp.agentId === 'all' && totalSessionsFromAgents > 0 && totalTokensFromAgents > 0) {
+    const concentrated = activeAgents
+      .map((a) => {
+        const sPct = (a.sessions / totalSessionsFromAgents) * 100;
+        const tPct = (a.totalTokens / totalTokensFromAgents) * 100;
+        return { a, sPct, tPct, ratio: sPct > 0 ? tPct / sPct : 0 };
+      })
+      .filter((x) => x.a.agentId !== leadAgent?.agentId && x.ratio >= 2.2 && x.tPct >= 5)
+      .sort((x, y) => y.ratio - x.ratio)[0];
+    if (concentrated) {
+      bullets.push({
+        label: '高度集中',
+        text: `${resolveAgentLabel(concentrated.a.agentId)} 仅占 ${concentrated.sPct.toFixed(1)}% 会话（${concentrated.a.sessions} 场），却贡献了 ${concentrated.tPct.toFixed(1)}% 的 Token 处理量，多为长上下文深度任务。`,
+        tone: 'warn',
+      });
+    }
+  }
+
+  // Bullet 3: Autonomy / Cache cross-metric relation
+  const avgTools = resp.current.avgToolCallsPerPrompt.value;
+  const cacheHit = resp.current.cacheHitPct.value;
+  if (avgTools !== null && avgTools > 0) {
+    const cacheText =
+      cacheHit !== null && cacheHit > 0
+        ? `；同时缓存命中率达 ${formatPctSafe(cacheHit, 1)}，高轮次会话显著依赖上下文复用`
+        : '';
+    bullets.push({
+      label: '协作深度',
+      text: `平均每条指令触发 ${avgTools.toFixed(1)} 次工具调用${nightSharePct !== null ? `（夜间交互约 ${nightSharePct.toFixed(0)}%）` : ''}${cacheText}。`,
+      tone: 'ok',
+    });
+  }
+
+  // Bullet 4: Period comparison ONLY when 100% covered
+  if (resp.growth.previousWindowCovered) {
+    const tokPct = resp.growth.totalTokens.deltaPct;
+    const sessPct = resp.growth.sessions.deltaPct;
+    if (tokPct !== null && sessPct !== null) {
+      const relation =
+        tokPct > sessPct + 8
+          ? '单场会话平均消耗明显上升'
+          : sessPct > tokPct + 8
+            ? '单场会话趋于精简'
+            : '两者增速基本同步';
+      bullets.push({
+        label: '周期变化',
+        text: `对比上一周期（${resp.growth.previousWindowStartDay} 至 ${resp.growth.previousWindowEndDay}），Token ${tokPct >= 0 ? '增长' : '下降'} ${Math.abs(tokPct).toFixed(1)}%，会话 ${sessPct >= 0 ? '增长' : '下降'} ${Math.abs(sessPct).toFixed(1)}%，${relation}。`,
+        tone: 'accent',
+      });
+    }
+  } else if (resp.growth.previousCoverageNote) {
+    bullets.push({
+      label: '历史覆盖',
+      text: resp.growth.previousCoverageNote,
+      tone: 'muted',
+    });
+  }
+
+  return { title, bullets: bullets.slice(0, 4) };
+}
+
+/**
+ * Distill 3–5 highest-signal period changes instead of repeating 7 raw KPI deltas.
+ */
+export function buildKeyChangeInsights(resp: ProfilingQueryResponse): KeyChangeInsight[] {
+  const g = resp.growth;
+  if (!g.previousWindowCovered) {
+    return [
+      {
+        id: 'coverage-gap',
+        title: '上一等长周期尚未完整覆盖',
+        detail:
+          g.previousCoverageNote ||
+          `当前需要完整覆盖 ${g.previousWindowStartDay} 至 ${g.previousWindowEndDay} 才能计算确定性环比结论。`,
+        tone: 'muted',
+        targetView: 'growth',
+      },
+    ];
+  }
+
+  const insights: Array<{ score: number; item: KeyChangeInsight }> = [];
+
+  if (g.totalTokens.deltaPct !== null && g.sessions.deltaPct !== null) {
+    const diff = g.totalTokens.deltaPct - g.sessions.deltaPct;
+    if (Math.abs(diff) >= 5) {
+      insights.push({
+        score: Math.abs(diff) + 20,
+        item: {
+          id: 'tokens-per-session',
+          title: diff > 0 ? '单次会话消耗上升' : '单次会话趋于轻量',
+          detail: `Token 变化 ${g.totalTokens.deltaPct >= 0 ? '+' : ''}${g.totalTokens.deltaPct.toFixed(1)}% vs 会话变化 ${g.sessions.deltaPct >= 0 ? '+' : ''}${g.sessions.deltaPct.toFixed(1)}%。`,
+          tone: diff > 0 ? 'accent' : 'good',
+          targetView: 'usage-cost',
+        },
+      });
+    }
+  }
+
+  if (g.subagentCalls.deltaPct !== null && Math.abs(g.subagentCalls.deltaAbs ?? 0) >= 3) {
+    const pct = g.subagentCalls.deltaPct;
+    insights.push({
+      score: Math.min(90, Math.abs(pct)),
+      item: {
+        id: 'subagent-shift',
+        title: pct > 0 ? '子代理协作明显增多' : '子代理调用减少',
+        detail: `本期 ${formatLargeNumber(g.subagentCalls.current)} 次（较上期 ${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%）。`,
+        tone: pct > 0 ? 'accent' : 'muted',
+        targetView: 'collab',
+      },
+    });
+  }
+
+  if (g.toolErrorRatePct.deltaAbs !== null && Math.abs(g.toolErrorRatePct.deltaAbs) >= 0.3) {
+    const improved = g.toolErrorRatePct.deltaAbs < 0;
+    insights.push({
+      score: Math.abs(g.toolErrorRatePct.deltaAbs) * 18 + 15,
+      item: {
+        id: 'tool-stability',
+        title: improved ? '工具执行更加稳定' : '工具报错率有所抬升',
+        detail: `报错率从 ${(g.toolErrorRatePct.previous ?? 0).toFixed(1)}% 变为 ${(g.toolErrorRatePct.current ?? 0).toFixed(1)}%（${g.toolErrorRatePct.deltaAbs > 0 ? '+' : ''}${g.toolErrorRatePct.deltaAbs.toFixed(1)} pp）。`,
+        tone: improved ? 'good' : 'bad',
+        targetView: 'diagnosis',
+      },
+    });
+  }
+
+  if (g.distinctProjects.deltaAbs !== null && g.distinctProjects.deltaAbs !== 0) {
+    const up = g.distinctProjects.deltaAbs > 0;
+    insights.push({
+      score: Math.abs(g.distinctProjects.deltaAbs) * 8 + 12,
+      item: {
+        id: 'project-scope',
+        title: up ? '活跃项目范围扩大' : '精力更集中于少数项目',
+        detail: `涉及项目从 ${formatLargeNumber(g.distinctProjects.previous)} 个变为 ${formatLargeNumber(g.distinctProjects.current)} 个。`,
+        tone: up ? 'accent' : 'good',
+        targetView: 'projects',
+      },
+    });
+  }
+
+  if (g.avgToolCallsPerPrompt.deltaPct !== null && Math.abs(g.avgToolCallsPerPrompt.deltaPct) >= 8) {
+    const up = g.avgToolCallsPerPrompt.deltaPct > 0;
+    insights.push({
+      score: Math.abs(g.avgToolCallsPerPrompt.deltaPct),
+      item: {
+        id: 'autonomy-depth',
+        title: up ? '单指令自主工具链拉长' : '交互趋于短平快',
+        detail: `每条指令均值从 ${(g.avgToolCallsPerPrompt.previous ?? 0).toFixed(1)} 次变为 ${(g.avgToolCallsPerPrompt.current ?? 0).toFixed(1)} 次（含 ${formatTokensSafe(resp.current.totalTokens.value)} 总处理 Token）。`,
+        tone: 'accent',
+        targetView: 'collab',
+      },
+    });
+  }
+
+  return insights
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5)
+    .map((x) => x.item);
+}

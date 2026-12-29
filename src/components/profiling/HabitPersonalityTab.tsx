@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { EChartBox, type ChartPalette } from '../charts/EChartBox';
 import { Eli5Tip } from '../common/Eli5Tip';
 import { WEEKDAY_LABELS } from '../../services/sessionAnalyticsService';
@@ -19,17 +19,28 @@ export function HabitPersonalityTab({
   localSemanticEnabled,
 }: HabitPersonalityTabProps) {
   const { habitPersonality, deep } = profile;
+  const storageKey = `${STYLE_OVERRIDE_KEY}.${profile.scopeKey}`;
   const [selectedTraitId, setSelectedTraitId] = useState<string>(
     habitPersonality.traits[0]?.id ?? 'auth',
   );
   const [pickingStyle, setPickingStyle] = useState(false);
   const [styleOverride, setStyleOverride] = useState<string | null>(() => {
     try {
-      return window.localStorage.getItem(STYLE_OVERRIDE_KEY);
+      return window.localStorage.getItem(storageKey);
     } catch {
       return null;
     }
   });
+
+  useEffect(() => {
+    setSelectedTraitId(habitPersonality.traits[0]?.id ?? 'auth');
+    setPickingStyle(false);
+    try {
+      setStyleOverride(window.localStorage.getItem(storageKey));
+    } catch {
+      setStyleOverride(null);
+    }
+  }, [habitPersonality.traits, storageKey]);
 
   const activeStyleTitle = styleOverride ?? habitPersonality.personalityTitle;
   const activeStyleDesc =
@@ -44,14 +55,15 @@ export function HabitPersonalityTab({
     setStyleOverride(title);
     setPickingStyle(false);
     try {
-      if (title) window.localStorage.setItem(STYLE_OVERRIDE_KEY, title);
-      else window.localStorage.removeItem(STYLE_OVERRIDE_KEY);
+      if (title) window.localStorage.setItem(storageKey, title);
+      else window.localStorage.removeItem(storageKey);
     } catch {}
   };
 
+  const isSessionsOnly = profile.dataFidelity === 'sessions_only';
   const hourHeatmapOption = useMemo(() => {
     const cells = deep.hourWeekdayMatrix;
-    const maxVal = Math.max(10, ...cells.map((c) => c.value));
+    const maxVal = Math.max(isSessionsOnly ? 3 : 10, ...cells.map((c) => c.value));
     const emptyColor = palette.isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.05)';
     const colors = palette.isDark
       ? [emptyColor, '#1e3a8a', '#1d4ed8', '#38bdf8', '#fde047']
@@ -64,7 +76,9 @@ export function HabitPersonalityTab({
         textStyle: { color: palette.fg, fontSize: 12 },
         formatter: (param: { value: [number, number, number] }) => {
           const [hr, wd, val] = param.value;
-          return `${WEEKDAY_LABELS[wd]} ${String(hr).padStart(2, '0')}:00<br/>活跃强度：<b>${val}K</b> Token`;
+          return isSessionsOnly
+            ? `${WEEKDAY_LABELS[wd]} ${String(hr).padStart(2, '0')}:00<br/>活跃会话：<b>${val} 场</b>`
+            : `${WEEKDAY_LABELS[wd]} ${String(hr).padStart(2, '0')}:00<br/>活跃强度：<b>${val}K</b> Token`;
         },
       },
       grid: { left: 38, right: 10, top: 14, bottom: 26 },
@@ -92,7 +106,7 @@ export function HabitPersonalityTab({
         },
       ],
     };
-  }, [deep.hourWeekdayMatrix, palette]);
+  }, [deep.hourWeekdayMatrix, isSessionsOnly, palette]);
 
   return (
     <div className="oc-tab-stack">
@@ -104,13 +118,15 @@ export function HabitPersonalityTab({
               <span className="oc-card-title">你的 AI 协作风格</span>
               <Eli5Tip text="仅描述你指挥 AI 的协作行为习惯，不涉及心理学人格诊断。点击任意滑块可查看判定依据。" />
             </div>
-            <button
-              type="button"
-              className="dt-btn-ghost"
-              onClick={() => setPickingStyle((v) => !v)}
-            >
-              {pickingStyle ? '取消' : '纠正标签'}
-            </button>
+            {habitPersonality.styleCandidates.length > 0 && (
+              <button
+                type="button"
+                className="dt-btn-ghost"
+                onClick={() => setPickingStyle((v) => !v)}
+              >
+                {pickingStyle ? '取消' : '纠正标签'}
+              </button>
+            )}
           </div>
 
           <div className="oc-style-hero">
@@ -141,6 +157,11 @@ export function HabitPersonalityTab({
             </div>
           )}
 
+          {habitPersonality.traits.length === 0 ? (
+            <div className="oc-evidence-box">
+              暂未采集到足够的协作行为特征数据，不展示模拟画像滑块。
+            </div>
+          ) : (
           <div className="oc-trait-list">
             {habitPersonality.traits.map((trait) => {
               const selected = trait.id === selectedTrait?.id;
@@ -172,6 +193,7 @@ export function HabitPersonalityTab({
               );
             })}
           </div>
+          )}
 
           {selectedTrait && (
             <div className="oc-evidence-box">
@@ -219,7 +241,9 @@ export function HabitPersonalityTab({
                 <strong className="oc-rhythm-val">{habitPersonality.dailyProjectSwitches} 次</strong>
               </div>
               <div className="oc-rhythm-box">
-                <span className="oc-mini-label">平均并行 Agent</span>
+                <span className="oc-mini-label">
+                  {profile.scopeKind === 'all' ? '平均并行 Agent' : '平均并行会话'}
+                </span>
                 <strong className="oc-rhythm-val">{habitPersonality.parallelAgentsAvg} 个</strong>
               </div>
               <div className="oc-rhythm-box">

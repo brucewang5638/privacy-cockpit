@@ -7,6 +7,7 @@
 mod codex_cua_proxy;
 mod commands;
 pub mod error;
+pub use modules::profiling_index;
 mod models;
 mod modules;
 mod utils;
@@ -2135,6 +2136,12 @@ pub fn run() {
             commands::agent_data_manager::agent_data_delete_backup,
             commands::agent_data_manager::agent_data_list_audit_logs,
             commands::agent_data_manager::agent_data_open_path,
+            // Profiling Index Commands (M1)
+            commands::profiling_index::profiling_query_index,
+            commands::profiling_index::profiling_get_index_status,
+            commands::profiling_index::profiling_start_index_sync,
+            commands::profiling_index::profiling_pause_index_sync,
+            commands::profiling_index::profiling_clear_index,
         ])
         .build(context)
         .expect("error while building tauri application");

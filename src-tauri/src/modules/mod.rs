@@ -371,5 +371,6 @@ pub mod vault_migration;
 pub mod agent_data_manager;
 pub mod agent_data_sessions;
 pub mod agent_data_backup;
+pub mod profiling_index;
 #[cfg(test)]
 pub(crate) mod account_storage_tests;

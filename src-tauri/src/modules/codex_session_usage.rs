@@ -1168,7 +1168,11 @@ fn collect_rollout_directory(
         }) {
             continue;
         }
-        let metadata = if kind.is_symlink() {
+        let metadata = if kind.is_symlink()
+            || (cfg!(windows) && is_rollout && !is_compressed_rollout(&path))
+        {
+            // On Windows NTFS, `entry.metadata()` reads parent-directory WIN32_FIND_DATA,
+            // which can return stale size/mtime while a writer still holds the live `.jsonl` open.
             fs::metadata(&path)
         } else {
             entry.metadata()
@@ -1451,7 +1455,7 @@ fn sync_instance_files(
             (checkpoint, checkpoint_exists)
         };
 
-        if file.size >= last_size.max(0) as u64
+        if file.size == last_size.max(0) as u64
             && file.modified <= last_modified
             && last_offset > 0
             && (checkpoint.as_ref().is_some_and(|c| c.complete)
@@ -2133,7 +2137,7 @@ fn sync_single_file(
                 |r| r.get::<_, bool>(0),
             )
             .map_err(|e| e.to_string())?;
-    if file_size >= last_size.max(0) as u64
+    if file_size == last_size.max(0) as u64
         && file_modified <= last_modified
         && last_offset > 0
         && (checkpoint.as_ref().is_some_and(|c| c.complete) || (!compressed && !checkpoint_exists))
@@ -2496,6 +2500,38 @@ fn continuation_start(id: &str) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_millis((uuid.as_u128() >> 80) as i64)
 }
 
+/// Optional pre-filter observer hook invoked on every raw JSONL line BEFORE
+/// the token-only filter so profiling can capture tool calls, aborts, user prompts,
+/// and workspace metadata in the same streaming pass.
+pub(crate) trait CodexLineObserver {
+    fn observe_line(&mut self, line: &str);
+}
+
+pub(crate) fn collect_usage_instances_for_profiling() -> Result<Vec<UsageInstance>, String> {
+    collect_usage_instances()
+}
+
+pub(crate) fn default_codex_usage_db_path() -> Result<PathBuf, String> {
+    let dir = account::get_data_dir()?;
+    Ok(dir.join(DB_FILE_NAME))
+}
+
+pub(crate) fn canonical_thread_id_for_profiling(file_path: &Path) -> Option<String> {
+    thread_id_from_filename(file_path)
+}
+
+pub(crate) fn continuation_root_id_for_profiling(file_path: &Path) -> Option<String> {
+    continuation_root_thread_id(file_path)
+}
+
+pub(crate) fn is_compressed_rollout_for_profiling(file_path: &Path) -> bool {
+    is_compressed_rollout(file_path)
+}
+
+pub(crate) fn normalize_codex_model_for_profiling(raw: &str) -> String {
+    normalize_codex_model(raw)
+}
+
 fn parse_codex_file_with_budget(
     file_path: &Path,
     root_thread_id: Option<String>,
@@ -2503,6 +2539,26 @@ fn parse_codex_file_with_budget(
     checkpoint: Option<ParserCheckpoint>,
     cache: &mut UsageReaderCache,
     budget: ParseBatchBudget,
+) -> Result<ParsedCodexFile, String> {
+    parse_codex_file_with_budget_and_observer(
+        file_path,
+        root_thread_id,
+        rollout_index,
+        checkpoint,
+        cache,
+        budget,
+        None,
+    )
+}
+
+fn parse_codex_file_with_budget_and_observer(
+    file_path: &Path,
+    root_thread_id: Option<String>,
+    rollout_index: &RolloutIndex,
+    checkpoint: Option<ParserCheckpoint>,
+    cache: &mut UsageReaderCache,
+    budget: ParseBatchBudget,
+    mut observer: Option<&mut dyn CodexLineObserver>,
 ) -> Result<ParsedCodexFile, String> {
     let previous = checkpoint.unwrap_or_default();
     let compressed = is_compressed_rollout(file_path);
@@ -2548,6 +2604,12 @@ fn parse_codex_file_with_budget(
         line_offset += 1;
         if line.trim().is_empty() {
             continue;
+        }
+
+        // Dispatch profiling observer BEFORE the token-only filter so non-token
+        // events (tool calls, tool outputs, user messages, aborts, cwd) are never dropped.
+        if let Some(obs) = observer.as_deref_mut() {
+            obs.observe_line(&line);
         }
 
         let is_event_msg = line.contains("\"event_msg\"");

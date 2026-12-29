@@ -61,6 +61,13 @@ export function ValueCostTab({ profile, palette }: ValueCostTabProps) {
     };
   }, [palette, profile.rangeDays, valueCost.subscriptions]);
 
+  const isSessionOnlyProjects = useMemo(
+    () =>
+      valueCost.projectCosts.length > 0 &&
+      valueCost.projectCosts.every((r) => r.apiValueUsd <= 0),
+    [valueCost.projectCosts],
+  );
+
   const projectCostOption = useMemo(() => {
     const rows = [...valueCost.projectCosts].reverse();
     return {
@@ -73,6 +80,9 @@ export function ValueCostTab({ profile, palette }: ValueCostTabProps) {
         formatter: (params: Array<{ dataIndex: number }>) => {
           const r = rows[params[0]?.dataIndex ?? 0];
           if (!r) return '';
+          if (isSessionOnlyProjects) {
+            return `<b>${r.project}</b><br/>关联会话：${r.sessions} 场（${r.sharePct}%）`;
+          }
           return `<b>${r.project}</b><br/>投入等价价值：${formatUsd(r.apiValueUsd)}（${r.sharePct}%）<br/>关联会话：${r.sessions} 场`;
         },
       },
@@ -81,7 +91,11 @@ export function ValueCostTab({ profile, palette }: ValueCostTabProps) {
         type: 'value',
         splitNumber: 3,
         splitLine: { lineStyle: { color: palette.border, type: 'dashed' } },
-        axisLabel: { color: palette.fg3, fontSize: 10, formatter: '${value}' },
+        axisLabel: {
+          color: palette.fg3,
+          fontSize: 10,
+          formatter: isSessionOnlyProjects ? '{value} 场' : '${value}',
+        },
       },
       yAxis: {
         type: 'category',
@@ -97,7 +111,7 @@ export function ValueCostTab({ profile, palette }: ValueCostTabProps) {
           showBackground: true,
           backgroundStyle: { color: palette.border, opacity: 0.3, borderRadius: 4 },
           itemStyle: { color: palette.accent, borderRadius: 4 },
-          data: rows.map((r) => r.apiValueUsd),
+          data: rows.map((r) => (isSessionOnlyProjects ? r.sessions : r.apiValueUsd)),
           label: {
             show: true,
             position: 'right',
@@ -108,7 +122,7 @@ export function ValueCostTab({ profile, palette }: ValueCostTabProps) {
         },
       ],
     };
-  }, [palette, valueCost.projectCosts]);
+  }, [isSessionOnlyProjects, palette, valueCost.projectCosts]);
 
   return (
     <div className="oc-tab-stack">
@@ -116,7 +130,9 @@ export function ValueCostTab({ profile, palette }: ValueCostTabProps) {
         <div className="dt-kpi-cell">
           <span className="dt-kpi-label">月度订阅支出</span>
           <span className="dt-kpi-value">{formatUsd(valueCost.monthlySubUsd)}</span>
-          <span className="dt-kpi-sub">折合年支出 {formatUsd(valueCost.annualSubUsd)}</span>
+          <span className="dt-kpi-sub">
+            {valueCost.monthlySubUsd > 0 ? `折合年支出 ${formatUsd(valueCost.annualSubUsd)}` : '暂未录入订阅账单'}
+          </span>
         </div>
         <div className="dt-kpi-cell">
           <span className="dt-kpi-label">API 等价价值（{profile.rangeDays} 天）</span>
@@ -125,41 +141,72 @@ export function ValueCostTab({ profile, palette }: ValueCostTabProps) {
         </div>
         <div className="dt-kpi-cell">
           <span className="dt-kpi-label">综合回本倍数</span>
-          <span className="dt-kpi-value" style={{ color: 'var(--dt-ok)' }}>
-            {valueCost.paybackMultiple}x
+          <span className="dt-kpi-value" style={{ color: valueCost.paybackMultiple > 0 ? 'var(--dt-ok)' : 'var(--dt-fg-3)' }}>
+            {valueCost.paybackMultiple > 0 ? `${valueCost.paybackMultiple}x` : '—'}
           </span>
-          <span className="dt-kpi-sub">远超订阅月费支出</span>
+          <span className="dt-kpi-sub">{valueCost.monthlySubUsd > 0 ? '按已录入月费计算' : '录入订阅后自动计算'}</span>
         </div>
         <div className="dt-kpi-cell">
           <span className="dt-kpi-label">单次协作均价</span>
           <span className="dt-kpi-value">{formatUsd(valueCost.costPerSessionUsd)}</span>
           <span className="dt-kpi-sub">
-            {valueCost.idleSubCount > 0 ? `${valueCost.idleSubCount} 项订阅偏低待评估` : '全部订阅均在主力服役'}
+            {valueCost.subscriptions.length === 0
+              ? '暂未录入订阅数据'
+              : valueCost.idleSubCount > 0
+                ? `${valueCost.idleSubCount} 项订阅偏低待评估`
+                : '全部订阅均在主力服役'}
           </span>
         </div>
       </section>
 
-      <section className="oc-two-col">
-        <div className="dt-group oc-card">
-          <div className="oc-card-head">
-            <div className="oc-card-head-left">
-              <span className="oc-card-title">订阅花费 vs API 等价价值</span>
-              <Eli5Tip text="绿柱高于灰柱越多，说明这个会员越值回票价；反之则应考虑降级或暂停续费。" />
+      {valueCost.subscriptions.length > 0 || valueCost.projectCosts.length > 0 ? (
+        <section
+          className={
+            valueCost.subscriptions.length > 0 && valueCost.projectCosts.length > 0
+              ? 'oc-two-col'
+              : 'oc-tab-stack'
+          }
+        >
+          {valueCost.subscriptions.length > 0 && (
+            <div className="dt-group oc-card">
+              <div className="oc-card-head">
+                <div className="oc-card-head-left">
+                  <span className="oc-card-title">订阅花费 vs API 等价价值</span>
+                  <Eli5Tip text="绿柱高于灰柱越多，说明这个会员越值回票价；反之则应考虑降级或暂停续费。" />
+                </div>
+              </div>
+              <EChartBox option={subCompareOption} height={240} ariaLabel="订阅与等价价值对比图" />
             </div>
-          </div>
-          <EChartBox option={subCompareOption} height={240} ariaLabel="订阅与等价价值对比图" />
-        </div>
+          )}
 
-        <div className="dt-group oc-card">
-          <div className="oc-card-head">
-            <span className="oc-card-title">单项目资源投入归因</span>
-            <Eli5Tip text="看你的 AI 会员资源主要烧在了哪个项目上。" />
-          </div>
-          <EChartBox option={projectCostOption} height={240} ariaLabel="项目投入柱状图" />
-        </div>
-      </section>
+          {valueCost.projectCosts.length > 0 && (
+            <div className="dt-group oc-card">
+              <div className="oc-card-head">
+                <span className="oc-card-title">
+                  {isSessionOnlyProjects ? '单项目会话分布' : '单项目资源投入归因'}
+                </span>
+                <Eli5Tip
+                  text={
+                    isSessionOnlyProjects
+                      ? '当前范围仅含会话记录，按真实会话数统计各项目分布。'
+                      : '看你的 AI 会员资源主要烧在了哪个项目上。'
+                  }
+                />
+              </div>
+              <EChartBox option={projectCostOption} height={240} ariaLabel="项目投入柱状图" />
+            </div>
+          )}
+        </section>
+      ) : (
+        <section className="dt-group oc-card">
+          <p className="oc-body-text">
+            当前仅统计真实 API 等价消耗（{formatUsd(valueCost.apiEquivalentUsd)}）。订阅对比与项目归因暂未采集真实数据，不展示模拟条目。
+          </p>
+        </section>
+      )}
 
       {/* Subscription Utilization Table */}
+      {valueCost.subscriptions.length > 0 && (
       <section className="dt-group">
         <div className="oc-card-head oc-pad-head">
           <span className="oc-card-title">订阅资产与利用率明细</span>
@@ -182,7 +229,7 @@ export function ValueCostTab({ profile, palette }: ValueCostTabProps) {
                   ? 'accent'
                   : 'warn';
             return (
-              <div key={sub.platformId} className="oc-tr oc-sub-cols">
+              <div key={sub.id ?? sub.platformId} className="oc-tr oc-sub-cols">
                 <div className="oc-tr-main">
                   <span className="oc-tr-title">{sub.name}</span>
                   <span className="oc-tr-sub">{sub.plan}</span>
@@ -199,8 +246,10 @@ export function ValueCostTab({ profile, palette }: ValueCostTabProps) {
           })}
         </div>
       </section>
+      )}
 
       {/* Overlap Analysis */}
+      {valueCost.overlaps.length > 0 && (
       <section className="oc-two-col">
         {valueCost.overlaps.map((ov) => (
           <div key={ov.pair} className="dt-group oc-card">
@@ -214,6 +263,7 @@ export function ValueCostTab({ profile, palette }: ValueCostTabProps) {
           </div>
         ))}
       </section>
+      )}
     </div>
   );
 }

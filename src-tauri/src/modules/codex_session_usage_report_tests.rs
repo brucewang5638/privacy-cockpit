@@ -306,3 +306,59 @@ fn missing_ancestor_keeps_new_continuation_usage_without_recounting_history() {
     store.sync(true, &instances).unwrap();
     assert_eq!(totals(), (2, 40));
 }
+
+#[test]
+fn open_file_append_with_unchanged_mtime_is_indexed_immediately() {
+    use std::io::Write;
+    let _sync = sync_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let (temp, store, _conn) = make_store();
+    let profile = temp.path().join("profile");
+    let sessions = profile.join("sessions/2026/12/20");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let root = "019f0000-0000-7000-8000-0000000000aa";
+    let file = sessions.join(format!("rollout-2026-12-20T00-00-00-{root}.jsonl"));
+    let event = |ts: &str, total: u64| {
+        serde_json::json!({
+            "timestamp": ts,
+            "type": "event_msg",
+            "payload": {"type": "token_count", "info": {
+                "last_token_usage": {"input_tokens": 10, "cached_input_tokens": 0, "output_tokens": 5, "total_tokens": 15},
+                "total_token_usage": {"input_tokens": total, "cached_input_tokens": 0, "output_tokens": 0, "total_tokens": total}
+            }}
+        }).to_string() + "\n"
+    };
+    let mut handle = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&file)
+        .unwrap();
+    let header = serde_json::json!({
+        "timestamp": "2026-12-20T00:00:00Z",
+        "type": "session_meta",
+        "payload": {"id": root}
+    })
+    .to_string()
+        + "\n";
+    handle.write_all(header.as_bytes()).unwrap();
+    handle.write_all(event("2026-12-20T00:01:00Z", 15).as_bytes()).unwrap();
+    handle.flush().unwrap();
+
+    let frozen_mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let instances = [UsageInstance {
+        id: "open-handle".into(),
+        name: "open-handle".into(),
+        data_dir: profile,
+    }];
+    assert_eq!(store.sync(true, &instances).unwrap().imported, 1);
+
+    // Keep the writer handle open, append a second event, and explicitly keep mtime unchanged.
+    handle.write_all(event("2026-12-20T00:02:00Z", 30).as_bytes()).unwrap();
+    handle.flush().unwrap();
+    let _ = handle.set_modified(frozen_mtime);
+
+    assert_eq!(store.sync(false, &instances).unwrap().imported, 1);
+    invalidate_usage_report();
+    let report = store.query_for_instances(&Default::default(), vec![]).unwrap();
+    assert_eq!((report.event_count, report.totals.total_tokens), (2, 30));
+}

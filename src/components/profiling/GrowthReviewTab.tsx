@@ -140,9 +140,17 @@ export function GrowthReviewTab({ profile, palette }: GrowthReviewTabProps) {
             </div>
           </div>
 
-          <EChartBox option={intensityOption} height={178} ariaLabel="个人使用强度变化曲线" />
+          {intensity.monthlyTrend.length > 0 ? (
+            <EChartBox option={intensityOption} height={178} ariaLabel="个人使用强度变化曲线" />
+          ) : (
+            <div className="oc-evidence-box">
+              月度趋势暂未采集到足够历史记录。
+            </div>
+          )}
           <div className="oc-evidence-box">
-            你最近一个月的日均指令数超过了自己过去 <b>{intensity.selfHistoryPercentile}%</b> 的活跃日，首次记录时间 {intensity.firstUsedDate}。
+            {intensity.firstUsedDate !== '—'
+              ? `当前范围首次记录时间 ${intensity.firstUsedDate}，连续活跃 ${intensity.currentStreak} 天，最长连击 ${intensity.longestStreak} 天。`
+              : '暂未采集到历史趋势数据。'}
           </div>
         </div>
 
@@ -153,12 +161,15 @@ export function GrowthReviewTab({ profile, palette }: GrowthReviewTabProps) {
               <span className="oc-card-title">能力进化轨迹</span>
               <Eli5Tip text="看你是不是越来越会指挥 AI：人工干预次数越降越低，首次验收通过率越升越高。" />
             </div>
-            <span className="oc-card-meta">近 6 个月趋势</span>
+            <span className="oc-card-meta">趋势统计</span>
           </div>
-          <EChartBox option={evolutionOption} height={258} ariaLabel="能力进化双曲线图" />
-          <div className="oc-evidence-box">
-            相比 7 月，你的单任务平均干预从 <b>5.2 次</b> 降至 <b>2.6 次</b>，首次通过率提升 <b>+26%</b>。
-          </div>
+          {growth.evolutionSeries.length > 0 ? (
+            <EChartBox option={evolutionOption} height={258} ariaLabel="能力进化双曲线图" />
+          ) : (
+            <div className="oc-evidence-box">
+              暂未采集到长期验收与人工干预追踪数据，不展示模拟趋势。
+            </div>
+          )}
         </div>
       </section>
 
@@ -168,6 +179,9 @@ export function GrowthReviewTab({ profile, palette }: GrowthReviewTabProps) {
           <span className="oc-card-title">你的 AI 协作成长史</span>
           <span className="oc-card-meta">记录每一次协作升级</span>
         </div>
+        {growth.milestones.length === 0 ? (
+          <div className="oc-evidence-box">暂无里程碑记录。</div>
+        ) : (
         <ol className="oc-timeline">
           {growth.milestones.map((m, idx) => (
             <li key={m.title} className="oc-tl-item">
@@ -180,6 +194,7 @@ export function GrowthReviewTab({ profile, palette }: GrowthReviewTabProps) {
             </li>
           ))}
         </ol>
+        )}
       </section>
     </div>
   );

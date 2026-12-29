@@ -146,8 +146,16 @@ export function WorkOutcomeTab({ profile, palette }: WorkOutcomeTabProps) {
           <div className="oc-card-head">
             <span className="oc-card-title">任务领域偏好</span>
           </div>
-          <EChartBox option={domainBarOption} height={198} ariaLabel="任务领域偏好图" />
-          <p className="oc-body-text">{workOutcome.focusShiftSummary}</p>
+          {workOutcome.domains.length > 0 ? (
+            <>
+              <EChartBox option={domainBarOption} height={198} ariaLabel="任务领域偏好图" />
+              <p className="oc-body-text">{workOutcome.focusShiftSummary}</p>
+            </>
+          ) : (
+            <p className="oc-body-text" style={{ padding: '16px 0' }}>
+              暂未采集到任务领域分类数据。
+            </p>
+          )}
         </div>
       </section>
 
@@ -155,12 +163,21 @@ export function WorkOutcomeTab({ profile, palette }: WorkOutcomeTabProps) {
       <section className="dt-group">
         <div className="oc-card-head oc-pad-head">
           <div className="oc-card-head-left">
-            <span className="oc-card-title">跨 Agent「任务」归并视图</span>
+            <span className="oc-card-title">
+              {profile.scopeKind === 'all'
+                ? '跨 Agent「任务」归并视图'
+                : `${profile.scopeLabel} · 关联任务视图`}
+            </span>
             <Eli5Tip text="一件事往往横跨多个 Agent 与会话（如规划→编码→审查）。这里把它们串回同一件事，算出真实总投入。" />
           </div>
           <span className="oc-card-meta">{workOutcome.tasks.length} 个关联任务</span>
         </div>
 
+        {workOutcome.tasks.length === 0 ? (
+          <p className="oc-body-text" style={{ padding: '12px 16px' }}>
+            暂未采集到跨 Agent 任务归并记录。
+          </p>
+        ) : (
         <div className="oc-task-list">
           {workOutcome.tasks.map((tk) => {
             const tone = tk.outcome === '已验收' ? 'ok' : tk.outcome === '进行中' ? 'accent' : 'warn';
@@ -199,6 +216,7 @@ export function WorkOutcomeTab({ profile, palette }: WorkOutcomeTabProps) {
             );
           })}
         </div>
+        )}
       </section>
     </div>
   );

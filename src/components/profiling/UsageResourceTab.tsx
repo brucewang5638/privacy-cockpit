@@ -36,8 +36,53 @@ export function UsageResourceTab({ profile, palette }: UsageResourceTabProps) {
   const { deep, usageResource } = profile;
   const kpi = deep.kpi;
 
+  const isSessionsOnly =
+    profile.dataFidelity === 'sessions_only' || (kpi.totalTokens === 0 && kpi.totalSessions > 0);
+
   const trendOption = useMemo(() => {
     const series = deep.dailySeries;
+    if (isSessionsOnly) {
+      return {
+        tooltip: {
+          trigger: 'axis',
+          axisPointer: { type: 'shadow' },
+          backgroundColor: palette.surface,
+          borderColor: palette.border,
+          textStyle: { color: palette.fg, fontSize: 12 },
+          formatter: (params: Array<{ dataIndex: number }>) => {
+            const d = series[params[0]?.dataIndex ?? 0];
+            if (!d) return '';
+            return `<div style="font-weight:600;margin-bottom:2px">${d.date}</div><div>会话数：<b>${d.sessions}</b> 场</div>`;
+          },
+        },
+        grid: { left: 42, right: 16, top: 20, bottom: 26 },
+        xAxis: {
+          type: 'category',
+          data: series.map((d) => d.label),
+          axisLine: { lineStyle: { color: palette.border } },
+          axisLabel: {
+            color: palette.fg3,
+            fontSize: 10.5,
+            interval: profile.rangeDays === 90 ? 8 : profile.rangeDays === 30 ? 3 : 0,
+          },
+        },
+        yAxis: {
+          type: 'value',
+          minInterval: 1,
+          splitLine: { lineStyle: { color: palette.border, type: 'dashed' } },
+          axisLabel: { color: palette.fg3, fontSize: 10.5, formatter: '{value} 场' },
+        },
+        series: [
+          {
+            name: '会话数',
+            type: 'bar',
+            barMaxWidth: 20,
+            itemStyle: { color: palette.accent, borderRadius: [3, 3, 0, 0] },
+            data: series.map((d) => d.sessions),
+          },
+        ],
+      };
+    }
     const inputBarColor = palette.isDark ? '#60a5fa' : '#4f46e5';
     return {
       tooltip: {
@@ -99,13 +144,15 @@ export function UsageResourceTab({ profile, palette }: UsageResourceTabProps) {
         { name: '等值成本', type: 'line', yAxisIndex: 1, smooth: true, symbolSize: profile.rangeDays === 90 ? 2 : 5, lineStyle: { color: palette.warn, width: 2 }, itemStyle: { color: palette.warn }, data: series.map((d) => Number(d.estimatedUsd.toFixed(2))) },
       ],
     };
-  }, [deep.dailySeries, palette, profile.rangeDays]);
+  }, [deep.dailySeries, isSessionsOnly, palette, profile.rangeDays]);
 
   const calendarOption = useMemo(() => {
     const cal = deep.calendar90d;
     const startDate = cal[0]?.date ?? '2026-10-01';
     const endDate = cal[cal.length - 1]?.date ?? '2026-12-28';
-    const maxTokens = Math.max(100_000, ...cal.map((d) => d.totalTokens));
+    const maxVal = isSessionsOnly
+      ? Math.max(3, ...cal.map((d) => d.sessions))
+      : Math.max(100_000, ...cal.map((d) => d.totalTokens));
     const emptyColor = palette.isDark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.06)';
     const scale = palette.isDark
       ? [emptyColor, '#164e63', '#0e7490', '#22c55e', '#86efac']
@@ -116,12 +163,15 @@ export function UsageResourceTab({ profile, palette }: UsageResourceTabProps) {
         borderColor: palette.border,
         textStyle: { color: palette.fg, fontSize: 12 },
         formatter: (param: { value: [string, number] }) => {
-          const [date, tokens] = param.value ?? ['', 0];
+          const [date, val] = param.value ?? ['', 0];
           const found = cal.find((x) => x.date === date);
-          return `<b>${date}</b><br/>消耗：${formatCompactTokens(tokens)} Token<br/>会话：${found?.sessions ?? 0} 场 · 等值 ${formatUsd(found?.estimatedUsd ?? 0)}`;
+          if (isSessionsOnly) {
+            return `<b>${date}</b><br/>会话：${found?.sessions ?? val} 场`;
+          }
+          return `<b>${date}</b><br/>消耗：${formatCompactTokens(val)} Token<br/>会话：${found?.sessions ?? 0} 场 · 等值 ${formatUsd(found?.estimatedUsd ?? 0)}`;
         },
       },
-      visualMap: { show: false, min: 0, max: maxTokens, inRange: { color: scale } },
+      visualMap: { show: false, min: 0, max: maxVal, inRange: { color: scale } },
       calendar: {
         range: [startDate, endDate],
         top: 24,
@@ -135,9 +185,15 @@ export function UsageResourceTab({ profile, palette }: UsageResourceTabProps) {
         monthLabel: { color: palette.fg2, fontSize: 11, nameMap: 'ZH' },
         dayLabel: { color: palette.fg3, fontSize: 10, firstDay: 1, nameMap: ['日', '一', '二', '三', '四', '五', '六'] },
       },
-      series: [{ type: 'heatmap', coordinateSystem: 'calendar', data: cal.map((d) => [d.date, d.totalTokens]) }],
+      series: [
+        {
+          type: 'heatmap',
+          coordinateSystem: 'calendar',
+          data: cal.map((d) => [d.date, isSessionsOnly ? d.sessions : d.totalTokens]),
+        },
+      ],
     };
-  }, [deep.calendar90d, palette]);
+  }, [deep.calendar90d, isSessionsOnly, palette]);
 
   const modelDonutOption = useMemo(() => {
     const models = deep.byModel;
@@ -248,7 +304,7 @@ export function UsageResourceTab({ profile, palette }: UsageResourceTabProps) {
         </div>
         <div className="dt-kpi-cell">
           <span className="dt-kpi-label">历史限额中断</span>
-          <span className="dt-kpi-value">{usageResource.interruptCount} 次</span>
+          <span className="dt-kpi-value">{deep.byTool.length > 0 ? usageResource.interruptCount : '—'}</span>
           <span className="dt-kpi-sub">如需看实时剩余额度请去账号库</span>
         </div>
       </section>
@@ -256,12 +312,22 @@ export function UsageResourceTab({ profile, palette }: UsageResourceTabProps) {
       <section className="dt-group oc-card">
         <div className="oc-card-head">
           <div className="oc-card-head-left">
-            <span className="oc-card-title">多日 Token 结构趋势 & 等值成本</span>
-            <Eli5Tip text="拆成 4 层：绿色缓存读占比越高越省钱；黄线是当天按 API 标价折算的等值成本。" />
+            <span className="oc-card-title">
+              {isSessionsOnly ? '多日活跃会话趋势' : '多日 Token 结构趋势 & 等值成本'}
+            </span>
+            <Eli5Tip
+              text={
+                isSessionsOnly
+                  ? '该平台本地日志未包含 Token 明细，按每日真实会话文件数统计趋势。'
+                  : '拆成 4 层：绿色缓存读占比越高越省钱；黄线是当天按 API 标价折算的等值成本。'
+              }
+            />
           </div>
-          <span className="oc-card-meta">近 {profile.rangeDays} 天 · 堆叠量 + 成本曲线</span>
+          <span className="oc-card-meta">
+            {isSessionsOnly ? `近 ${profile.rangeDays} 天 · 每日会话数` : `近 ${profile.rangeDays} 天 · 堆叠量 + 成本曲线`}
+          </span>
         </div>
-        <EChartBox option={trendOption} height={252} ariaLabel="多日 Token 堆叠趋势图" />
+        <EChartBox option={trendOption} height={252} ariaLabel={isSessionsOnly ? '多日会话趋势图' : '多日 Token 堆叠趋势图'} />
       </section>
 
       <section className="dt-group oc-card">
@@ -280,13 +346,25 @@ export function UsageResourceTab({ profile, palette }: UsageResourceTabProps) {
           <div className="oc-card-head">
             <span className="oc-card-title">模型消耗占比</span>
           </div>
-          <EChartBox option={modelDonutOption} height={246} ariaLabel="模型消耗占比环图" />
+          {deep.byModel.length > 0 ? (
+            <EChartBox option={modelDonutOption} height={246} ariaLabel="模型消耗占比环图" />
+          ) : (
+            <p className="oc-body-text" style={{ padding: '24px 0', textAlign: 'center' }}>
+              当前平台本地日志未包含模型 Token 明细。
+            </p>
+          )}
         </div>
         <div className="dt-group oc-card">
           <div className="oc-card-head">
             <span className="oc-card-title">工具调用画像</span>
           </div>
-          <EChartBox option={toolBarOption} height={246} ariaLabel="工具调用画像柱状图" />
+          {deep.byTool.length > 0 ? (
+            <EChartBox option={toolBarOption} height={246} ariaLabel="工具调用画像柱状图" />
+          ) : (
+            <p className="oc-body-text" style={{ padding: '24px 0', textAlign: 'center' }}>
+              当前日志未包含细粒度工具调用明细，暂不展示估算占比。
+            </p>
+          )}
         </div>
       </section>
 
@@ -312,14 +390,21 @@ export function UsageResourceTab({ profile, palette }: UsageResourceTabProps) {
             <div key={s.id} className="oc-tr oc-session-cols">
               <div className="oc-tr-main">
                 <span className="oc-tr-title">{s.title}</span>
-                <span className="oc-tr-sub">{s.date} · {s.model} · 工具 {s.toolCalls} 次</span>
+                <span className="oc-tr-sub">
+                  {s.date}
+                  {s.project ? ` · ${s.project}` : ''}
+                  {s.model && s.model !== '—' ? ` · ${s.model}` : ''}
+                  {s.toolCalls > 0 ? ` · 工具 ${s.toolCalls} 次` : ''}
+                </span>
               </div>
-              <span className="oc-num">{s.turns}</span>
-              <span className="oc-num oc-strong">{formatCompactTokens(s.totalTokens)}</span>
-              <span className="oc-num" style={{ color: s.cacheHitPct >= 75 ? 'var(--dt-ok)' : s.cacheHitPct < 55 ? 'var(--dt-err)' : 'var(--dt-fg-2)' }}>
-                {formatPct(s.cacheHitPct)}
+              <span className="oc-num">{s.turns > 0 ? s.turns : '—'}</span>
+              <span className="oc-num oc-strong">
+                {s.totalTokens > 0 ? formatCompactTokens(s.totalTokens) : '—'}
               </span>
-              <span className="oc-num">{formatUsd(s.estimatedUsd)}</span>
+              <span className="oc-num" style={{ color: s.totalTokens > 0 && s.cacheHitPct >= 75 ? 'var(--dt-ok)' : s.totalTokens > 0 && s.cacheHitPct < 55 ? 'var(--dt-err)' : 'var(--dt-fg-2)' }}>
+                {s.totalTokens > 0 ? formatPct(s.cacheHitPct) : '—'}
+              </span>
+              <span className="oc-num">{s.totalTokens > 0 ? formatUsd(s.estimatedUsd) : '—'}</span>
               <span className="oc-num">
                 <span className={`oc-pill is-${tagTone(s.diagnosisTag)}`}>{s.diagnosisTag}</span>
               </span>
