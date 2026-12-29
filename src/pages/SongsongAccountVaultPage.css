@@ -816,9 +816,9 @@
   margin-top: 6px;
 }
 
-/* 4-Step Migration Modal */
+/* Multi-Tab Unified Scan & Migration Modal */
 .ss-mig-modal {
-  width: min(620px, 95vw);
+  width: min(720px, 95vw);
 }
 
 .ss-mig-privacy-bar {
@@ -1132,4 +1132,266 @@
 .ss-mig-manual-toggle:hover {
   border-color: var(--dt-accent);
   color: var(--dt-accent);
+}
+
+/* ---------- Multi-Tab Bar, Third-Party Tool Groups, Dedup Badges & Inline Fallback ---------- */
+.ss-mig-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 9px;
+  border: 1px solid var(--dt-border);
+  background: var(--dt-surface-alt);
+  overflow-x: auto;
+}
+
+.ss-mig-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dt-fg-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ss-mig-tab:hover {
+  color: var(--dt-fg);
+  background: color-mix(in srgb, var(--dt-surface) 75%, transparent);
+}
+
+.ss-mig-tab.is-active {
+  color: var(--dt-fg);
+  background: var(--dt-surface);
+  border-color: var(--dt-border-strong);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.ss-mig-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--dt-bg);
+  color: var(--dt-fg-3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ss-mig-tab.is-active .ss-mig-tab-badge {
+  color: var(--dt-fg-2);
+}
+
+.ss-mig-tab-sel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--dt-accent);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ss-mig-tool-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ss-mig-tool-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--dt-border);
+  background: var(--dt-surface);
+  color: var(--dt-fg-2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.ss-mig-tool-pill:hover {
+  border-color: var(--dt-accent);
+  color: var(--dt-fg);
+}
+
+.ss-mig-tool-pill.is-active {
+  border-color: var(--dt-accent);
+  background: color-mix(in srgb, var(--dt-accent) 12%, var(--dt-surface));
+  color: var(--dt-accent);
+  font-weight: 600;
+}
+
+.ss-mig-batch-info {
+  min-width: 0;
+  font-size: 12px;
+}
+
+.ss-mig-other-hint {
+  color: var(--dt-fg-3);
+  font-size: 11px;
+}
+
+.ss-mig-tool-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--dt-border);
+  background: var(--dt-bg);
+}
+
+.ss-mig-tool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ss-mig-tool-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--dt-fg);
+}
+
+.ss-mig-tool-sub {
+  font-size: 11px;
+  color: var(--dt-fg-3);
+}
+
+.ss-mig-item.is-cross-dup {
+  border-style: dashed;
+  opacity: 0.88;
+}
+
+.ss-mig-dup-note {
+  font-size: 10.5px;
+  color: var(--dt-warn);
+  line-height: 1.4;
+}
+
+.ss-mig-inline-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px dashed var(--dt-border-strong);
+  background: var(--dt-surface);
+  font-size: 11.5px;
+  color: var(--dt-fg-2);
+}
+
+.ss-mig-inline-fallback-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ss-mig-inline-fallback-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ss-mig-inline-fallback-form .dt-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---------- Account-Centric Agent Group Headers & Source Suffix Badges ---------- */
+.ss-mig-agent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+
+.ss-mig-agent-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dt-fg);
+}
+
+.ss-mig-agent-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.ss-mig-src-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--dt-border);
+  background: var(--dt-surface);
+  color: var(--dt-fg-2);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ss-mig-src-badge.is-app {
+  border-color: color-mix(in srgb, #3b82f6 30%, transparent);
+  background: color-mix(in srgb, #3b82f6 8%, var(--dt-surface));
+  color: #3b82f6;
+}
+
+.ss-mig-src-badge.is-cli {
+  border-color: color-mix(in srgb, #10b981 30%, transparent);
+  background: color-mix(in srgb, #10b981 8%, var(--dt-surface));
+  color: #10b981;
+}
+
+.ss-mig-src-badge.is-ext {
+  border-color: color-mix(in srgb, #8b5cf6 30%, transparent);
+  background: color-mix(in srgb, #8b5cf6 8%, var(--dt-surface));
+  color: #8b5cf6;
+}
+
+.ss-mig-src-badge.is-tool {
+  border-color: color-mix(in srgb, #f59e0b 32%, transparent);
+  background: color-mix(in srgb, #f59e0b 9%, var(--dt-surface));
+  color: #d97706;
+}
+
+.ss-mig-src-badge.is-matched {
+  border-color: var(--dt-accent);
+  background: color-mix(in srgb, var(--dt-accent) 16%, var(--dt-surface));
+  color: var(--dt-accent);
+  font-weight: 600;
 }

@@ -1,10 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { PlatformId } from '../../types/platform';
 import { isTauriRuntime } from '../privacyShieldService';
 import type {
   AgyToolsPreviewResult,
   CcSwitchPreviewResult,
   CustomProviderItem,
   DiscoveredToolSource,
+  UnifiedScanResult,
   VaultMigrationReport,
 } from './vaultTypes';
 
@@ -19,16 +21,58 @@ export interface ExistingAccountRef {
   id: string;
   platformId: string;
   email?: string | null;
+  label?: string | null;
   orgId?: string | null;
 }
 
 /**
- * Existence-only local tool discovery.
+ * Existence-only local tool discovery (optionally scoped to one Agent/platform).
  * In browser preview mode, honestly returns empty list (never fabricates detected tools).
  */
-export async function discoverLocalTools(): Promise<DiscoveredToolSource[]> {
+export async function discoverLocalTools(
+  platformFilter?: PlatformId | 'all' | null,
+): Promise<DiscoveredToolSource[]> {
   if (!isTauriRuntime()) return [];
-  return invoke<DiscoveredToolSource[]>('vault_discover_local_tools');
+  const normalized = !platformFilter || platformFilter === 'all' ? null : platformFilter;
+  return invoke<DiscoveredToolSource[]>('vault_discover_local_tools', {
+    platformFilter: normalized,
+  });
+}
+
+/**
+ * Unified read-only account & provider candidate scan grouped by:
+ * desktop_app -> cli -> ide_extension -> migration_tool.
+ * NEVER returns plaintext tokens or API keys.
+ */
+export async function scanExtractableAccounts(params: {
+  platformFilter?: PlatformId | 'all' | null;
+  existingAccounts: ExistingAccountRef[];
+  existingProviders: ExistingProviderRef[];
+}): Promise<UnifiedScanResult> {
+  const normalized =
+    !params.platformFilter || params.platformFilter === 'all' ? null : params.platformFilter;
+  if (!isTauriRuntime()) {
+    return {
+      platformFilter: normalized,
+      items: [],
+      detectedSources: [],
+      warnings: [],
+    };
+  }
+  return invoke<UnifiedScanResult>('vault_scan_extractable_accounts', {
+    platformFilter: normalized,
+    existingAccounts: params.existingAccounts,
+    existingProviders: params.existingProviders,
+  });
+}
+
+export async function importCodebuddyExtension(
+  region: 'global' | 'cn' | 'cli',
+): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览环境，请在桌面端导入 CodeBuddy 扩展或 CLI 账号。');
+  }
+  return invoke<string>('vault_import_codebuddy_extension', { region });
 }
 
 export async function previewCcSwitchSource(params: {
@@ -91,11 +135,15 @@ export async function previewAgyToolsSource(
 
 export async function importAgyToolsSource(
   existingAccounts: ExistingAccountRef[],
+  selectedAccountIds?: string[],
 ): Promise<VaultMigrationReport> {
   if (!isTauriRuntime()) {
     throw new Error('当前为浏览器预览环境，无法执行 agy-tools 迁移。');
   }
-  return invoke<VaultMigrationReport>('vault_import_agy_tools', { existingAccounts });
+  return invoke<VaultMigrationReport>('vault_import_agy_tools', {
+    existingAccounts,
+    selectedAccountIds: selectedAccountIds ?? null,
+  });
 }
 
 export async function listDpapiCustomProviders(): Promise<CustomProviderItem[]> {

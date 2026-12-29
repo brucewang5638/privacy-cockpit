@@ -184,13 +184,56 @@ export interface DiscoveredToolSource {
   name: string;
   category: 'migration_tool' | 'desktop_app' | 'cli' | 'ide_extension';
   platformId?: string | null;
-  importAction: 'cc_switch' | 'agy_tools' | 'local_import' | 'extension_sync' | 'oauth_only';
+  importAction:
+    | 'cc_switch'
+    | 'agy_tools'
+    | 'local_import'
+    | 'extension_sync'
+    | 'codebuddy_vscode_ext'
+    | 'codebuddy_cn_vscode_ext'
+    | 'codebuddy_cli'
+    | 'oauth_only';
   detected: boolean;
   detectedPaths: string[];
   supportsAccounts: boolean;
   supportsProviders: boolean;
   description: string;
   authNote: string;
+}
+
+export type ExtractedImportAction =
+  | 'local_import'
+  | 'extension_sync'
+  | 'codebuddy_vscode_ext'
+  | 'codebuddy_cn_vscode_ext'
+  | 'codebuddy_cli'
+  | 'cc_switch_provider'
+  | 'cc_switch_account'
+  | 'agy_tools'
+  | 'oauth_only';
+
+export interface ExtractedAccountCandidate {
+  id: string;
+  sourceId: string;
+  sourceName: string;
+  category: 'desktop_app' | 'cli' | 'ide_extension' | 'migration_tool';
+  kind: 'account' | 'provider';
+  platformId: string;
+  label: string;
+  detail: string;
+  status: MigrationCandidateStatus;
+  reason: string;
+  importAction: ExtractedImportAction;
+  ccItemId?: string | null;
+  hasApiKey: boolean;
+  sourcePath?: string | null;
+}
+
+export interface UnifiedScanResult {
+  platformFilter?: string | null;
+  items: ExtractedAccountCandidate[];
+  detectedSources: DiscoveredToolSource[];
+  warnings: string[];
 }
 
 export type MigrationCandidateStatus = 'new' | 'duplicate' | 'conflict' | 'needs_auth';

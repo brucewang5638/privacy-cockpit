@@ -34,6 +34,7 @@ import {
   type VaultAccountItem,
 } from '../services/songsongVaultService';
 import { discoverLocalTools } from '../services/vault/vaultMigrationService';
+import type { VaultScanTabKey } from '../services/vault/vaultScanHelpers';
 import type { DiscoveredToolSource } from '../services/vault/vaultTypes';
 import {
   auditAccountEgressConsistency,
@@ -46,6 +47,10 @@ import {
 } from '../services/privacyStatusModel';
 import { useAgentTreeStore } from '../stores/useAgentTreeStore';
 import { Eli5Tip } from '../components/common/Eli5Tip';
+import {
+  AgentUnverifiedBanner,
+  AgentVerificationBadge,
+} from '../components/common/AgentVerificationBadge';
 import { AccountDetailDrawer } from '../components/vault/AccountDetailDrawer';
 import { AccountMigrationModal } from '../components/vault/AccountMigrationModal';
 import './SongsongAccountVaultPage.css';
@@ -56,6 +61,15 @@ interface SongsongAccountVaultPageProps {
 }
 
 const DISCOVERY_DISMISSED_KEY = 'songsong.vault.discoveryBannerDismissed.v1';
+const OPEN_ADD_EVENT = 'songsong:vault:open-add';
+let pendingOpenAddModal = false;
+
+export function requestOpenVaultAddModal(): void {
+  pendingOpenAddModal = true;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(OPEN_ADD_EVENT));
+  }
+}
 
 function downloadTextFile(filename: string, content: string) {
   const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
@@ -87,11 +101,10 @@ export function SongsongAccountVaultPage({
       return false;
     }
   });
-  const [scanningTools, setScanningTools] = useState(false);
 
   // Migration / Add modal state
   const [migrationOpen, setMigrationOpen] = useState(false);
-  const [migrationSource, setMigrationSource] = useState<'cc_switch' | 'agy_tools' | 'local_client' | null>(null);
+  const [migrationInitialTab, setMigrationInitialTab] = useState<VaultScanTabKey>('all');
 
   // Add/edit provider modal state
   const [providerModalOpen, setProviderModalOpen] = useState(false);
@@ -109,10 +122,24 @@ export function SongsongAccountVaultPage({
   const privacyProfiles = useAccountPrivacyStore((s) => s.profiles);
   const selectAccount = useAgentTreeStore((s) => s.selectAccount);
 
-  // First-time existence-only discovery (never reads credentials!)
+  // Allow Workbench "添加账号" dynamic primary button to jump straight into the unified scan modal.
+  useEffect(() => {
+    const openNow = () => {
+      pendingOpenAddModal = false;
+      setMigrationInitialTab('all');
+      setMigrationOpen(true);
+    };
+    if (pendingOpenAddModal) {
+      openNow();
+    }
+    window.addEventListener(OPEN_ADD_EVENT, openNow);
+    return () => window.removeEventListener(OPEN_ADD_EVENT, openNow);
+  }, []);
+
+  // Scoped existence-only discovery (never reads credentials!)
   useEffect(() => {
     let active = true;
-    discoverLocalTools()
+    discoverLocalTools(platformId)
       .then((list) => {
         if (active) setDiscoveredTools(list);
       })
@@ -120,7 +147,7 @@ export function SongsongAccountVaultPage({
     return () => {
       active = false;
     };
-  }, []);
+  }, [platformId]);
 
   const detectedTools = useMemo(
     () => discoveredTools.filter((d) => d.detected),
@@ -187,29 +214,11 @@ export function SongsongAccountVaultPage({
         id: a.id,
         platformId: a.platformId,
         email: a.subLabel || a.label,
+        label: a.label,
         orgId: a.extras.orgId ?? null,
       })),
     [accountsApi.items],
   );
-
-  const handleScanTools = async () => {
-    setScanningTools(true);
-    try {
-      const list = await discoverLocalTools();
-      setDiscoveredTools(list);
-      setBannerDismissed(false);
-      const count = list.filter((x) => x.detected).length;
-      if (count > 0) {
-        setNotice({ text: `发现 ${count} 个已安装的 AI 工具（仅检测存在，未读取任何凭据）。` });
-      } else {
-        setNotice({ text: '未检测到本机可迁移工具，可点击「添加账号」通过官方方式或导出文件导入。' });
-      }
-      setMigrationSource(null);
-      setMigrationOpen(true);
-    } finally {
-      setScanningTools(false);
-    }
-  };
 
   const dismissBanner = () => {
     setBannerDismissed(true);
@@ -338,6 +347,9 @@ export function SongsongAccountVaultPage({
             )}
           </span>
           <h1 className="dt-toolbar-title">{platformTitle}</h1>
+          {platformId !== 'all' && (
+            <AgentVerificationBadge platformId={platformId} variant="pill" />
+          )}
           <span className="dt-tag">
             {filteredAccounts.length} 账号 · {filteredProviders.length} 供应商
           </span>
@@ -356,17 +368,6 @@ export function SongsongAccountVaultPage({
               aria-label="搜索账号、标签或供应商"
             />
           </div>
-
-          <button
-            type="button"
-            className="dt-btn"
-            disabled={scanningTools}
-            onClick={() => void handleScanTools()}
-            title="存在性检测本机 CC Switch / agy-tools / 客户端"
-          >
-            <Radar size={13} aria-hidden="true" />
-            <span>{scanningTools ? '扫描中…' : '一键扫描'}</span>
-          </button>
 
           {accountsApi.loading ? (
             <button
@@ -398,7 +399,7 @@ export function SongsongAccountVaultPage({
             type="button"
             className="dt-btn-primary"
             onClick={() => {
-              setMigrationSource(null);
+              setMigrationInitialTab('all');
               setMigrationOpen(true);
             }}
           >
@@ -423,6 +424,8 @@ export function SongsongAccountVaultPage({
           </div>
         )}
 
+        {platformId !== 'all' && <AgentUnverifiedBanner platformId={platformId} />}
+
         {/* Dismissible First-Discovery Banner (existence-only, never reads creds!) */}
         {!bannerDismissed && detectedTools.length > 0 && (
           <div className="ss-discover-banner" role="region" aria-label="发现本机 AI 工具">
@@ -440,13 +443,7 @@ export function SongsongAccountVaultPage({
               type="button"
               className="dt-btn-primary ss-acc-btn-sm"
               onClick={() => {
-                setMigrationSource(
-                  detectedMigrationTools.some((t) => t.id === 'cc_switch')
-                    ? 'cc_switch'
-                    : detectedMigrationTools.some((t) => t.id === 'agy_tools')
-                      ? 'agy_tools'
-                      : null,
-                );
+                setMigrationInitialTab('migration_tool');
                 setMigrationOpen(true);
               }}
             >
@@ -487,7 +484,7 @@ export function SongsongAccountVaultPage({
               type="button"
               className="dt-btn-ghost"
               onClick={() => {
-                setMigrationSource(null);
+                setMigrationInitialTab('all');
                 setMigrationOpen(true);
               }}
             >
@@ -556,6 +553,9 @@ export function SongsongAccountVaultPage({
                           <span className="ss-acc-name" title={item.label}>
                             {item.label}
                           </span>
+                          {platformId === 'all' && (
+                            <AgentVerificationBadge platformId={item.platformId} variant="compact" />
+                          )}
                           {item.active && <span className="ss-acc-pill is-ok">当前</span>}
                           {item.planBadge && (
                             <span className="ss-acc-pill is-plan" title={item.planTitle}>
@@ -787,18 +787,14 @@ export function SongsongAccountVaultPage({
             <div className="dt-group">
               <div className="dt-row ss-vault-inline-empty">
                 <span className="ss-vault-inline-text">
-                  当前暂无真实 {platformTitle} 账号（已禁用示例假账号回退）。点击「一键扫描」检测本机工具，或点击「添加账号」导入。
+                  当前暂无真实 {platformTitle} 账号，点击「添加账号」立即扫描本机 App、CLI、插件扩展与第三方工具。
                 </span>
                 <div className="ss-vault-inline-actions">
-                  <button type="button" className="dt-btn" onClick={() => void handleScanTools()}>
-                    <Radar size={13} />
-                    <span>一键扫描</span>
-                  </button>
                   <button
                     type="button"
                     className="dt-btn-primary"
                     onClick={() => {
-                      setMigrationSource(null);
+                      setMigrationInitialTab('all');
                       setMigrationOpen(true);
                     }}
                   >
@@ -854,7 +850,20 @@ export function SongsongAccountVaultPage({
                         <button
                           type="button"
                           className="dt-btn"
-                          onClick={() => void providersApi.setActiveProvider(prov)}
+                          onClick={() => {
+                            void providersApi
+                              .setActiveProvider(prov)
+                              .then(async () => {
+                                await accountsApi.refresh();
+                                setNotice({ text: `已启用并切换到「${prov.name}」。` });
+                              })
+                              .catch((err) => {
+                                setNotice({
+                                  text: `启用失败：${err instanceof Error ? err.message : String(err)}`,
+                                  error: true,
+                                });
+                              });
+                          }}
                         >
                           设为当前
                         </button>
@@ -937,18 +946,19 @@ export function SongsongAccountVaultPage({
         onSaveNote={accountsApi.updateNote}
       />
 
-      {/* 4-Step Discovery & Migration Modal */}
+      {/* Immediate Unified Scan & Selective Import Modal */}
       <AccountMigrationModal
         open={migrationOpen}
+        scopeAgent={platformId}
         platformId={effectivePlatform}
         platformTitle={platformTitle}
         discoveredTools={discoveredTools}
         existingProviders={existingProviderRefs}
         existingAccounts={existingAccountRefs}
-        initialSource={migrationSource}
+        initialTab={migrationInitialTab}
         onClose={() => setMigrationOpen(false)}
         onRefreshDiscoveredTools={async () => {
-          const list = await discoverLocalTools();
+          const list = await discoverLocalTools(platformId);
           setDiscoveredTools(list);
           return list;
         }}

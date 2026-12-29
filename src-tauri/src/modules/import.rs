@@ -259,6 +259,13 @@ fn load_extension_credentials_from_secret_storage(
 
 /// 从旧版 ~/.antigravity_tools/ 导入账号
 pub async fn import_from_old_tools_logic() -> Result<Vec<models::Account>, String> {
+    import_from_old_tools_filtered(None).await
+}
+
+/// 从旧版 ~/.antigravity_tools/ 按可选 ID 集合导入账号（只读源目录）
+pub async fn import_from_old_tools_filtered(
+    selected_ids: Option<&HashSet<String>>,
+) -> Result<Vec<models::Account>, String> {
     use std::fs;
 
     let home = dirs::home_dir().ok_or("无法获取用户主目录")?;
@@ -287,6 +294,11 @@ pub async fn import_from_old_tools_logic() -> Result<Vec<models::Account>, Strin
             serde_json::from_str(&content).map_err(|e| format!("解析旧版索引失败: {}", e))?;
 
         for summary in old_index.accounts {
+            if let Some(allowed) = selected_ids {
+                if !allowed.contains(&summary.id) {
+                    continue;
+                }
+            }
             let old_account_path = old_accounts_dir.join(format!("{}.json", summary.id));
             if old_account_path.exists() {
                 match fs::read_to_string(&old_account_path) {

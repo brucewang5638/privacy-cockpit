@@ -2111,6 +2111,8 @@ pub fn run() {
             commands::privacy_shield::privacy_observe_client_connections,
             // Vault Discovery & Migration Commands
             commands::vault_migration::vault_discover_local_tools,
+            commands::vault_migration::vault_scan_extractable_accounts,
+            commands::vault_migration::vault_import_codebuddy_extension,
             commands::vault_migration::vault_preview_cc_switch,
             commands::vault_migration::vault_import_cc_switch,
             commands::vault_migration::vault_preview_agy_tools,

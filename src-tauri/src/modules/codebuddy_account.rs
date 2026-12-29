@@ -954,7 +954,7 @@ pub fn import_payload_from_local() -> Result<Option<CodebuddyOAuthCompletePayloa
     parse_client_session(&secret).map(Some)
 }
 
-fn parse_client_session(secret: &str) -> Result<CodebuddyOAuthCompletePayload, String> {
+pub(crate) fn parse_client_session(secret: &str) -> Result<CodebuddyOAuthCompletePayload, String> {
     let parsed_json = serde_json::from_str::<Value>(secret).ok();
     let token_candidate = parsed_json
         .as_ref()

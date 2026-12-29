@@ -502,9 +502,15 @@ export function adaptCodexAccount(
       value: `${resetCredits} 次${resetExpiry ? `（最近到期 ${resetExpiry}）` : ''}`,
     });
   }
+  if (raw.api_base_url?.trim()) {
+    detailFields.push({ key: 'api_base_url', label: '接口地址', value: raw.api_base_url.trim(), mono: true });
+  }
   if (raw.token_source_mode) detailFields.push({ key: 'auth_source', label: '认证来源', value: raw.token_source_mode });
 
   const caps = getPlatformCapabilities('codex');
+  const codexAddedSource = raw.api_provider_id?.startsWith('cc_switch_')
+    ? 'CC Switch · API Key'
+    : raw.token_source_mode || (isCodexApiKeyAccount(raw) ? 'API Key' : 'OAuth / 本机');
   return {
     id: raw.id,
     platformId: 'codex',
@@ -519,10 +525,10 @@ export function adaptCodexAccount(
     alerts,
     quotaPct: quotaMetrics[0]?.percentage ?? null,
     quotaMetrics,
-    footerMeta: sub.text || pres.cycleText || undefined,
+    footerMeta: sub.text || pres.cycleText || raw.api_base_url?.trim() || undefined,
     switchedAtText: formatTs(raw.last_switched_at ?? raw.last_used),
     provenance: {
-      addedSource: raw.token_source_mode || (isCodexApiKeyAccount(raw) ? 'API Key' : 'OAuth / 本机'),
+      addedSource: codexAddedSource,
       createdAtText: formatTs(raw.created_at),
       lastSyncedAtText: formatTs(raw.subscription_query_last_success_at ?? raw.token_updated_at),
       lastRefreshedAtText: formatTs(raw.quota_error?.timestamp ?? raw.token_updated_at),
@@ -907,8 +913,24 @@ export function adaptGenericAccount(
   let userIdText: string | undefined;
   let addOnExpiryText: string | undefined;
 
+  let claudeAddedSource: string | undefined;
+  let claudeApiBaseUrl: string | undefined;
   if (platformId === 'claude_manager') {
     const c = raw as ClaudeAccount;
+    if (c.auth_mode === 'api_key') {
+      claudeAddedSource =
+        c.api_provider_source_tag === 'cc_switch' ? 'CC Switch · API Key' : 'API Key';
+      claudeApiBaseUrl = c.api_base_url?.trim() || undefined;
+      if (c.api_provider_name?.trim()) {
+        detailFields.push({ key: 'api_provider_name', label: '供应商名称', value: c.api_provider_name.trim() });
+      }
+      if (claudeApiBaseUrl) {
+        detailFields.push({ key: 'api_base_url', label: '接口地址', value: claudeApiBaseUrl, mono: true });
+      }
+      if (c.api_key_field?.trim()) {
+        detailFields.push({ key: 'api_key_field', label: 'Key 字段', value: c.api_key_field.trim(), mono: true });
+      }
+    }
     if (isClaudeSessionInvalid(c)) {
       authStatus = 'reauth_required';
       alerts.push({
@@ -1018,10 +1040,10 @@ export function adaptGenericAccount(
     alerts,
     quotaPct: quotaMetrics.find((m) => m.showProgress !== false)?.percentage ?? null,
     quotaMetrics,
-    footerMeta: pres?.cycleText || pres?.sublineText || undefined,
+    footerMeta: pres?.cycleText || pres?.sublineText || claudeApiBaseUrl || undefined,
     switchedAtText: formatTs(obj.last_switched_at ?? obj.last_used),
     provenance: {
-      addedSource: typeof obj.auth_source === 'string' ? obj.auth_source : '账号库',
+      addedSource: claudeAddedSource || (typeof obj.auth_source === 'string' ? obj.auth_source : '账号库'),
       createdAtText: formatTs(obj.created_at),
       lastSyncedAtText: formatTs(obj.updated_at ?? obj.last_used),
       lastRefreshedAtText: formatTs(obj.quota_updated_at ?? obj.last_used),
