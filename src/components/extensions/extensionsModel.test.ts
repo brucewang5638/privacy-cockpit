@@ -363,6 +363,8 @@ test('ExtensionsHubPage stays native, uses plain Chinese labels, and has origin 
   assert.ok(src.includes('同步到其他工具'));
   assert.ok(!src.includes('分配给 AI'));
   assert.ok(!src.includes('多工具共用'));
+  assert.ok(!src.includes('也用于：'));
+  assert.ok(!src.includes('ex-other-agents'));
   assert.ok(!src.includes('ui/Switch'));
   const drawerSrc = readFileSync(
     new URL('./ExtensionDetailDrawer.tsx', import.meta.url),

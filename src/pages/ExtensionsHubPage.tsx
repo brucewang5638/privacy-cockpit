@@ -53,7 +53,6 @@ import {
   getBuiltinSourceLabel,
   getMcpEndpointPreview,
   getRowAgentChips,
-  getRowOtherAgentChips,
   isRowActiveInTargets,
   parentDirOf,
   sortExtensionRows,
@@ -864,9 +863,6 @@ export function ExtensionsHubPage({ initialKind = 'mcp' }: { initialKind?: Kind 
                         const chips = !isScopedAgent
                           ? getRowAgentChips(row, allTargets)
                           : [];
-                        const otherChips = isScopedAgent
-                          ? getRowOtherAgentChips(row, allTargets, selectedAgent)
-                          : [];
                         const activeHere = isScopedAgent
                           ? isRowActiveInTargets(row, scopedTargets)
                           : row.activeCount > 0;
@@ -954,29 +950,6 @@ export function ExtensionsHubPage({ initialKind = 'mcp' }: { initialKind?: Kind 
                                     ? preview.summary
                                     : row.entry.description || '点击查看技能说明书'}
                                 </span>
-                                {isScopedAgent && otherChips.length > 0 && (
-                                  <div className="ex-other-agents">
-                                    <span>{activeHere ? '也用于：' : '已用于：'}</span>
-                                    {otherChips.slice(0, 3).map((chip) => (
-                                      <button
-                                        key={chip.platformId}
-                                        type="button"
-                                        className={`ex-agent-chip ex-agent-chip-sm${chip.conflict ? ' is-warn' : ''}`}
-                                        title={`查看 ${chip.displayName}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setSelectedAgent(chip.platformId as PlatformId);
-                                        }}
-                                      >
-                                        {renderPlatformIcon(chip.platformId as PlatformId, 11)}
-                                        <span>{chip.displayName}</span>
-                                      </button>
-                                    ))}
-                                    {otherChips.length > 3 && (
-                                      <span className="dt-tag">+{otherChips.length - 3}</span>
-                                    )}
-                                  </div>
-                                )}
                               </div>
                             </button>
 
