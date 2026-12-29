@@ -602,17 +602,45 @@ pub fn run() {
                 }
             });
 
-            // 初始化 Updater 插件
+            // 初始化 Updater 插件：仅当配置了独立非空公钥与 endpoints 时才启用
             #[cfg(desktop)]
             {
-                app.handle()
-                    .plugin(tauri_plugin_updater::Builder::new().build())?;
+                let updater_configured = app
+                    .config()
+                    .plugins
+                    .0
+                    .get("updater")
+                    .and_then(|cfg| {
+                        let pubkey = cfg
+                            .get("pubkey")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .unwrap_or("");
+                        let has_endpoint = cfg
+                            .get("endpoints")
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|v| v.as_str())
+                                    .any(|s| !s.trim().is_empty())
+                            })
+                            .unwrap_or(false);
+                        Some(!pubkey.is_empty() && has_endpoint)
+                    })
+                    .unwrap_or(false);
+                if updater_configured {
+                    app.handle()
+                        .plugin(tauri_plugin_updater::Builder::new().build())?;
+                    info!("[Updater] Tauri Updater 插件已按自有签名配置初始化");
+                } else {
+                    info!("[Updater] 未配置独立签名公钥与更新端点，已跳过 Updater 插件注册");
+                }
                 app.handle().plugin(tauri_plugin_process::init())?;
                 app.handle().plugin(tauri_plugin_autostart::init(
                     tauri_plugin_autostart::MacosLauncher::LaunchAgent,
                     None::<Vec<&'static str>>,
                 ))?;
-                info!("[Updater] Tauri Updater + Process 插件已初始化");
+                info!("[Updater] Process / Autostart 插件已初始化");
             }
 
             // 启动时同步设置合并（移至后台线程，不阻塞窗口显示）
@@ -715,16 +743,12 @@ pub fn run() {
             modules::codex_temp_login::ensure_cleanup_loop_started();
             modules::codex_quota_sync::ensure_started();
 
-            // Wakeup restore/start and Deep Link registration/read can hit disk or OS
-            // APIs — never block setup (window + skeleton tray first).
+            // 已移除 WakeupTasksPage UI 入口：禁止在后台静默恢复或启动唤醒调度器。
+            // 仅保留用户显式触发/配置的推理检测监视器（默认无任务时处于 Idle）。
             {
                 let app_handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    modules::wakeup_scheduler::restore_state_from_disk();
-                    modules::wakeup_scheduler::ensure_started(app_handle.clone());
-                    modules::codex_wakeup_scheduler::ensure_started(app_handle.clone());
-                    modules::codex_pelican::monitor::start(app_handle.clone());
-                    modules::codex_wakeup_scheduler::trigger_startup_tasks_if_needed(app_handle);
+                    modules::codex_pelican::monitor::start(app_handle);
                 });
             }
 

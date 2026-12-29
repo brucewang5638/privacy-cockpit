@@ -5,10 +5,21 @@ import {
   type DlpCategoryId,
 } from '../services/privacyDlpService';
 
-import { syncConsentToBackend } from '../services/privacyShieldService';
+import {
+  fetchConsentFromBackend,
+  syncConsentToBackend,
+  type PrivacyConsentConfig,
+} from '../services/privacyShieldService';
 
 export type ProtectionMode = 'standard' | 'enhanced' | 'custom';
 export type RetentionDays = 7 | 30 | 90 | 180;
+export type ConsentState =
+  | 'uninitialized'
+  | 'configured'
+  | 'corrupt'
+  | 'read_error'
+  | 'session_paused'
+  | string;
 
 const STORAGE_KEY = 'songsong.self_privacy.v1';
 
@@ -24,10 +35,11 @@ interface PersistedSelfPrivacy {
   dlpFalsePositiveFingerprints: string[]; // Non-reversible hashes only!
 }
 
+// Fail-closed defaults: collection stays OFF until the Rust backend confirms explicit consent.
 const DEFAULTS: PersistedSelfPrivacy = {
   protectionMode: 'standard',
-  basicUsageStatsEnabled: true,
-  localSemanticAnalysisEnabled: true,
+  basicUsageStatsEnabled: false,
+  localSemanticAnalysisEnabled: false,
   cloudSemanticEnabled: false,
   storeRawTranscripts: false,
   productTelemetryEnabled: false,
@@ -45,6 +57,9 @@ function loadState(): PersistedSelfPrivacy {
     return {
       ...DEFAULTS,
       ...parsed,
+      // Never trust cached consent toggles from localStorage on boot; Rust backend is authoritative.
+      basicUsageStatsEnabled: false,
+      localSemanticAnalysisEnabled: false,
       dlpCategoryActions: {
         ...DEFAULT_DLP_ACTIONS,
         ...(parsed.dlpCategoryActions ?? {}),
@@ -99,8 +114,22 @@ export function inspectLocalStorageUsage(): { totalBytes: number; items: Storage
   return { totalBytes, items };
 }
 
+export interface ConsentUpdateResult {
+  ok: boolean;
+  error?: string;
+}
+
 interface SelfPrivacyStore extends PersistedSelfPrivacy {
+  consentHydrated: boolean;
+  consentSyncing: boolean;
+  consentError: string | null;
+  consentState: ConsentState;
   setProtectionMode: (mode: ProtectionMode) => void;
+  hydrateConsentFromBackend: () => Promise<void>;
+  setConsentPref: (
+    key: 'basicUsageStatsEnabled' | 'localSemanticAnalysisEnabled',
+    value: boolean,
+  ) => Promise<ConsentUpdateResult>;
   setPref: <K extends keyof PersistedSelfPrivacy>(key: K, value: PersistedSelfPrivacy[K]) => void;
   setDlpAction: (categoryId: DlpCategoryId, action: DlpAction) => void;
   toggleFalsePositive: (fingerprint: string) => void;
@@ -123,8 +152,39 @@ function pickPersisted(state: SelfPrivacyStore): PersistedSelfPrivacy {
   };
 }
 
+function applyBackendConsent(
+  config: PrivacyConsentConfig,
+  set: (partial: Partial<SelfPrivacyStore>) => void,
+  get: () => SelfPrivacyStore,
+): void {
+  const next: PersistedSelfPrivacy = {
+    ...pickPersisted(get()),
+    basicUsageStatsEnabled: Boolean(config.basicUsageStatsEnabled),
+    localSemanticAnalysisEnabled:
+      Boolean(config.basicUsageStatsEnabled) && Boolean(config.localSemanticEnabled),
+  };
+  saveState(next);
+  set({
+    ...next,
+    consentHydrated: true,
+    consentSyncing: false,
+    consentError: null,
+    consentState: config.consentState ?? 'configured',
+  });
+}
+
+function errorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'string') return err;
+  return '无法同步隐私授权到后端，请重试。';
+}
+
 export const useSelfPrivacyStore = create<SelfPrivacyStore>((set, get) => ({
   ...loadState(),
+  consentHydrated: false,
+  consentSyncing: false,
+  consentError: null,
+  consentState: 'uninitialized',
   setProtectionMode: (mode) => {
     const nextActions: Record<DlpCategoryId, DlpAction> =
       mode === 'enhanced'
@@ -151,19 +211,97 @@ export const useSelfPrivacyStore = create<SelfPrivacyStore>((set, get) => ({
       return next;
     });
   },
+  hydrateConsentFromBackend: async () => {
+    set({ consentSyncing: true, consentError: null });
+    try {
+      const config = await fetchConsentFromBackend();
+      if (!config) {
+        // Browser preview runtime without Tauri backend: stay fail-closed.
+        set({
+          basicUsageStatsEnabled: false,
+          localSemanticAnalysisEnabled: false,
+          consentHydrated: true,
+          consentSyncing: false,
+          consentError: null,
+          consentState: 'uninitialized',
+        });
+        return;
+      }
+      applyBackendConsent(config, set, get);
+    } catch (err) {
+      // Fail-closed: backend read failed -> pause collection and surface error.
+      set({
+        basicUsageStatsEnabled: false,
+        localSemanticAnalysisEnabled: false,
+        consentHydrated: true,
+        consentSyncing: false,
+        consentError: errorMessage(err),
+        consentState: 'read_error',
+      });
+    }
+  },
+  setConsentPref: async (key, value) => {
+    const current = get();
+    const targetBasic = key === 'basicUsageStatsEnabled' ? value : current.basicUsageStatsEnabled;
+    const targetSemantic =
+      key === 'localSemanticAnalysisEnabled'
+        ? targetBasic && value
+        : targetBasic && current.localSemanticAnalysisEnabled;
+
+    // If pausing, immediately fail-closed locally while persisting to backend.
+    if (!value) {
+      set({
+        basicUsageStatsEnabled: targetBasic,
+        localSemanticAnalysisEnabled: targetSemantic,
+        consentSyncing: true,
+        consentError: null,
+      });
+    } else {
+      set({ consentSyncing: true, consentError: null });
+    }
+
+    try {
+      const saved = await syncConsentToBackend(targetBasic, targetSemantic);
+      if (!saved) {
+        const message = '当前运行环境无桌面端后端，无法持久化隐私授权。';
+        set({
+          basicUsageStatsEnabled: false,
+          localSemanticAnalysisEnabled: false,
+          consentHydrated: true,
+          consentSyncing: false,
+          consentError: message,
+        });
+        return { ok: false, error: message };
+      }
+      applyBackendConsent(saved, set, get);
+      return { ok: true };
+    } catch (err) {
+      const message = errorMessage(err);
+      // Never silently claim success. Keep paused when pausing fails, and refuse enabling on failure.
+      set({
+        basicUsageStatsEnabled: !value ? false : current.basicUsageStatsEnabled,
+        localSemanticAnalysisEnabled: !value
+          ? targetBasic
+            ? false
+            : false
+          : current.localSemanticAnalysisEnabled,
+        consentSyncing: false,
+        consentError: message,
+      });
+      return { ok: false, error: message };
+    }
+  },
   setPref: (key, value) => {
+    if (key === 'basicUsageStatsEnabled' || key === 'localSemanticAnalysisEnabled') {
+      void get().setConsentPref(key, Boolean(value));
+      return;
+    }
     set((s) => {
       const next: PersistedSelfPrivacy = {
         ...pickPersisted(s),
         [key]: value,
       };
       saveState(next);
-      if (key === 'basicUsageStatsEnabled' || key === 'localSemanticAnalysisEnabled') {
-        void syncConsentToBackend(
-          next.basicUsageStatsEnabled,
-          next.localSemanticAnalysisEnabled,
-        ).catch(() => {});
-      }
       return next;
     });
   },

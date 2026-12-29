@@ -31,7 +31,10 @@ const PROTECTED_FILENAMES: &[&str] = &[
     "state.vscdb.backup",
     "accounts.json",
     "privacy_dpapi_vault.json",
+    "privacy_dpapi_vault.json.bak",
     "privacy_consent.json",
+    "privacy_consent.json.bak",
+    "vault_manifest.json",
     "songsong_custom_providers.json",
     "cc-switch.db",
     "agy_accounts.json",
@@ -165,12 +168,15 @@ fn is_protected_filename(path: &Path) -> bool {
         return false;
     };
     let lower = name.to_ascii_lowercase();
-    PROTECTED_FILENAMES.iter().any(|p| *p == lower)
+    PROTECTED_FILENAMES.iter().any(|p| *p == lower) || lower.ends_with(".bak")
 }
 
 fn classify_entry_name(name: &str, is_dir: bool) -> &'static str {
     let lower = name.to_ascii_lowercase();
-    if PROTECTED_FILENAMES.iter().any(|p| *p == lower) {
+    if PROTECTED_FILENAMES.iter().any(|p| *p == lower)
+        || (!is_dir && lower.ends_with(".bak"))
+        || (is_dir && (lower == "worktrees" || lower == "backups"))
+    {
         return "core";
     }
     if lower == "cache"
@@ -205,7 +211,7 @@ fn classify_entry_name(name: &str, is_dir: bool) -> &'static str {
     if lower == "tmp"
         || lower == "temp"
         || lower == "temp-login"
-        || (!is_dir && (lower.ends_with(".tmp") || lower.ends_with(".bak")))
+        || (!is_dir && lower.ends_with(".tmp"))
     {
         return "temp";
     }
@@ -213,8 +219,6 @@ fn classify_entry_name(name: &str, is_dir: bool) -> &'static str {
         || lower == "history"
         || lower == "conversations"
         || lower == "transcripts"
-        || lower == "worktrees"
-        || lower == "backups"
         || lower == "warmup_history.json"
     {
         return "sessions";
@@ -543,11 +547,13 @@ fn agent_specs(
         ("zcode", "ZCode", compact(vec![push_opt(roaming, "ZCode")])),
         (
             "songsong_desk",
-            "松松工作台（自身）",
+            "隐私工作台（自身）",
             compact(vec![
-                Some(home.join(".cockpit_tools")),
-                push_opt(local_app, "cockpit-tools"),
-                push_opt(local_app, "com.jlcodes.cockpit-tools"),
+                Some(home.join(crate::modules::data_paths::DATA_DIR)),
+                Some(home.join(crate::modules::data_paths::DEV_DATA_DIR)),
+                push_opt(local_app, "privacy-cockpit"),
+                push_opt(local_app, "privacy-cockpit-dev"),
+                push_opt(local_app, "io.github.brucewang5638.privacycockpit"),
             ]),
         ),
     ]
@@ -899,5 +905,58 @@ mod tests {
         assert_eq!(report.rejected, 1);
         assert_eq!(report.freed_bytes, 0);
         assert_eq!(report.items[0].status, "rejected");
+    }
+
+    #[test]
+    fn protects_backups_worktrees_vault_and_upstream_cockpit_tools_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let local_app = dir.path().join("local");
+        let codex = home.join(".codex");
+        fs::create_dir_all(codex.join("worktrees/feature-a")).unwrap();
+        fs::create_dir_all(codex.join("backups/snapshot-1")).unwrap();
+        fs::write(codex.join("worktrees/feature-a/wip.txt"), b"uncommitted").unwrap();
+        fs::write(codex.join("backups/snapshot-1/config.toml"), b"backup").unwrap();
+        fs::write(codex.join("config.toml.bak"), b"bak").unwrap();
+        fs::write(codex.join("vault_manifest.json"), b"manifest").unwrap();
+
+        // Upstream Cockpit Tools directory must NEVER be scanned as Privacy Cockpit self data.
+        let upstream_home = home.join(".cockpit_tools");
+        let upstream_local = local_app.join("com.jlcodes.cockpit-tools");
+        fs::create_dir_all(upstream_home.join("Cache")).unwrap();
+        fs::create_dir_all(upstream_local.join("Cache")).unwrap();
+        fs::write(upstream_home.join("Cache/upstream.bin"), b"do-not-touch").unwrap();
+        fs::write(upstream_local.join("Cache/upstream.bin"), b"do-not-touch").unwrap();
+
+        let self_dir = home.join(crate::modules::data_paths::DATA_DIR);
+        fs::create_dir_all(self_dir.join("Cache")).unwrap();
+        fs::write(self_dir.join("Cache/self.bin"), vec![1u8; 64]).unwrap();
+
+        let (overview, registry) = scan_with_registry(&home, None, Some(&local_app));
+        let self_entry = overview
+            .agents
+            .iter()
+            .find(|a| a.agent_id == "songsong_desk")
+            .expect("self entry");
+        for root in &self_entry.roots {
+            assert!(!root.contains(".cockpit_tools"));
+            assert!(!root.contains("com.jlcodes.cockpit-tools"));
+        }
+        assert!(!registry
+            .values()
+            .any(|v| v.path.to_string_lossy().contains(".cockpit_tools")
+                || v.path.to_string_lossy().contains("worktrees")
+                || v.path.to_string_lossy().contains("backups")
+                || v.path.to_string_lossy().ends_with(".bak")
+                || v.path.to_string_lossy().ends_with("vault_manifest.json")));
+
+        let codex_entry = overview
+            .agents
+            .iter()
+            .find(|a| a.agent_id == "codex")
+            .expect("codex entry");
+        assert_eq!(codex_entry.sizes.safe_cleanable, 0);
+        assert_eq!(codex_entry.sizes.sessions, 0);
+        assert!(codex_entry.sizes.core > 0);
     }
 }

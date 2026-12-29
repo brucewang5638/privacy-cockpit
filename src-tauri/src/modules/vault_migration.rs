@@ -1839,4 +1839,48 @@ mod tests {
         let serialized = serde_json::to_string(&preview).unwrap();
         assert!(!serialized.contains("rt-synth-1"), "Preview must never expose refresh tokens!");
     }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn failed_vault_write_leaves_source_untouched_and_manifest_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("cc-switch.db");
+        let vault_dir = dir.path().join("vault");
+        fs::create_dir_all(&vault_dir).unwrap();
+        // Force vault file write failure by placing a directory at the vault path.
+        fs::create_dir_all(vault_path_at(&vault_dir)).unwrap();
+
+        let conn = Connection::open(&db).unwrap();
+        conn.execute(
+            "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, settings_config TEXT, website_url TEXT, notes TEXT, sort_index INTEGER)",
+            [],
+        ).unwrap();
+        let secret = "sk-ROLLBACK_SYNTH_123456";
+        conn.execute(
+            "INSERT INTO providers VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                "p-fail", "codex", "RollbackDemo",
+                format!(r#"{{"OPENAI_BASE_URL":"https://c.example.com","OPENAI_API_KEY":"{secret}"}}"#),
+                "", "", 1
+            ],
+        ).unwrap();
+        drop(conn);
+        let db_before = fs::read(&db).unwrap();
+
+        let report = import_cc_switch_at(
+            Some(&db),
+            dir.path(),
+            &vault_dir,
+            &["p-fail".into()],
+            &[],
+            true,
+            "skip",
+            &[],
+            &[],
+        ).unwrap();
+        assert_eq!(report.succeeded, 0);
+        assert_eq!(report.failed, 1);
+        assert_eq!(fs::read(&db).unwrap(), db_before, "Source DB must never be modified!");
+        assert!(load_providers_at(&vault_dir).unwrap().is_empty(), "Partial entry must not enter manifest!");
+    }
 }

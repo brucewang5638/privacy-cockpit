@@ -17,9 +17,8 @@ pub(crate) const MAX_CATALOG_BYTES: usize = 8 * 1024 * 1024;
 const SOURCE_TIMEOUT: Duration = Duration::from_secs(8);
 const PRIMARY_URL: &str = "https://raw.githubusercontent.com/router-for-me/models/refs/heads/main/codex_client_models.json";
 const SECONDARY_URL: &str = "https://models.router-for.me/codex_client_models.json";
-const PROJECT_MODELS_URL: &str = "https://raw.githubusercontent.com/jlcodes99/cockpit-tools/main/resources/codex/codex_client_models.json";
-const PRICES_URL: &str = "https://raw.githubusercontent.com/jlcodes99/cockpit-tools/main/resources/codex/model_prices.json";
-const REFRESH_INTERVAL: Duration = Duration::from_secs(60 * 60);
+// Upstream jlcodes99/cockpit-tools model/price URLs are intentionally removed;
+// Privacy Cockpit defaults strictly to bundled catalog + bundled prices with no background polling.
 pub(crate) const GPT_6_2_SOL_MODEL_ID: &str = "gpt-6.2-sol";
 pub(crate) const GPT_6_2_ASTRA_MODEL_ID: &str = "gpt-6.2-astra";
 pub(crate) const GPT_6_2_MODELS: [&str; 2] = [GPT_6_2_SOL_MODEL_ID, GPT_6_2_ASTRA_MODEL_ID];
@@ -100,10 +99,8 @@ pub(crate) async fn initialize() {
     if WORKER_STARTED.swap(true, Ordering::Relaxed) {
         return;
     }
-    loop {
-        refresh().await;
-        tokio::time::sleep(REFRESH_INTERVAL).await;
-    }
+    // Load bundled + existing local cache only; never poll third-party URLs in the background.
+    load_cached_data().await;
 }
 
 fn cache_paths() -> (std::path::PathBuf, std::path::PathBuf) {
@@ -164,6 +161,14 @@ pub(crate) async fn refresh() -> RefreshReport {
 }
 
 async fn refresh_remote() -> RefreshReport {
+    if !config::get_user_config().external_network_enabled {
+        return RefreshReport {
+            models_updated: false,
+            prices_updated: false,
+            model_error: Some("External network disabled; using bundled model catalog".into()),
+            price_error: Some("External network disabled; using bundled model prices".into()),
+        };
+    }
     let client = Client::builder().https_only(true)
         .redirect(reqwest::redirect::Policy::limited(3))
         .timeout(SOURCE_TIMEOUT).connect_timeout(Duration::from_secs(4)).build();
@@ -174,10 +179,8 @@ async fn refresh_remote() -> RefreshReport {
             model_error: Some(error.to_string()), price_error: Some(error.to_string()),
         },
     };
-    let (models, price_bytes) = tokio::join!(
-        fetch_configured_catalog(&client),
-        fetch_bytes(&client, PRICES_URL, SOURCE_TIMEOUT),
-    );
+    let models = fetch_configured_catalog(&client).await;
+    let price_bytes: Result<Vec<u8>, String> = Err("Using bundled model prices".into());
     let result = tokio::task::spawn_blocking(move || {
         let prices = price_bytes.and_then(|bytes| codex_model_prices::parse_remote(&bytes).map(|book| (book, bytes)));
         let (models_path, prices_path) = cache_paths();
@@ -194,12 +197,7 @@ async fn refresh_remote() -> RefreshReport {
 }
 
 async fn fetch_configured_catalog(client: &Client) -> Option<Value> {
-    let urls: &[&str] = if super::remote_config::prefers_project_codex_model_catalog().await {
-        &[PROJECT_MODELS_URL, PRIMARY_URL, SECONDARY_URL]
-    } else {
-        &[PRIMARY_URL, SECONDARY_URL]
-    };
-    fetch_catalog(client, urls, SOURCE_TIMEOUT).await
+    fetch_catalog(client, &[PRIMARY_URL, SECONDARY_URL], SOURCE_TIMEOUT).await
 }
 
 fn activate_remote(

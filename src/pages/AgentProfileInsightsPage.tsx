@@ -78,11 +78,19 @@ export function AgentProfileInsightsPage({
   });
   const basicUsageStatsEnabled = useSelfPrivacyStore((s) => s.basicUsageStatsEnabled);
   const localSemanticEnabled = useSelfPrivacyStore((s) => s.localSemanticAnalysisEnabled);
-  const setSelfPref = useSelfPrivacyStore((s) => s.setPref);
+  const consentState = useSelfPrivacyStore((s) => s.consentState);
+  const consentSyncing = useSelfPrivacyStore((s) => s.consentSyncing);
+  const consentError = useSelfPrivacyStore((s) => s.consentError);
+  const hydrateConsentFromBackend = useSelfPrivacyStore((s) => s.hydrateConsentFromBackend);
+  const setConsentPref = useSelfPrivacyStore((s) => s.setConsentPref);
 
   const [profile, setProfile] = useState<ObjectProfileSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [palette, setPalette] = useState<ChartPalette>(readChartPalette);
+
+  useEffect(() => {
+    void hydrateConsentFromBackend();
+  }, [hydrateConsentFromBackend]);
 
   useEffect(() => {
     return subscribeAmbient(() => {
@@ -91,7 +99,7 @@ export function AgentProfileInsightsPage({
   }, []);
 
   const toggleLocalSemantic = () => {
-    setSelfPref('localSemanticAnalysisEnabled', !localSemanticEnabled);
+    void setConsentPref('localSemanticAnalysisEnabled', !localSemanticEnabled);
   };
 
   const allAccounts = useMemo(() => {
@@ -363,14 +371,37 @@ export function AgentProfileInsightsPage({
         {!basicUsageStatsEnabled && (
           <section className="dt-group oc-card" role="status" aria-label="数据采集已暂停">
             <div className="oc-card-head">
-              <span className="oc-card-title">基础用量统计已在「松松自身隐私」中关闭</span>
-              <span className="oc-pill is-warn">已停止采集</span>
+              <span className="oc-card-title">
+                {consentState === 'uninitialized'
+                  ? '首次使用需要你确认本地用量统计授权'
+                  : consentState === 'corrupt'
+                    ? '隐私授权文件已损坏，采集已自动暂停'
+                    : consentState === 'read_error'
+                      ? '隐私授权文件读取失败，采集已自动暂停'
+                      : '基础用量统计已在「隐私防护 → 自身隐私」中关闭'}
+              </span>
+              <span className="oc-pill is-warn">
+                {consentState === 'uninitialized' ? '等待授权' : '已停止采集'}
+              </span>
             </div>
             <p className="oc-body-text">
-              对象刻画中心已实际停止读取和聚合会话统计数据。如需恢复，请点击下方按钮前往「松松自身隐私」重新授权。
+              对象刻画中心默认关闭且不会上传任何数据到云端。仅在你明确同意后，才会在本机读取和聚合会话统计数据。
             </p>
-            <div>
-              <button type="button" className="dt-btn-primary" onClick={() => onNavigate('privacy-shield')}>
+            {consentError && (
+              <p className="oc-body-text" role="alert" style={{ color: 'var(--dt-err, #e5484d)' }}>
+                同步失败：{consentError}
+              </p>
+            )}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="dt-btn-primary"
+                disabled={consentSyncing}
+                onClick={() => void setConsentPref('basicUsageStatsEnabled', true)}
+              >
+                {consentSyncing ? '正在保存授权…' : '允许本地统计'}
+              </button>
+              <button type="button" className="dt-btn" onClick={() => onNavigate('privacy-shield')}>
                 去隐私防护管理授权
               </button>
             </div>

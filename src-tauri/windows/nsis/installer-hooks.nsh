@@ -26,13 +26,7 @@ Var ShortcutRepairRequired
     Pop $R9
   ${EndIf}
 
-  ${If} $UpdateMode != 1
-    ; Historical / alternate display names that may have left shortcuts behind
-    Delete "$DESKTOP\Antigravity Cockpit Tools.lnk"
-    Delete "$DESKTOP\Antigravity Cockpit.lnk"
-    Delete "$SMPROGRAMS\Antigravity Cockpit Tools.lnk"
-    Delete "$SMPROGRAMS\Antigravity Cockpit.lnk"
-  ${EndIf}
+  ; Coexistence guarantee: never delete upstream Cockpit Tools shortcuts during install.
 
   ; In /UPDATE mode, tauri-plugin-updater launches this installer and exits
   ; asynchronously. Tauri's CheckIfAppIsRunning runs a single-shot Restart

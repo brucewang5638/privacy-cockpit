@@ -31,11 +31,12 @@ mod tray_t3code;
 #[cfg(not(target_os = "linux"))]
 pub const TRAY_ID: &str = "main-tray";
 #[cfg(target_os = "linux")]
-pub const TRAY_ID: &str = "com.jlcodes.cockpit-tools.main-tray";
+pub const TRAY_ID: &str = "io.github.brucewang5638.privacycockpit.main-tray";
 
 #[cfg(any(target_os = "linux", test))]
 fn linux_tray_dir(root: &std::path::Path) -> std::path::PathBuf {
-    root.join("com.jlcodes.cockpit-tools").join("tray-icon")
+    root.join("io.github.brucewang5638.privacycockpit")
+        .join("tray-icon")
 }
 
 #[test]
@@ -46,7 +47,7 @@ fn linux_tray_avoids_shared_tauri_directory() {
 }
 
 #[cfg(target_os = "macos")]
-const MACOS_STATUS_ITEM_AUTOSAVE_NAME: &str = "com.jlcodes.cockpit-tools.main-tray";
+const MACOS_STATUS_ITEM_AUTOSAVE_NAME: &str = "io.github.brucewang5638.privacycockpit.main-tray";
 
 #[cfg(target_os = "macos")]
 static MACOS_TRAY_SKIP_LOGGED: AtomicBool = AtomicBool::new(false);

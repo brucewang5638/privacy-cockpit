@@ -705,6 +705,9 @@ function MainApp() {
       .then(({ initializeApiKeyFunVault }) => initializeApiKeyFunVault())
       .catch(() => console.warn('[Storage] Could not initialize saved credentials'));
     void hydrateUserMemory().catch(error => console.warn('[User memory]', error));
+    void import('./stores/useSelfPrivacyStore')
+      .then(({ useSelfPrivacyStore }) => useSelfPrivacyStore.getState().hydrateConsentFromBackend())
+      .catch(error => console.warn('[Privacy consent]', error));
   }, []);
 
   useEffect(() => {

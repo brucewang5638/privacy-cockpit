@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
-pub const DATA_DIR: &str = ".cockpit_tools";
-pub const DEV_DATA_DIR: &str = ".cockpit_tools_dev";
+pub const DATA_DIR: &str = ".privacy_cockpit";
+pub const DEV_DATA_DIR: &str = ".privacy_cockpit_dev";
 const LEGACY_DATA_DIR: &str = ".antigravity_cockpit";
 const LEGACY_DEV_DATA_DIR: &str = ".antigravity_cockpit_dev";
 static DATA_ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -21,13 +21,15 @@ static COMPATIBILITY_TASKS: LazyLock<Mutex<HashSet<PathBuf>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
 pub fn is_dev_profile() -> bool {
-    std::env::var("COCKPIT_TOOLS_PROFILE")
+    std::env::var("PRIVACY_COCKPIT_PROFILE")
+        .or_else(|_| std::env::var("COCKPIT_TOOLS_PROFILE"))
         .map(|value| value.trim().eq_ignore_ascii_case("dev"))
         .unwrap_or(false)
 }
 
 pub fn environment_data_dir() -> Option<PathBuf> {
-    std::env::var("COCKPIT_TOOLS_DATA_DIR")
+    std::env::var("PRIVACY_COCKPIT_DATA_DIR")
+        .or_else(|_| std::env::var("COCKPIT_TOOLS_DATA_DIR"))
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
@@ -36,9 +38,9 @@ pub fn environment_data_dir() -> Option<PathBuf> {
 
 fn data_dir_preference_path(home: &Path, dev: bool) -> PathBuf {
     home.join(if dev {
-        ".cockpit_tools_dev-data-root.json"
+        ".privacy_cockpit_dev-data-root.json"
     } else {
-        ".cockpit_tools-data-root.json"
+        ".privacy_cockpit-data-root.json"
     })
 }
 
@@ -112,18 +114,7 @@ pub fn fallback_data_dir() -> PathBuf {
     }
     let base = dirs::home_dir().unwrap_or_default();
     let dev = is_dev_profile();
-    let legacy = base.join(if dev {
-        LEGACY_DEV_DATA_DIR
-    } else {
-        LEGACY_DATA_DIR
-    });
-    // A failed read must not redirect a legacy installation into an empty store.
-    match fs::symlink_metadata(&legacy) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            base.join(if dev { DEV_DATA_DIR } else { DATA_DIR })
-        }
-        _ => legacy,
-    }
+    base.join(if dev { DEV_DATA_DIR } else { DATA_DIR })
 }
 
 /// Keep the historical Windows Roaming location for these platform profiles.
@@ -225,33 +216,10 @@ fn without_compatibility_alias_at(path: &Path, base: &Path) -> PathBuf {
 }
 
 fn select_root(base: &Path, dev: bool) -> Result<RootSelection, String> {
+    // 隐私工作台必须与原版 (.cockpit_tools / .antigravity_cockpit) 物理隔离：
+    // 绝不自动采用、合并或建立指向原版目录的软链接 / Junction。
     let current = base.join(if dev { DEV_DATA_DIR } else { DATA_DIR });
-    let legacy = base.join(if dev {
-        LEGACY_DEV_DATA_DIR
-    } else {
-        LEGACY_DATA_DIR
-    });
-    // symlink_metadata also detects dangling aliases; they must never be
-    // mistaken for fresh installs or overwritten with an empty directory.
     let current_metadata = metadata_if_present(&current)?;
-    let legacy_metadata = metadata_if_present(&legacy)?;
-    if legacy_metadata.is_some() {
-        if !legacy.is_dir() {
-            return Err(format!("旧数据目录不可用: {}", legacy.display()));
-        }
-        if current_metadata.is_some() && same_directory(&current, &legacy) {
-            return Ok(RootSelection {
-                path: current,
-                compatibility: None,
-            });
-        }
-        // Even when both independent directories exist, retain the established
-        // store and let the background task report the conflict without merging.
-        return Ok(RootSelection {
-            path: legacy.clone(),
-            compatibility: Some((current, legacy)),
-        });
-    }
     if current_metadata.is_some() && !current.is_dir() {
         return Err(format!("数据目录不可用: {}", current.display()));
     }
@@ -378,5 +346,52 @@ fn schedule_compatibility_link(alias: PathBuf, legacy: PathBuf) {
         if let Ok(mut tasks) = COMPATIBILITY_TASKS.lock() {
             tasks.remove(&alias);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_root_isolates_prod_and_dev_and_ignores_upstream_stores() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path();
+        let upstream = base.join(".cockpit_tools");
+        let legacy = base.join(".antigravity_cockpit");
+        let legacy_dev = base.join(".antigravity_cockpit_dev");
+        fs::create_dir_all(&upstream).expect("create upstream");
+        fs::create_dir_all(&legacy).expect("create legacy");
+        fs::create_dir_all(&legacy_dev).expect("create legacy dev");
+        fs::write(upstream.join("sentinel.json"), r#"{"owner":"upstream"}"#).unwrap();
+
+        let prod = select_root(base, false).expect("prod root");
+        assert_eq!(prod.path, base.join(".privacy_cockpit"));
+        assert!(prod.compatibility.is_none());
+
+        let dev = select_root(base, true).expect("dev root");
+        assert_eq!(dev.path, base.join(".privacy_cockpit_dev"));
+        assert!(dev.compatibility.is_none());
+        assert_ne!(prod.path, dev.path);
+
+        // Ensure no link or mutation happened against upstream directories.
+        assert!(!base.join(".privacy_cockpit").exists());
+        assert_eq!(
+            fs::read_to_string(upstream.join("sentinel.json")).unwrap(),
+            r#"{"owner":"upstream"}"#
+        );
+    }
+
+    #[test]
+    fn preference_paths_are_isolated_for_prod_and_dev() {
+        let home = Path::new("/example/home");
+        assert_eq!(
+            data_dir_preference_path(home, false),
+            home.join(".privacy_cockpit-data-root.json")
+        );
+        assert_eq!(
+            data_dir_preference_path(home, true),
+            home.join(".privacy_cockpit_dev-data-root.json")
+        );
     }
 }

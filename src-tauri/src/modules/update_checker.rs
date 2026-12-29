@@ -47,7 +47,8 @@ fn default_remind_on_update() -> bool {
 impl Default for UpdateSettings {
     fn default() -> Self {
         Self {
-            auto_check: true,
+            // Independent release signing & updater endpoint are disabled until Step 3/P2 completes.
+            auto_check: false,
             last_check_time: 0,
             check_interval_hours: DEFAULT_CHECK_INTERVAL_HOURS,
             auto_install: false,
@@ -118,9 +119,7 @@ pub fn should_check_for_updates(settings: &UpdateSettings) -> bool {
 
 /// Get data directory for storing update settings
 fn get_data_dir() -> Result<std::path::PathBuf, String> {
-    dirs::data_local_dir()
-        .map(|d| d.join("cockpit-tools"))
-        .ok_or_else(|| "Failed to get data directory".to_string())
+    crate::modules::privacy_vault::app_privacy_dir()
 }
 
 fn ensure_data_dir() -> Result<std::path::PathBuf, String> {

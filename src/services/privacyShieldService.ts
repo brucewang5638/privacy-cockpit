@@ -360,6 +360,7 @@ export interface PrivacyConsentConfig {
   pausedSinceTs?: number | null;
   resumedAtTs?: number | null;
   updatedAt: number;
+  consentState?: 'uninitialized' | 'configured' | 'corrupt' | 'read_error' | 'session_paused' | string;
 }
 
 export interface HookInstallResult {
@@ -400,6 +401,11 @@ export interface RunningClientWarning {
   pid: number;
   envReuseRisk: boolean;
   recommendation: string;
+}
+
+export async function fetchConsentFromBackend(): Promise<PrivacyConsentConfig | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<PrivacyConsentConfig>('privacy_get_consent');
 }
 
 export async function syncConsentToBackend(

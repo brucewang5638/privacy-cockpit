@@ -7,7 +7,34 @@ use std::time::Instant;
 
 /// Check if we should check for updates (based on interval settings)
 #[tauri::command]
-pub fn should_check_updates() -> Result<bool, String> {
+pub fn should_check_updates(app: tauri::AppHandle) -> Result<bool, String> {
+    // Only allow update probes when an independent updater pubkey + endpoint are explicitly configured.
+    let updater_configured = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|cfg| {
+            let pubkey = cfg
+                .get("pubkey")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            let has_endpoint = cfg
+                .get("endpoints")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .any(|s| !s.trim().is_empty())
+                })
+                .unwrap_or(false);
+            Some(!pubkey.is_empty() && has_endpoint)
+        })
+        .unwrap_or(false);
+    if !updater_configured {
+        return Ok(false);
+    }
     // #1104: respect external-network kill switch for auto update probes.
     if !crate::modules::config::get_user_config().external_network_enabled {
         return Ok(false);

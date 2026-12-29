@@ -41,9 +41,8 @@ pub(super) fn prepare_package_helper() -> Result<PackageHelper, String> {
         system_dir.as_deref(),
         required,
         || {
-            dirs::data_local_dir()
-                .unwrap_or_else(std::env::temp_dir)
-                .join("cockpit-tools")
+            crate::modules::privacy_vault::app_privacy_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("privacy-cockpit"))
                 .join("codex-package-helper")
         },
         |name| {

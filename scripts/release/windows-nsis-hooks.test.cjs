@@ -25,7 +25,7 @@ test('tauri.conf.json wires the Windows NSIS installer hooks file', () => {
   assert.equal(fs.existsSync(hooksPath), true);
 });
 
-test('NSIS_HOOK_PREINSTALL preserves shortcut repair and cleanup logic', () => {
+test('NSIS_HOOK_PREINSTALL preserves shortcut repair and never removes upstream shortcuts', () => {
   const hooks = fs.readFileSync(hooksPath, 'utf8');
   const preinstall = readMacroBody(hooks, 'NSIS_HOOK_PREINSTALL');
   const postinstall = readMacroBody(hooks, 'NSIS_HOOK_POSTINSTALL');
@@ -33,7 +33,7 @@ test('NSIS_HOOK_PREINSTALL preserves shortcut repair and cleanup logic', () => {
   assert.match(preinstall, /ReadRegStr \$R9 SHCTX "\$\{UNINSTKEY\}" "DisplayVersion"/);
   assert.match(preinstall, /\$\{If\} \$R9 == "1\.3\.15"/);
   assert.match(preinstall, /StrCpy \$ShortcutRepairRequired 1/);
-  assert.match(preinstall, /\$\{If\} \$UpdateMode != 1[\s\S]*Antigravity Cockpit Tools\.lnk/);
+  assert.doesNotMatch(preinstall, /Delete\s+"[^"]*Antigravity Cockpit/);
 
   assert.match(postinstall, /\$\{If\} \$ShortcutRepairRequired = 1/);
   assert.match(postinstall, /Call CreateOrUpdateStartMenuShortcut/);

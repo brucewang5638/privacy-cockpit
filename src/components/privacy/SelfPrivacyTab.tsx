@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Download, Lock, Trash2 } from 'lucide-react';
 import {
   inspectLocalStorageUsage,
@@ -17,7 +17,12 @@ const RETENTION_OPTIONS: RetentionDays[] = [7, 30, 90, 180];
 export function SelfPrivacyTab({ onNotice }: SelfPrivacyTabProps) {
   const basicStats = useSelfPrivacyStore((s) => s.basicUsageStatsEnabled);
   const localSemantic = useSelfPrivacyStore((s) => s.localSemanticAnalysisEnabled);
+  const consentSyncing = useSelfPrivacyStore((s) => s.consentSyncing);
+  const consentError = useSelfPrivacyStore((s) => s.consentError);
+  const consentState = useSelfPrivacyStore((s) => s.consentState);
   const retentionDays = useSelfPrivacyStore((s) => s.retentionDays);
+  const hydrateConsentFromBackend = useSelfPrivacyStore((s) => s.hydrateConsentFromBackend);
+  const setConsentPref = useSelfPrivacyStore((s) => s.setConsentPref);
   const setPref = useSelfPrivacyStore((s) => s.setPref);
   const clearLocalProfilingData = useSelfPrivacyStore((s) => s.clearLocalProfilingData);
   const exportPrivacySettingsJson = useSelfPrivacyStore((s) => s.exportPrivacySettingsJson);
@@ -25,8 +30,31 @@ export function SelfPrivacyTab({ onNotice }: SelfPrivacyTabProps) {
 
   const [storageInfo, setStorageInfo] = useState(inspectLocalStorageUsage);
 
-  const handleToggle = (key: 'basicUsageStatsEnabled' | 'localSemanticAnalysisEnabled', next: boolean, label: string) => {
-    setPref(key, next);
+  useEffect(() => {
+    void hydrateConsentFromBackend();
+  }, [hydrateConsentFromBackend]);
+
+  const handleToggle = async (
+    key: 'basicUsageStatsEnabled' | 'localSemanticAnalysisEnabled',
+    next: boolean,
+    label: string,
+  ) => {
+    const result = await setConsentPref(key, next);
+    if (!result.ok) {
+      addEvent({
+        module: 'self',
+        action: `${next ? '开启' : '关闭'}「${label}」授权失败`,
+        resultStatus: 'risk',
+        summary: result.error ?? '后端授权持久化失败。',
+      });
+      onNotice(
+        !next
+          ? `磁盘持久化失败，本次会话已强制暂停「${label}」：${result.error ?? '未知错误'}`
+          : `保存授权失败，「${label}」保持关闭：${result.error ?? '未知错误'}`,
+        true,
+      );
+      return;
+    }
     addEvent({
       module: 'self',
       action: `${next ? '开启' : '关闭'}「${label}」授权`,
@@ -37,7 +65,7 @@ export function SelfPrivacyTab({ onNotice }: SelfPrivacyTabProps) {
     });
     onNotice(
       next
-        ? `已恢复「${label}」。`
+        ? `已开启「${label}」（已持久化至后端）。`
         : `已关闭「${label}」，对象刻画中心已实际停止对应采集与分析。`,
     );
   };
@@ -79,10 +107,29 @@ export function SelfPrivacyTab({ onNotice }: SelfPrivacyTabProps) {
         <div className="ps-card-head ps-pad-head">
           <div className="ps-card-head-left">
             <Lock size={15} style={{ color: 'var(--dt-ok)' }} />
-            <span className="ps-card-title">松松自身数据处理授权（真实联动对象刻画中心）</span>
-            <Eli5Tip text="关闭任一开关后，「对象刻画中心」的实际读取或分析逻辑会立刻停止，不是表面开关。" />
+            <span className="ps-card-title">隐私工作台自身数据处理授权（Rust 后端为唯一权威）</span>
+            <Eli5Tip text="默认关闭。仅当你在本页明确授权并写入后端后才会开启本地统计；授权文件缺失或损坏时自动暂停。" />
           </div>
+          <span className={`ps-badge ${basicStats ? 'is-safe' : 'is-warn'}`}>
+            {consentState === 'corrupt'
+              ? '授权损坏已暂停'
+              : consentState === 'read_error'
+                ? '读取失败已暂停'
+                : consentState === 'session_paused'
+                  ? '会话强制暂停'
+                  : basicStats
+                    ? '已授权'
+                    : consentState === 'uninitialized'
+                      ? '待授权'
+                      : '已暂停'}
+          </span>
         </div>
+
+        {consentError && (
+          <div className="dt-row dt-row-note" role="alert">
+            <span style={{ color: 'var(--dt-err, #e5484d)' }}>授权同步异常：{consentError}</span>
+          </div>
+        )}
 
         <div className="dt-row">
           <div className="dt-row-info">
@@ -94,8 +141,9 @@ export function SelfPrivacyTab({ onNotice }: SelfPrivacyTabProps) {
             role="switch"
             aria-checked={basicStats}
             aria-label="基础用量统计授权"
+            disabled={consentSyncing}
             className="dt-switch"
-            onClick={() => handleToggle('basicUsageStatsEnabled', !basicStats, '基础用量统计')}
+            onClick={() => void handleToggle('basicUsageStatsEnabled', !basicStats, '基础用量统计')}
           />
         </div>
 
@@ -109,8 +157,9 @@ export function SelfPrivacyTab({ onNotice }: SelfPrivacyTabProps) {
             role="switch"
             aria-checked={localSemantic}
             aria-label="本地会话语义分析授权"
+            disabled={consentSyncing || !basicStats}
             className="dt-switch"
-            onClick={() => handleToggle('localSemanticAnalysisEnabled', !localSemantic, '本地会话语义分析')}
+            onClick={() => void handleToggle('localSemanticAnalysisEnabled', !localSemantic, '本地会话语义分析')}
           />
         </div>
 

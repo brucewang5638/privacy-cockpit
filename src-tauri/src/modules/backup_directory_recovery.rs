@@ -51,7 +51,7 @@ fn override_path() -> Result<PathBuf, String> {
         if let Some(root) = crate::modules::data_paths::active_custom_data_dir()? {
             // A drive root has no sibling directory in which to store its preference.
             return if root.file_name().is_none() {
-                Ok(root.join(".cockpit_tools.backup-directory.json"))
+                Ok(root.join(".privacy_cockpit.backup-directory.json"))
             } else {
                 adjacent_override_path(&root)
             };

@@ -458,9 +458,9 @@ mod imp {
     }
 
     fn package_download_path(version: &str, url: &str) -> Result<PathBuf, String> {
-        let data_dir = dirs::data_local_dir()
-            .map(|dir| dir.join("cockpit-tools").join("updates").join(version))
-            .ok_or_else(|| "Failed to resolve local data directory".to_string())?;
+        let data_dir = crate::modules::privacy_vault::app_privacy_dir()?
+            .join("updates")
+            .join(version);
         let file_name = Url::parse(url)
             .ok()
             .and_then(|parsed| {

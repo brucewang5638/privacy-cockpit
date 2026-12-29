@@ -77,7 +77,7 @@ fn resolve_provider_and_page(value: &str) -> Option<(&'static str, &'static str)
 }
 
 fn is_supported_scheme(scheme: &str) -> bool {
-    matches!(scheme, "cockpit-tools" | "cockpittools")
+    scheme == "privacy-cockpit"
 }
 
 fn is_import_action(url: &Url) -> bool {
@@ -283,8 +283,7 @@ pub fn handle_external_import_args<R: Runtime>(
         if candidate.is_empty() {
             continue;
         }
-        let candidate_is_deep_link =
-            candidate.starts_with("cockpit-tools://") || candidate.starts_with("cockpittools://");
+        let candidate_is_deep_link = candidate.starts_with("privacy-cockpit://");
         if candidate_is_deep_link {
             saw_deep_link = true;
         }
@@ -338,9 +337,9 @@ mod tests {
     fn import_diagnostics_never_echo_unrecognized_arguments() {
         for candidate in [
             "fixture-private-marker://import",
-            "cockpit-tools://fixture-private-marker/fixture-private-marker",
-            "cockpittools://import?provider=fixture-private-marker&token=demo",
-            "cockpittools://import?provider=codex&payload=fixture-private-marker&import_url=one",
+            "privacy-cockpit://fixture-private-marker/fixture-private-marker",
+            "privacy-cockpit://import?provider=fixture-private-marker&token=demo",
+            "privacy-cockpit://import?provider=codex&payload=fixture-private-marker&import_url=one",
             "fixture-private-marker",
         ] {
             let reason = parse_external_import_url_with_reason(candidate).unwrap_err();
@@ -351,7 +350,7 @@ mod tests {
     #[test]
     fn accepted_imports_preserve_url_and_content_for_the_recipient() {
         let parsed = parse_external_import_url_with_reason(
-            "cockpit-tools://import?provider=codex&payload=fixture%2Bitem&api_base_url=https%3A%2F%2Fexample.invalid%2Fv1&auto_import=1"
+            "privacy-cockpit://import?provider=codex&payload=fixture%2Bitem&api_base_url=https%3A%2F%2Fexample.invalid%2Fv1&auto_import=1"
         ).unwrap();
         assert_eq!(parsed.provider_id, "codex");
         assert_eq!(parsed.token, "fixture+item");

@@ -8,8 +8,7 @@ use std::sync::{Arc, Mutex, Weak};
 use super::config;
 use super::logger;
 
-const ANNOUNCEMENT_URL: &str =
-    "https://raw.githubusercontent.com/jlcodes99/cockpit-tools/main/announcements.json";
+// Upstream announcements/ads/sponsors feed is intentionally disconnected for Privacy Cockpit.
 const ANNOUNCEMENT_CACHE_FILE: &str = "announcement_cache.json";
 const ANNOUNCEMENT_FORCE_REFRESH_ATTEMPTS_FILE: &str =
     "announcement_force_refresh_attempt_versions.json";
@@ -962,142 +961,24 @@ fn filter_sponsor_module(
     Some(module)
 }
 
-async fn fetch_remote_announcements() -> Result<AnnouncementResponse, String> {
-    logger::log_info("[Announcement] 从远端拉取公告");
-
-    let client = reqwest::Client::builder()
-        .user_agent("Cockpit-Tools")
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|e| format!("创建公告 HTTP 客户端失败: {}", e))?;
-
-    let url = format!("{}?t={}", ANNOUNCEMENT_URL, Utc::now().timestamp_millis());
-
-    let response = client
-        .get(url)
-        .header("Cache-Control", "no-cache")
-        .header("Pragma", "no-cache")
-        .send()
-        .await
-        .map_err(|e| format!("拉取远端公告失败: {}", e))?;
-
-    if !response.status().is_success() {
-        return Err(format!("远端公告接口返回异常状态: {}", response.status()));
-    }
-
-    response
-        .json()
-        .await
-        .map_err(|e| format!("解析远端公告失败: {}", e))
-}
-
-fn should_force_refresh_for_version(payload: &AnnouncementResponse, current_version: &str) -> bool {
-    payload
-        .force_refresh_versions
-        .iter()
-        .map(|pattern| pattern.trim())
-        .filter(|pattern| !pattern.is_empty())
-        .any(|pattern| match_version(current_version, pattern))
-}
-
-// Several startup views use the same feed. Share just the in-flight request,
-// including its error. A completed request is not a new in-memory cache.
-#[derive(Default)]
-struct Download {
-    response: tokio::sync::OnceCell<Result<AnnouncementResponse, String>>,
-    version_recorded: tokio::sync::OnceCell<()>,
-    cached: tokio::sync::OnceCell<()>,
-}
-static DOWNLOAD: Mutex<Weak<Download>> = Mutex::new(Weak::new());
-
-fn share_download(slot: &Mutex<Weak<Download>>) -> Arc<Download> {
-    let mut current = slot.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(request) = current.upgrade() {
-        return request;
-    }
-    let request = Arc::new(Download::default());
-    *current = Arc::downgrade(&request);
-    request
-}
-
 async fn load_announcements_raw(force: bool) -> Result<AnnouncementResponse, String> {
-    let version = env!("CARGO_PKG_VERSION");
-    let (local, cached) = announcement_io(|| {
-        if let Some(data) = load_local_announcements()? {
-            return Ok((Some(data), None));
-        }
-        Ok((None, load_cache()?))
-    })
-    .await?;
+    let local = announcement_io(load_local_announcements).await?;
     if let Some(data) = local {
         return Ok(data);
     }
-    // Never contact a remote URL while external networking is disabled.
-    if !config::get_user_config().external_network_enabled {
-        if !force {
-            if let Some(cache) = cached {
-                return Ok(cache.data);
-            }
-        }
-        return Err("外连已关闭，无法拉取远端公告".to_string());
+    // Never fetch upstream announcements, top-right ads, or sponsor feeds.
+    if force {
+        logger::log_info("[Announcement] 上游公告与推广源已断开，跳过远端刷新");
     }
-    let fresh = cached
-        .as_ref()
-        .is_some_and(|entry| Utc::now().timestamp_millis() - entry.time < CACHE_TTL_MS);
-    let check_version =
-        !announcement_io(move || has_attempted_force_refresh_for_version(version)).await?;
-    if fresh && !force && !check_version {
-        if let Some(cache) = cached {
-            return Ok(cache.data);
-        }
-    }
-    let request = share_download(&DOWNLOAD);
-    let result = request
-        .response
-        .get_or_init(fetch_remote_announcements)
-        .await;
-    if check_version {
-        request
-            .version_recorded
-            .get_or_init(|| async {
-                if let Err(err) =
-                    announcement_io(move || mark_force_refresh_attempted_for_version(version)).await
-                {
-                    logger::log_warn(&format!("[Announcement] 记录版本强刷状态失败: {err}"));
-                }
-            })
-            .await;
-    }
-    match result {
-        Ok(payload) => {
-            if !force && fresh && !should_force_refresh_for_version(payload, version) {
-                if let Some(cache) = cached {
-                    return Ok(cache.data);
-                }
-            }
-            request
-                .cached
-                .get_or_init(|| async {
-                    let data = payload.clone();
-                    if let Err(err) = announcement_io(move || save_cache(&data)).await {
-                        logger::log_warn(&format!("[Announcement] 保存公告缓存失败: {err}"));
-                    }
-                })
-                .await;
-            Ok(payload.clone())
-        }
-        Err(err) => {
-            logger::log_warn(&format!("[Announcement] 拉取远端公告失败: {err}"));
-            // A forced refresh must report the failure, without sacrificing
-            // the last usable file. Ordinary reads can still use that file.
-            if !force {
-                if let Some(cache) = cached {
-                    return Ok(cache.data);
-                }
-            }
-            Err(err.clone())
-        }
-    }
+    Ok(AnnouncementResponse {
+        announcements: Vec::new(),
+        force_refresh_versions: Vec::new(),
+        api_relay_enabled: false,
+        top_right_ads_enabled: false,
+        top_right_ad: None,
+        top_right_ads: Vec::new(),
+        sponsor_module: None,
+    })
 }
 
 pub async fn get_announcement_state() -> Result<AnnouncementState, String> {
@@ -1238,24 +1119,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_download_is_shared_and_failed_requests_can_be_retried() {
-        let slot = Mutex::new(Weak::new());
-        let first = share_download(&slot);
-        let second = share_download(&slot);
-        let attempts = std::sync::atomic::AtomicUsize::new(0);
-        let read = || async {
-            attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            tokio::task::yield_now().await;
-            Err("offline".to_owned())
-        };
-        let (one, two) = tokio::join!(
-            first.response.get_or_init(read),
-            second.response.get_or_init(read)
-        );
-        assert_eq!(one.as_ref().unwrap_err(), "offline");
-        assert_eq!(two.as_ref().unwrap_err(), "offline");
-        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
-        drop((first, second));
-        assert!(share_download(&slot).response.get().is_none());
+    async fn upstream_announcements_ads_and_sponsors_are_disconnected() {
+        let state = load_announcements_raw(true).await.expect("offline response");
+        assert!(state.announcements.is_empty());
+        assert!(!state.api_relay_enabled);
+        assert!(!state.top_right_ads_enabled);
+        assert!(state.top_right_ad.is_none());
+        assert!(state.top_right_ads.is_empty());
+        assert!(state.sponsor_module.is_none());
     }
 }
