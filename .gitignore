@@ -52,3 +52,6 @@ docs/plugin-architecture-proposal.md
 .qoder/
 
 sidecars/mihomo/bin/
+
+# Local archive of removed legacy upstream modules (not tracked)
+legacy-bak/

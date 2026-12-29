@@ -541,7 +541,6 @@ pub fn run() {
                 modules::trae_auto_checkin::schedule_log_migration();
                 modules::minimax_code_auto_checkin::schedule_log_migration();
                 for result in [
-                    modules::wakeup_history::schedule_migration(),
                     modules::account_groups_store::schedule_legacy_groups(),
                     modules::account::schedule_index_migration(),
                     modules::codex_account::schedule_codex_index_migration(),
@@ -550,8 +549,6 @@ pub fn run() {
                     modules::workbuddy_session_transfer::schedule_recovery(),
                     modules::cursor_account::schedule_index_migration(),
                     modules::provider_current_state::schedule_migration(),
-                    modules::wakeup_verification::schedule_migration(),
-                    modules::codex_wakeup::schedule_history_migration(),
                     modules::antigravity_switch_history::schedule_migration(),
                 ] {
                     if let Err(error) = result {
@@ -673,12 +670,8 @@ pub fn run() {
             });
 
             tauri::async_runtime::spawn(modules::codex_model_catalog::initialize());
-            tauri::async_runtime::spawn(async {
-                modules::codex_local_access::restore_local_access_gateway().await;
-            });
-            tauri::async_runtime::spawn(async {
-                modules::codex_local_access::restore_instance_gateways_on_startup().await;
-            });
+            // Privacy Cockpit disables upstream local AI Relay gateways and desktop JS injection on startup.
+            logger::log_info("[PrivacyCockpit] 已禁用本地 AI 中转网关自启与桌面端 JS 注入恢复");
 
             // 后台一次性迁移各 profile 的 SQLite 会话历史，修复第三方推理项。
             std::thread::spawn(|| {
@@ -697,25 +690,6 @@ pub fn run() {
                     )),
                 }
             });
-
-            commands::codex_instance::start_mixed_model_gateway_watchdog(app.handle().clone());
-
-            {
-                let app_handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    match modules::codex_app_injection::restore_running_profiles(app_handle) {
-                        Ok(0) => {}
-                        Ok(count) => logger::log_info(&format!(
-                            "[Codex App Injection] 启动恢复完成: count={}",
-                            count
-                        )),
-                        Err(err) => logger::log_warn(&format!(
-                            "[Codex App Injection] 启动恢复失败: {}",
-                            err
-                        )),
-                    }
-                });
-            }
 
             tauri::Listener::listen(app.handle(), "codex-local-access-usage-committed", |_| {
                 modules::t3code_app_injection::notify_gateway_usage_committed();
@@ -1252,29 +1226,6 @@ pub fn run() {
             // Logs Commands
             commands::logs::logs_get_snapshot,
             commands::logs::logs_open_log_directory,
-            // Wakeup Commands
-            commands::wakeup::wakeup_get_default_transport_mode,
-            commands::wakeup::wakeup_ensure_runtime_ready,
-            commands::wakeup::trigger_wakeup,
-            commands::wakeup::fetch_available_models,
-            commands::wakeup::wakeup_validate_crontab,
-            commands::wakeup::wakeup_sync_state,
-            commands::wakeup::wakeup_load_state,
-            commands::wakeup::wakeup_initialize_state,
-            commands::wakeup::wakeup_run_enabled_tasks,
-            commands::wakeup::wakeup_take_failure_alerts,
-            commands::wakeup::wakeup_load_history,
-            commands::wakeup::wakeup_add_history,
-            commands::wakeup::wakeup_clear_history,
-            commands::wakeup::wakeup_verification_load_state,
-            commands::wakeup::wakeup_verification_load_history,
-            commands::wakeup::wakeup_verification_delete_history,
-            commands::wakeup::wakeup_verification_run_batch,
-            commands::wakeup::confirm_wakeup_task,
-            commands::wakeup::cancel_wakeup_task,
-            commands::wakeup::check_wakeup_timeouts,
-            commands::wakeup::wakeup_cancel_scope,
-            commands::wakeup::wakeup_release_scope,
             // Update Commands
             commands::update::should_check_updates,
             commands::update::update_last_check_time,
@@ -1371,7 +1322,6 @@ pub fn run() {
             modules::codex_quota_history::get_codex_quota_history,
             modules::codex_quota_history::get_codex_pool_quota_history,
             modules::codex_session_visibility::pin_restore::codex_restore_backup_pins,
-            modules::codex_app_injection::quota_resume::codex_quota_resume_queue,
             modules::platform_quota_history::get_platform_quota_history,
             modules::codex_quota_history::management::codex_quota_history_settings,
             modules::codex_quota_history::management::set_codex_quota_history_settings,
@@ -1408,7 +1358,6 @@ pub fn run() {
             commands::codex::add_codex_account_with_api_key,
             commands::codex::add_codex_account_from_grok,
             commands::codex::codex_acp_preview,
-            modules::codex_native_api::acp_runtime::codex_acp_runtime_ready,
             commands::codex::codex_save_acp_launch,
             commands::codex::codex_refresh_acp_models,
             commands::codex::add_codex_account_from_zcode,
@@ -1474,25 +1423,8 @@ pub fn run() {
             commands::codex::update_codex_account_instance_access,
             commands::codex::create_pending_codex_oauth_account,
             commands::codex::fetch_codex_account_note_mail_url,
-            commands::codex::codex_wakeup_get_cli_status,
             #[cfg(any(unix, windows))]
             modules::codex_cli_daemon::codex_restart_cli_daemon,
-            commands::codex::codex_wakeup_update_runtime_config,
-            commands::codex::codex_wakeup_get_overview,
-            commands::codex::codex_wakeup_get_state,
-            commands::codex::codex_wakeup_get_pool_accounts,
-            modules::codex_app_injection::wakeup::codex_wakeup_sessions,
-            commands::codex::codex_wakeup_save_state,
-            commands::codex::codex_wakeup_load_history,
-            commands::codex::codex_wakeup_clear_history,
-            commands::codex::codex_wakeup_cancel_scope,
-            commands::codex::codex_wakeup_release_scope,
-            commands::codex::codex_wakeup_test,
-            commands::codex::codex_wakeup_pending_confirmations,
-            commands::codex::codex_wakeup_respond_confirmation,
-            commands::codex::codex_wakeup_run_task,
-            commands::codex::codex_wakeup_cancel_stagger_round,
-            commands::codex::codex_wakeup_run_enabled_tasks,
             commands::codex::load_codex_account_groups,
             commands::codex::save_codex_account_groups,
             commands::codex::load_codex_model_providers,
@@ -1509,83 +1441,6 @@ pub fn run() {
             commands::codex::codex_query_model_provider_usage,
             commands::codex::codex_discover_remote_service,
             commands::codex::codex_query_remote_key_data,
-            commands::codex::codex_local_access_get_overview,
-            commands::codex::codex_local_access_is_current,
-            commands::codex::codex_local_access_get_state,
-            commands::codex::codex_local_access_refresh_model_data,
-            commands::codex::codex_local_access_preview_claude_code_settings,
-            commands::codex::codex_local_access_apply_claude_code_settings,
-            commands::codex::codex_local_access_restore_claude_code_settings,
-            commands::codex::codex_local_access_query_overload_counts,
-            commands::codex::codex_local_access_query_overload_attempts,
-            commands::codex::codex_local_access_get_request_detail,
-            commands::codex::codex_local_access_clear_request_affinity,
-            commands::codex::codex_local_access_get_request_payload_logging,
-            modules::codex_native_api::large_upload::codex_large_upload_status,
-            modules::codex_native_api::large_upload::codex_large_upload_update,
-            commands::codex::codex_local_access_get_request_payload_logging_status,
-            commands::codex::codex_local_access_update_request_payload_logging,
-            commands::codex::codex_local_access_clear_request_payloads,
-            commands::codex::codex_list_instance_gateways,
-            commands::codex::codex_stop_instance_gateway,
-            commands::codex::codex_restart_instance_gateway,
-            commands::codex::codex_local_access_save_accounts,
-            commands::codex::codex_local_access_append_accounts,
-            commands::codex::codex_local_access_remove_account,
-            commands::codex::codex_local_access_recover_accounts,
-            commands::codex::codex_local_access_clear_pool_failure,
-            commands::codex::codex_local_access_rotate_api_key,
-            commands::codex::codex_local_access_update_bound_oauth_account,
-            commands::codex::codex_local_access_clear_stats,
-            commands::codex::codex_local_access_query_stats,
-            commands::codex::codex_local_access_monthly_token_alert,
-            commands::codex::codex_local_access_query_account_window_stats,
-
-            commands::codex::codex_local_access_query_request_logs,
-            commands::codex::codex_account_proxy_recent_requests,
-            commands::codex::codex_local_access_prepare_restart,
-            commands::codex::codex_local_access_resume_after_failed_update,
-            commands::codex::codex_local_access_restart_sidecar,
-            commands::codex::codex_local_access_kill_port,
-            commands::codex::codex_local_access_change_random_port,
-            commands::codex::codex_local_access_update_port,
-            commands::codex::codex_local_access_update_routing_strategy,
-            commands::codex::codex_local_access_update_custom_routing,
-            commands::codex::codex_local_access_update_account_model_rules,
-            commands::codex::codex_local_access_update_account_quota_floor,
-            commands::codex::codex_local_access_update_account_speed,
-            commands::codex::get_codex_prediction_settings,
-            commands::codex::set_codex_prediction_policy,
-            commands::codex::codex_local_access_update_account_concurrency_limit,
-            commands::codex::codex_local_access_update_model_rules,
-            commands::codex::codex_local_access_update_model_pricings,
-            commands::codex::codex_local_access_reprice_request_logs,
-            commands::codex::codex_local_access_update_routing_options,
-            commands::codex::codex_local_access_update_timeouts,
-            commands::codex::codex_local_access_update_timeout_presets,
-            commands::codex::codex_local_access_update_upstream_proxy_config,
-            commands::codex::codex_local_access_update_debug_logs,
-            commands::codex::codex_local_access_update_image_generation_model,
-            commands::codex::codex_local_access_update_image_generation_model_catalog,
-            commands::codex::codex_local_access_update_image_generation_main_model,
-            commands::codex::codex_local_access_update_image_generation_accounts,
-            commands::codex::codex_local_access_update_access_scope,
-            commands::codex::codex_local_access_update_client_base_url_host,
-            commands::codex::antigravity_api_service,
-            commands::codex::codex_local_access_create_api_key,
-            commands::codex::codex_local_access_save_account_pool,
-            commands::codex::codex_local_access_delete_account_pool,
-            commands::codex::codex_local_access_detach_api_key_from_pool,
-            commands::codex::codex_local_access_update_api_key,
-            commands::codex::codex_local_access_set_api_key_account_priority,
-            commands::codex::codex_local_access_rotate_named_api_key,
-            commands::codex::codex_local_access_delete_api_key,
-            commands::codex::codex_local_access_set_enabled,
-            commands::codex::codex_local_access_activate,
-            commands::codex::codex_local_access_test_models,
-            commands::codex::codex_local_access_test,
-            commands::codex::codex_local_access_chat_test,
-            commands::codex::codex_local_access_chat_test_stream,
             // GitHub Copilot Commands
             commands::github_copilot::list_github_copilot_accounts,
             commands::github_copilot::delete_github_copilot_account,

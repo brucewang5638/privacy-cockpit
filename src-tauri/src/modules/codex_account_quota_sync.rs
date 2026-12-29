@@ -322,7 +322,7 @@ pub(crate) fn save_refreshed_quota(
     }
     drop(_guard);
     if early_reset {
-        crate::modules::codex_wakeup_scheduler::notify_early_reset();
+        // Codex wakeup scheduler archived for Privacy Cockpit.
     }
     let query_enabled = current.quota.as_ref().is_some_and(|quota| {
         quota.reset_credits_available.is_some_and(|n| n > 0)

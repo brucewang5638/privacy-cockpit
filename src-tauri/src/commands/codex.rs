@@ -16,7 +16,7 @@ use crate::models::codex_local_access::{
 };
 use crate::modules::{
     account, codex_account, codex_local_access, codex_oauth, codex_quota, codex_session_visibility,
-    codex_speed, codex_wakeup, codex_wakeup_scheduler, config, grok_account, hermes_auth, logger,
+    codex_speed, codex_wakeup, config, grok_account, hermes_auth, logger,
     openclaw_auth, opencode_auth, process,
 };
 use serde::{Deserialize, Serialize};
@@ -41,7 +41,6 @@ include!("codex_account_commands.rs");
 include!("codex_reset_automation_commands.rs");
 include!("codex_path_recovery_commands.rs");
 include!("codex_model_provider_commands.rs");
-include!("codex_local_access_commands.rs");
 include!("codex_temp_login_commands.rs");
 
 include!("codex_recycle_bin_commands.rs");

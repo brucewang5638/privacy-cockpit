@@ -105,13 +105,8 @@ pub async fn codex_local_access_activate(
         "instanceId": instance_id,
         "launchAfterSwitch": launch_after_switch,
     });
-    let result = Box::pin(codex_local_access_activate_internal(
-        app.clone(),
-        auto_repair_mode,
-        instance_id,
-        launch_after_switch,
-    ))
-    .await;
+    let result: Result<CodexLocalAccessState, String> =
+        Err("AI 中转站功能已移除".to_string());
     if let Err(error) = &result {
         if let Some(payload) = codex_path_recovery_payload(
             "codex_local_access_activate",
