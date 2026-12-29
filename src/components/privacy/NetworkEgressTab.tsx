@@ -72,7 +72,6 @@ const EGRESS_MODE_STORAGE_KEY = 'songsong.egress_mode.v1';
 
 interface NetworkEgressTabProps {
   selectedAgent: PlatformId | 'all';
-  selectedAccountId: string | null;
   runningClients?: RunningClientWarning[];
   onNotice: (text: string, error?: boolean) => void;
 }
@@ -113,7 +112,6 @@ function saveMode(mode: EgressMode): void {
 
 export function NetworkEgressTab({
   selectedAgent,
-  selectedAccountId,
   runningClients = [],
   onNotice,
 }: NetworkEgressTabProps) {
@@ -156,11 +154,6 @@ export function NetworkEgressTab({
   const updateCodexEgress = useCodexAccountStore((s) => s.updateAccountEgressProxy);
   const vaultAll = useVaultAccounts('all');
 
-  const [platformFilter, setPlatformFilter] = useState<ProxyAccountPlatform | 'all'>(() =>
-    selectedAgent !== 'all' && PROXY_ACCOUNT_PLATFORMS.includes(selectedAgent as ProxyAccountPlatform)
-      ? (selectedAgent as ProxyAccountPlatform)
-      : 'all',
-  );
   const [otherBindings, setOtherBindings] = useState<Record<string, AntigravityProxyView>>({});
   const [bindingBusyKey, setBindingBusyKey] = useState<string | null>(null);
   const [accountIpMap, setAccountIpMap] = useState<Record<string, string>>({});
@@ -474,9 +467,13 @@ export function NetworkEgressTab({
   // Build unified account rows across Codex & other supported platforms
   const accountRows = useMemo<UnifiedAccountRow[]>(() => {
     const rows: UnifiedAccountRow[] = [];
+    const seen = new Set<string>();
     codexAccounts.forEach((acc) => {
       const label = acc.email || acc.account_name || acc.id;
       const binding = acc.egress_proxy;
+      const dedupeKey = `codex:${acc.id}`;
+      if (seen.has(dedupeKey)) return;
+      seen.add(dedupeKey);
       rows.push({
         platformId: 'codex',
         accountId: acc.id,
@@ -488,11 +485,17 @@ export function NetworkEgressTab({
     });
     vaultAll.items.forEach((item) => {
       if (item.platformId === 'codex') return;
-      if (!PROXY_ACCOUNT_PLATFORMS.includes(item.platformId as ProxyAccountPlatform)) return;
-      const view = otherBindings[`${item.platformId}:${item.id}`];
+      const normalizedPlatform =
+        item.platformId === 'antigravity_ide' ? 'antigravity' : item.platformId;
+      if (!PROXY_ACCOUNT_PLATFORMS.includes(normalizedPlatform as ProxyAccountPlatform)) return;
+      const dedupeKey = `${normalizedPlatform}:${item.id}`;
+      if (seen.has(dedupeKey)) return;
+      seen.add(dedupeKey);
+      const view =
+        otherBindings[`${item.platformId}:${item.id}`] ?? otherBindings[dedupeKey];
       const binding = view?.binding;
       rows.push({
-        platformId: item.platformId as ProxyAccountPlatform,
+        platformId: normalizedPlatform as ProxyAccountPlatform,
         accountId: item.id,
         label: item.label,
         sourceId: binding?.sourceId ?? '',
@@ -503,20 +506,13 @@ export function NetworkEgressTab({
     return rows;
   }, [codexAccounts, otherBindings, vaultAll.items]);
 
-  const availablePlatforms = useMemo(
-    () => Array.from(new Set(accountRows.map((r) => r.platformId))),
-    [accountRows],
-  );
+  const effectiveSelectedAgent: PlatformId | 'all' =
+    selectedAgent === 'antigravity_ide' ? 'antigravity' : selectedAgent;
 
   const visibleRows = useMemo(() => {
-    return accountRows.filter((row) => {
-      if (selectedAccountId && row.accountId === selectedAccountId && (selectedAgent === 'all' || row.platformId === selectedAgent)) {
-        return true;
-      }
-      if (platformFilter !== 'all' && row.platformId !== platformFilter) return false;
-      return true;
-    });
-  }, [accountRows, platformFilter, selectedAccountId, selectedAgent]);
+    if (effectiveSelectedAgent === 'all') return accountRows;
+    return accountRows.filter((row) => row.platformId === effectiveSelectedAgent);
+  }, [accountRows, effectiveSelectedAgent]);
 
   const handleBindAccount = async (row: UnifiedAccountRow, value: string) => {
     const busyId = `${row.platformId}:${row.accountId}`;
@@ -1055,27 +1051,11 @@ export function NetworkEgressTab({
                 <span className="dt-tag">第 2 步</span>
                 <span className="ps-card-title">给每个账号选出口</span>
               </div>
-              {availablePlatforms.length > 1 && (
-                <div className="dt-segmented">
-                  <button
-                    type="button"
-                    className={`dt-seg-btn${platformFilter === 'all' ? ' is-active' : ''}`}
-                    onClick={() => setPlatformFilter('all')}
-                  >
-                    全部
-                  </button>
-                  {availablePlatforms.map((pid) => (
-                    <button
-                      key={pid}
-                      type="button"
-                      className={`dt-seg-btn${platformFilter === pid ? ' is-active' : ''}`}
-                      onClick={() => setPlatformFilter(pid)}
-                    >
-                      {getPlatformLabel(pid, t)}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <span className="dt-tag">
+                {effectiveSelectedAgent === 'all'
+                  ? `全部账号（${visibleRows.length}）`
+                  : `仅显示 ${getPlatformLabel(effectiveSelectedAgent, t)}（${visibleRows.length}）`}
+              </span>
             </div>
 
             {visibleRows.length > 0 ? (
@@ -1137,9 +1117,11 @@ export function NetworkEgressTab({
             ) : (
               <div className="dt-row dt-row-note">
                 <span>
-                  {tauriLive
-                    ? '暂未检测到已导入的 AI 账号，去「账号库」导入后这里就能按账号分流。'
-                    : '打开桌面端后即可读取你的账号并按账号分配独立出口。'}
+                  {!tauriLive
+                    ? '打开桌面端后即可读取你的账号并按账号分配独立出口。'
+                    : effectiveSelectedAgent !== 'all'
+                      ? `「${getPlatformLabel(effectiveSelectedAgent, t)}」暂未导入账号，可去「账号库」导入，或点击左侧「全局共用防护」查看全部账号。`
+                      : '暂未检测到已导入的 AI 账号，去「账号库」导入后这里就能按账号分流。'}
                 </span>
               </div>
             )}

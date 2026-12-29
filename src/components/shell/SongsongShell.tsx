@@ -120,10 +120,8 @@ export function SongsongShell({
   const isTreeSection = section !== 'other';
 
   const selectedAgent = useAgentTreeStore((s) => s.selectedAgent);
-  const selectedAccountId = useAgentTreeStore((s) => s.selectedAccountId);
   const primaryAgents = useAgentTreeStore((s) => s.primaryAgents);
   const setSelectedAgent = useAgentTreeStore((s) => s.setSelectedAgent);
-  const selectAccount = useAgentTreeStore((s) => s.selectAccount);
   const promoteToPrimary = useAgentTreeStore((s) => s.promoteToPrimary);
   const demoteFromPrimary = useAgentTreeStore((s) => s.demoteFromPrimary);
 
@@ -562,11 +560,8 @@ export function SongsongShell({
   ) => {
     const active =
       selectedAgent === item.id &&
-      (section !== 'vault' || page === item.targetPage || (item.id === 'claude_manager' && page === 'claude-cli')) &&
-      !(section === 'privacy' && selectedAccountId);
-    const hasAccountTree = section === 'privacy';
-    const childAccounts = hasAccountTree ? (accountsByAgent.get(item.id) ?? []) : [];
-    const showChildren = hasAccountTree && selectedAgent === item.id && childAccounts.length > 0;
+      (section !== 'vault' || page === item.targetPage || (item.id === 'claude_manager' && page === 'claude-cli'));
+    const childAccounts = section === 'privacy' ? (accountsByAgent.get(item.id) ?? []) : [];
     const isDragging = draggingId === item.id;
     const isInsertBefore = zone === 'primary' && dropZone === 'primary' && dropBeforeId === item.id && draggingId !== item.id;
 
@@ -616,57 +611,6 @@ export function SongsongShell({
             <span className="ss-drawer-count">{childAccounts.length}</span>
           )}
         </button>
-
-        {showChildren && (
-          <div className="ss-drawer-children" role="group" aria-label={`${item.label} 账号`}>
-            {childAccounts.map((acc) => {
-              const accActive = selectedAccountId === acc.id;
-              const accKey = makeAccountPrivacyKey(item.id, acc.id);
-              const prof = privacyProfiles[accKey];
-              const policyConflict = (egressAudit.policyConflicts.get(accKey)?.length ?? 0) > 0;
-              const sharedInfo = (egressAudit.sameTestedIpMap.get(accKey)?.length ?? 0) > 0 && !policyConflict;
-              const hasUnsupported =
-                Boolean(prof?.useCustomProxy && prof?.proxyUrl.trim()) &&
-                !platformSupportsSocks5(item.id) &&
-                isSocksProxyUrl(prof!.proxyUrl);
-              const verified = Boolean(prof?.clientConnectionVerified);
-              const dotColor =
-                policyConflict || hasUnsupported
-                  ? 'var(--dt-err)'
-                  : verified
-                    ? 'var(--dt-ok)'
-                    : sharedInfo
-                      ? '#3b82f6'
-                      : 'var(--dt-fg-3)';
-              const dotTitle =
-                hasUnsupported
-                  ? '配置异常：不支持 SOCKS5'
-                  : policyConflict
-                    ? '策略冲突：实测出口相同'
-                    : verified
-                      ? '本次验证通过'
-                      : sharedInfo
-                        ? '普通模式：共用出口'
-                        : '未验证实际客户端连接';
-              return (
-                <button
-                  key={acc.id}
-                  type="button"
-                  className={`ss-drawer-subitem${accActive ? ' is-active' : ''}`}
-                  onClick={() => selectAccount(item.id, acc.id)}
-                >
-                  <span
-                    className="dt-dot"
-                    style={{ opacity: 1, background: dotColor }}
-                    title={dotTitle}
-                    aria-hidden="true"
-                  />
-                  <span className="ss-drawer-item-label">{acc.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
       </div>
     );
   };

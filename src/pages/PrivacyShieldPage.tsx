@@ -82,7 +82,6 @@ export function PrivacyShieldPage() {
   const selectedAgent = useAgentTreeStore((s) => s.selectedAgent);
   const selectedAccountId = useAgentTreeStore((s) => s.selectedAccountId);
   const setSelectedAgent = useAgentTreeStore((s) => s.setSelectedAgent);
-  const selectAccount = useAgentTreeStore((s) => s.selectAccount);
 
   const privacyProfiles = useAccountPrivacyStore((s) => s.profiles);
   const hydrateEgressFromBackend = useAccountPrivacyStore((s) => s.hydrateFromBackend);
@@ -94,15 +93,6 @@ export function PrivacyShieldPage() {
     vaultAll.items.forEach((a) => out.push({ platformId: a.platformId, id: a.id, label: a.label }));
     return out;
   }, [vaultAll.items]);
-
-  const activeAccount = useMemo(() => {
-    if (selectedAgent === 'all' || !selectedAccountId) return null;
-    return (
-      allAccounts.find((a) => a.platformId === selectedAgent && a.id === selectedAccountId) ??
-      allAccounts.find((a) => a.id === selectedAccountId) ??
-      null
-    );
-  }, [allAccounts, selectedAccountId, selectedAgent]);
 
   const [activeTab, setActiveTab] = useState<PrivacyTabId>('checklist');
   const [report, setReport] = useState<PrivacyAuditReport | null>(null);
@@ -283,15 +273,24 @@ export function PrivacyShieldPage() {
 
   const unconfiguredDefenses = report?.backendConnected ? 5 - doneCount : 0;
 
-  const fingerprintAccountOptions = useMemo<FingerprintAccountOption[]>(
-    () =>
-      allAccounts.map((a) => ({
-        platformId: a.platformId,
+  const fingerprintAccountOptions = useMemo<FingerprintAccountOption[]>(() => {
+    const targetAgent = selectedAgent === 'antigravity_ide' ? 'antigravity' : selectedAgent;
+    const seen = new Set<string>();
+    const out: FingerprintAccountOption[] = [];
+    allAccounts.forEach((a) => {
+      const normalized = a.platformId === 'antigravity_ide' ? 'antigravity' : a.platformId;
+      if (targetAgent !== 'all' && normalized !== targetAgent) return;
+      const key = `${normalized}:${a.id}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({
+        platformId: normalized,
         accountId: a.id,
         label: a.label,
-      })),
-    [allAccounts],
-  );
+      });
+    });
+    return out;
+  }, [allAccounts, selectedAgent]);
 
   const pillState = computePrivacyPillStatus({
     scanned: Boolean(report?.backendConnected) || highRiskCount > 0,
@@ -682,9 +681,8 @@ export function PrivacyShieldPage() {
     }
   };
 
-  const scopeTitle = activeAccount
-    ? `${activeAccount.label} · 隐私防护`
-    : selectedAgent === 'all'
+  const scopeTitle =
+    selectedAgent === 'all'
       ? '隐私防护'
       : `${getPlatformLabel(selectedAgent, t)} · 隐私防护`;
 
@@ -698,10 +696,7 @@ export function PrivacyShieldPage() {
               className="dt-btn dt-btn-icon"
               title="返回全局"
               aria-label="返回全局"
-              onClick={() => {
-                if (activeAccount) selectAccount(selectedAgent, null);
-                else setSelectedAgent('all');
-              }}
+              onClick={() => setSelectedAgent('all')}
             >
               <ArrowLeft size={14} />
             </button>
@@ -825,7 +820,6 @@ export function PrivacyShieldPage() {
         {activeTab === 'network' && (
           <NetworkEgressTab
             selectedAgent={selectedAgent}
-            selectedAccountId={selectedAccountId}
             runningClients={runningClients}
             onNotice={showNotice}
           />
