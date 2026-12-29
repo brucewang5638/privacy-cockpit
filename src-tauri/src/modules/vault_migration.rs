@@ -1881,6 +1881,6 @@ mod tests {
         assert_eq!(report.succeeded, 0);
         assert_eq!(report.failed, 1);
         assert_eq!(fs::read(&db).unwrap(), db_before, "Source DB must never be modified!");
-        assert!(load_providers_at(&vault_dir).unwrap().is_empty(), "Partial entry must not enter manifest!");
+        assert!(read_manifest_at(&vault_dir).unwrap().providers.is_empty(), "Partial entry must not enter manifest!");
     }
 }

@@ -107,7 +107,7 @@ fn listing_does_not_move_old_production_files_into_custom_or_dev_profiles() {
     assert!(listed.status.success());
     assert!(path.exists());
     assert!(!p.data.join("codex_accounts/old.json").exists());
-    fs::create_dir_all(p.home.path().join(".cockpit_tools_dev/codex_accounts")).unwrap();
+    fs::create_dir_all(p.home.path().join(".privacy_cockpit_dev/codex_accounts")).unwrap();
     let dev = p
         .command()
         .env_remove("COCKPIT_TOOLS_DATA_DIR")
@@ -358,7 +358,7 @@ fn detail_only_production_upgrade_keeps_old_files_and_prefers_matching_new_detai
             ".local/share"
         })
         .join("com.antigravity.cockpit-tools/codex_accounts");
-    let current = p.home.path().join(".cockpit_tools/codex_accounts");
+    let current = p.home.path().join(".privacy_cockpit/codex_accounts");
     fs::create_dir_all(&legacy).unwrap();
     fs::create_dir_all(&current).unwrap();
     let mut old = account("duplicate");
