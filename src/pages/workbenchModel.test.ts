@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   buildWorkbenchModel,
@@ -205,6 +206,7 @@ test('exception-first list prioritizes danger > warning > info and caps at 4 ite
   assert.equal(m.attentions[0].severity, 'danger');
   assert.equal(m.attentions[1].severity, 'danger');
   assert.equal(m.primaryAction.kind, 'one_click_protect');
+  assert.equal(m.primaryAction.label, '预览防护改动');
   assert.equal(m.cards[0].value, '1 / 3 可用');
   assert.equal(m.cards[0].tone, 'risk');
 });
@@ -235,4 +237,10 @@ test('unusable active account switches primary button to 切换可用账号 when
   assert.equal(m.primaryAction.kind, 'switch_account');
   assert.equal(m.primaryAction.label, '切换可用账号');
   assert.equal(m.primaryAction.platformId, 'claude_manager');
+});
+
+test('SongsongHomePage has no dangling protecting reference and exports default workbench component', () => {
+  const src = readFileSync(new URL('./SongsongHomePage.tsx', import.meta.url), 'utf8');
+  assert.ok(src.includes('export function SongsongHomePage'));
+  assert.ok(!/\bprotecting\b/.test(src));
 });

@@ -1165,7 +1165,7 @@ export function ExtensionsHubPage({
                           <div
                             key={item.uid}
                             className={`ex-item${checked ? ' is-checked' : ''}${
-                              isScopedAgent && !item.isActiveInScope && !item.status.needsAttention
+                              !query.trim() && isScopedAgent && !item.isActiveInScope && !item.status.needsAttention
                                 ? ' is-inactive'
                                 : ''
                             }`}

@@ -1993,4 +1993,240 @@ mod tests {
         assert!(edit_target(&targets[1], "private", Edit::Write(&stdio_spec())).is_err());
         assert_eq!(fs::read_to_string(&buddy).unwrap(), good);
     }
+
+    #[test]
+    fn p0_acceptance_b1_sanitized_copy_readback_content_and_idempotent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let codex_path = tmp.path().join("codex-config.toml");
+        let claude_path = tmp.path().join(".claude.json");
+        let codex_initial = r#"[mcp_servers.github]
+url = "https://api.githubcopilot.com/mcp"
+bearer_token_env_var = "GITHUB_TOKEN"
+
+[mcp_servers.github.http_headers]
+Authorization = "Bearer FAKE_SECRET_TOKEN"
+"#;
+        fs::write(&codex_path, codex_initial).unwrap();
+        let claude_initial =
+            r#"{"mcpServers":{"local-tool":{"command":"node","args":["local.js"]}}}"#;
+        fs::write(&claude_path, claude_initial).unwrap();
+
+        let targets = [
+            toml_target("codex:__default__", &codex_path),
+            json_target("claude_code", &claude_path),
+        ];
+
+        // TOML-only bearer_token_env_var must be rejected on JSON clients without modifying disk
+        let unsanitized_cross_format = SyncMcpRequest {
+            server_id: "github".into(),
+            spec: McpServerSpec {
+                transport: "http".into(),
+                url: Some("https://api.githubcopilot.com/mcp".into()),
+                bearer_token_env_var: Some("GITHUB_TOKEN".into()),
+                ..Default::default()
+            },
+            target_ids: vec!["claude_code".into()],
+            from_library: false,
+            enable_only: true,
+        };
+        let mut rejected_changed = BTreeSet::new();
+        let rejected_errs = sync_mcp_to_targets(
+            &unsanitized_cross_format,
+            &targets,
+            &mut Vec::new(),
+            &mut rejected_changed,
+        )
+        .unwrap();
+        assert_eq!(rejected_errs.len(), 1);
+        assert!(rejected_errs[0].message.contains("bearer_token_env_var"));
+        assert!(rejected_changed.is_empty());
+        assert_eq!(fs::read_to_string(&claude_path).unwrap(), claude_initial);
+
+        // Cross-format sanitized copy (matches buildCapabilityTransferPlan for JSON targets)
+        let sanitized_github = McpServerSpec {
+            transport: "http".into(),
+            url: Some("https://api.githubcopilot.com/mcp".into()),
+            bearer_token_env_var: None,
+            ..Default::default()
+        };
+        let req = SyncMcpRequest {
+            server_id: "github".into(),
+            spec: sanitized_github.clone(),
+            target_ids: vec!["claude_code".into()],
+            from_library: false,
+            enable_only: true,
+        };
+        let mut changed = BTreeSet::new();
+        let errors = sync_mcp_to_targets(&req, &targets, &mut Vec::new(), &mut changed).unwrap();
+        assert!(errors.is_empty());
+        assert_eq!(changed, BTreeSet::from(["claude_code".to_owned()]));
+
+        // Read back from disk and verify exact content + zero secret leak
+        let claude_raw = fs::read_to_string(&claude_path).unwrap();
+        assert!(!claude_raw.contains("FAKE_SECRET_TOKEN"));
+        let claude_json = read_json(&claude_path);
+        assert_eq!(
+            claude_json["mcpServers"]["github"]["url"],
+            "https://api.githubcopilot.com/mcp"
+        );
+        assert_eq!(
+            claude_json["mcpServers"]["local-tool"]["command"],
+            "node"
+        );
+        // Source Codex file must remain byte-for-byte untouched
+        assert_eq!(fs::read_to_string(&codex_path).unwrap(), codex_initial);
+
+        // Re-running with enable_only must be idempotent (no duplicate write / change)
+        let mut changed_again = BTreeSet::new();
+        let errors_again =
+            sync_mcp_to_targets(&req, &targets, &mut Vec::new(), &mut changed_again).unwrap();
+        assert!(errors_again.is_empty());
+        assert!(changed_again.is_empty());
+        assert_eq!(fs::read_to_string(&claude_path).unwrap(), claude_raw);
+    }
+
+    #[test]
+    fn p0_acceptance_b2_mixed_targets_preserves_diff_and_isolates_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cc_path = tmp.path().join("claude_code.json");
+        let cd_path = tmp.path().join("claude_desktop.json");
+        let cc_initial = r#"{"mcpServers":{"blender":{"command":"npx","args":["custom-blender"]}}}"#;
+        fs::write(&cc_path, cc_initial).unwrap();
+        fs::write(&cd_path, r#"{"mcpServers":{}}"#).unwrap();
+
+        let targets = [
+            json_target("claude_code", &cc_path),
+            json_target("claude_desktop", &cd_path),
+        ];
+
+        // enable_only preserves differing blender on claude_code
+        let blender_src = McpServerSpec {
+            transport: "stdio".into(),
+            command: Some("uvx".into()),
+            args: vec!["mcp-for-blender".into()],
+            ..Default::default()
+        };
+        let req_blender = SyncMcpRequest {
+            server_id: "blender".into(),
+            spec: blender_src,
+            target_ids: vec!["claude_code".into()],
+            from_library: false,
+            enable_only: true,
+        };
+        let mut changed = BTreeSet::new();
+        let errs = sync_mcp_to_targets(&req_blender, &targets, &mut Vec::new(), &mut changed).unwrap();
+        assert!(errs.is_empty());
+        assert!(changed.is_empty());
+        assert_eq!(fs::read_to_string(&cc_path).unwrap(), cc_initial);
+
+        // Add github strictly to claude_desktop
+        let gh = McpServerSpec {
+            transport: "http".into(),
+            url: Some("https://api.githubcopilot.com/mcp".into()),
+            ..Default::default()
+        };
+        let req_gh = SyncMcpRequest {
+            server_id: "github".into(),
+            spec: gh,
+            target_ids: vec!["claude_desktop".into()],
+            from_library: false,
+            enable_only: true,
+        };
+        sync_mcp_to_targets(&req_gh, &targets, &mut Vec::new(), &mut changed).unwrap();
+        assert_eq!(changed, BTreeSet::from(["claude_desktop".to_owned()]));
+        assert!(read_json(&cc_path)["mcpServers"]["github"].is_null());
+        assert_eq!(
+            read_json(&cd_path)["mcpServers"]["github"]["url"],
+            "https://api.githubcopilot.com/mcp"
+        );
+    }
+
+    #[test]
+    fn p0_acceptance_b3_partial_failure_single_retry_and_restore_preserves_other_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bad_path = tmp.path().join("bad.json");
+        let good_path = tmp.path().join("good.json");
+        fs::write(&bad_path, "{ broken").unwrap();
+        fs::write(&good_path, r#"{"mcpServers":{}}"#).unwrap();
+        let targets = [
+            json_target("bad", &bad_path),
+            json_target("good", &good_path),
+        ];
+
+        let spec = stdio_spec();
+        let req = SyncMcpRequest {
+            server_id: "demo".into(),
+            spec: spec.clone(),
+            target_ids: vec!["bad".into(), "good".into()],
+            from_library: false,
+            enable_only: true,
+        };
+        let mut changed = BTreeSet::new();
+        let errs = sync_mcp_to_targets(&req, &targets, &mut Vec::new(), &mut changed).unwrap();
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].target_id, "bad");
+        assert_eq!(changed, BTreeSet::from(["good".to_owned()]));
+        let good_after_first = fs::read_to_string(&good_path).unwrap();
+
+        // Repair bad.json and retry ONLY bad target
+        fs::write(&bad_path, r#"{"mcpServers":{}}"#).unwrap();
+        let retry_req = SyncMcpRequest {
+            target_ids: vec!["bad".into()],
+            ..req
+        };
+        changed.clear();
+        let retry_errs = sync_mcp_to_targets(&retry_req, &targets, &mut Vec::new(), &mut changed).unwrap();
+        assert!(retry_errs.is_empty());
+        assert_eq!(changed, BTreeSet::from(["bad".to_owned()]));
+        assert_eq!(fs::read_to_string(&good_path).unwrap(), good_after_first);
+        assert_eq!(read_json(&bad_path)["mcpServers"]["demo"]["command"], "cockpit-cli");
+
+        // Restore removes only bad target entry; good remains intact
+        edit_target(&targets[0], "demo", Edit::Remove).unwrap();
+        assert!(read_json(&bad_path)["mcpServers"]["demo"].is_null());
+        assert_eq!(fs::read_to_string(&good_path).unwrap(), good_after_first);
+    }
+
+    #[test]
+    fn p0_acceptance_c2_library_only_touches_no_client_then_targets_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cc_path = tmp.path().join("claude_code.json");
+        let cd_path = tmp.path().join("claude_desktop.json");
+        let cc_init = r#"{"mcpServers":{}}"#;
+        let cd_init = r#"{"mcpServers":{}}"#;
+        fs::write(&cc_path, cc_init).unwrap();
+        fs::write(&cd_path, cd_init).unwrap();
+
+        let targets = [
+            json_target("claude_code", &cc_path),
+            json_target("claude_desktop", &cd_path),
+        ];
+
+        // Step 1: save to ExtensionLibrary ONLY — zero client file writes
+        let mut library = ExtensionLibrary::default();
+        let spec = stdio_spec();
+        library.mcp.insert("my-svc".into(), spec.clone());
+        let mut entries = collect_entries(&mut targets.clone(), None, &mut Vec::new());
+        merge_library(&mut entries, &library);
+        let saved = entries.iter().find(|e| e.server_id == "my-svc").unwrap();
+        assert!(saved.in_library);
+        assert!(saved.placements.is_empty());
+        assert_eq!(fs::read_to_string(&cc_path).unwrap(), cc_init);
+        assert_eq!(fs::read_to_string(&cd_path).unwrap(), cd_init);
+
+        // Step 2: deploy strictly to claude_code (without mutating host's real library file)
+        let req = SyncMcpRequest {
+            server_id: "my-svc".into(),
+            spec,
+            target_ids: vec!["claude_code".into()],
+            from_library: false,
+            enable_only: true,
+        };
+        let mut changed = BTreeSet::new();
+        let errs = sync_mcp_to_targets(&req, &targets, &mut Vec::new(), &mut changed).unwrap();
+        assert!(errs.is_empty());
+        assert_eq!(changed, BTreeSet::from(["claude_code".to_owned()]));
+        assert_eq!(read_json(&cc_path)["mcpServers"]["my-svc"]["command"], "cockpit-cli");
+        assert_eq!(fs::read_to_string(&cd_path).unwrap(), cd_init);
+    }
 }

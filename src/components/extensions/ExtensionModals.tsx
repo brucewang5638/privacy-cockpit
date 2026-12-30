@@ -62,6 +62,7 @@ import {
   detectPostSnapshotModifications,
   fingerprintMcpSpec,
   saveSnapshot,
+  verifyWrittenReadback,
   type CapabilitySnapshot,
   type SnapshotItemBefore,
 } from './extensionSnapshots';
@@ -409,7 +410,12 @@ async function executeTransferPlan(params: {
         if (snapOut) {
           postMcpMap.set(entry.targetId, snapOut);
           const readbackRow = rowsFor(snapOut).find((r) => r.id === entry.entryId);
-          verifiedOnReadback = Boolean(readbackRow?.sites.has(entry.targetId));
+          verifiedOnReadback = verifyWrittenReadback({
+            kind: 'mcp',
+            targetId: entry.targetId,
+            intendedMcpSpec: req.spec,
+            readbackRow,
+          });
         }
         reloadTargetSet.add(entry.targetLabel);
         if (entry.needsAuthHint) authHints.add(entry.needsAuthHint);
@@ -452,7 +458,15 @@ async function executeTransferPlan(params: {
         if (snapOut) {
           postSkillMap.set(entry.targetId, snapOut);
           const readbackRow = rowsFor(snapOut).find((r) => r.id === entry.entryId);
-          verifiedOnReadback = Boolean(readbackRow?.sites.has(entry.targetId));
+          const srcPlacement = entry.sourceId ? cap.row.sites.get(entry.sourceId) : undefined;
+          const sourceSkillHash =
+            srcPlacement && 'contentHash' in srcPlacement ? srcPlacement.contentHash : undefined;
+          verifiedOnReadback = verifyWrittenReadback({
+            kind: 'skills',
+            targetId: entry.targetId,
+            sourceSkillHash,
+            readbackRow,
+          });
         }
         reloadTargetSet.add(entry.targetLabel);
         results.push({ key, entry, state: 'added', verifiedOnReadback });
@@ -535,6 +549,7 @@ function TransferResultView({
   const [restoreConfirm, setRestoreConfirm] = useState(false);
 
   const added = result.items.filter((i) => i.state === 'added' || i.state === 'replaced');
+  const unverified = added.filter((i) => !i.verifiedOnReadback);
   const failed = result.items.filter((i) => i.state === 'failed');
   const skipped = result.items.filter((i) => i.state === 'skipped');
 
@@ -550,10 +565,14 @@ function TransferResultView({
     <div className="ex-form-stack">
       <div
         className={`ex-alert-card ${
-          failed.length > 0 ? 'is-warn' : added.length > 0 ? 'is-safe' : 'is-info'
+          failed.length > 0 || unverified.length > 0
+            ? 'is-warn'
+            : added.length > 0
+              ? 'is-safe'
+              : 'is-info'
         }`}
       >
-        {failed.length > 0 ? (
+        {failed.length > 0 || unverified.length > 0 ? (
           <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
         ) : (
           <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
@@ -562,7 +581,9 @@ function TransferResultView({
           <strong>
             {failed.length > 0
               ? `部分完成：成功 ${added.length} 项，失败 ${failed.length} 项，跳过 ${skipped.length} 项`
-              : `已向 ${result.destSummary} 添加 ${added.length} 项能力`}
+              : unverified.length > 0
+                ? `已提交 ${added.length} 项写入，其中 ${unverified.length} 项回读未确认，请检查目标文件`
+                : `已向 ${result.destSummary} 添加 ${added.length} 项能力`}
           </strong>
           {result.reloadTargets.length > 0 && (
             <p>
@@ -574,21 +595,30 @@ function TransferResultView({
 
       <div className="dt-group ex-preview-list">
         {result.items.map((item) => {
+          const isUnverifiedWrite =
+            (item.state === 'added' || item.state === 'replaced') && !item.verifiedOnReadback;
           const Icon =
             item.state === 'failed'
               ? XCircle
-              : item.state === 'skipped'
-                ? Check
-                : CheckCircle2;
+              : isUnverifiedWrite
+                ? AlertTriangle
+                : item.state === 'skipped'
+                  ? Check
+                  : CheckCircle2;
           const color =
             item.state === 'failed'
               ? 'var(--dt-err)'
-              : item.state === 'skipped'
-                ? 'var(--dt-fg-3)'
-                : 'var(--dt-ok)';
+              : isUnverifiedWrite
+                ? 'var(--dt-warn)'
+                : item.state === 'skipped'
+                  ? 'var(--dt-fg-3)'
+                  : 'var(--dt-ok)';
           return (
             <div key={item.key} className="dt-row ex-preview-row">
-              <div className="ex-inline-actions" style={{ alignItems: 'flex-start', flex: 1, minWidth: 0 }}>
+              <div
+                className="ex-inline-actions"
+                style={{ alignItems: 'flex-start', flexWrap: 'nowrap', flex: 1, minWidth: 0 }}
+              >
                 <Icon size={15} style={{ color, marginTop: 2, flexShrink: 0 }} />
                 <div className="dt-row-info">
                   <span className="dt-row-label">

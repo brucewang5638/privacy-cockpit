@@ -1229,6 +1229,11 @@ export function buildCapabilityTransferPlan(params: {
 
     // Deduplicate physical destination groups for shared skill directories
     const seenPhysical = new Set<string>();
+    const specForDestination = (spec: McpServerSpec, dest: Target): McpServerSpec =>
+      dest.mcpFormat === 'json' && spec.bearerTokenEnvVar
+        ? { ...spec, bearerTokenEnvVar: null }
+        : spec;
+    const mcpById = new Map(destinationTargets.map((d) => [d.targetId, d]));
 
     for (const dest of destinationTargets) {
       const label = targetLabelFn(dest);
@@ -1442,23 +1447,43 @@ export function buildCapabilityTransferPlan(params: {
     }
 
     if (isMcp && resolvedCleanSpec) {
+      const pushByFormat = (targetIds: string[], enableOnly: boolean) => {
+        const jsonIds: string[] = [];
+        const otherIds: string[] = [];
+        for (const tid of targetIds) {
+          const dest = mcpById.get(tid);
+          if (dest && dest.mcpFormat === 'json' && resolvedCleanSpec.bearerTokenEnvVar) {
+            jsonIds.push(tid);
+          } else {
+            otherIds.push(tid);
+          }
+        }
+        const fromLibrary = sourceId === COCKPIT_LIBRARY_SOURCE && !row.entry.isBuiltin;
+        if (jsonIds.length > 0) {
+          const firstJson = mcpById.get(jsonIds[0])!;
+          mcpRequests.push({
+            serverId: row.id,
+            spec: specForDestination(resolvedCleanSpec, firstJson),
+            fromLibrary,
+            targetIds: jsonIds,
+            enableOnly,
+          });
+        }
+        if (otherIds.length > 0) {
+          mcpRequests.push({
+            serverId: row.id,
+            spec: resolvedCleanSpec,
+            fromLibrary,
+            targetIds: otherIds,
+            enableOnly,
+          });
+        }
+      };
       if (addTargetIds.length > 0) {
-        mcpRequests.push({
-          serverId: row.id,
-          spec: resolvedCleanSpec,
-          fromLibrary: sourceId === COCKPIT_LIBRARY_SOURCE && !row.entry.isBuiltin,
-          targetIds: addTargetIds,
-          enableOnly: true,
-        });
+        pushByFormat(addTargetIds, true);
       }
       if (replaceTargetIds.length > 0) {
-        mcpRequests.push({
-          serverId: row.id,
-          spec: resolvedCleanSpec,
-          fromLibrary: sourceId === COCKPIT_LIBRARY_SOURCE && !row.entry.isBuiltin,
-          targetIds: replaceTargetIds,
-          enableOnly: false,
-        });
+        pushByFormat(replaceTargetIds, false);
       }
     } else if (!isMcp && addTargetIds.length > 0) {
       skillRequests.push({

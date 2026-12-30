@@ -125,3 +125,36 @@ export function detectPostSnapshotModifications(
 
   return modified;
 }
+
+/**
+ * Content-level read-back verification.
+ * Returns true ONLY when the target entry exists AND its actual configuration/hash
+ * matches what was just written — preventing stale pre-existing configs with the
+ * same name from being falsely reported as "回读确认".
+ */
+export function verifyWrittenReadback(params: {
+  kind: Kind;
+  targetId: string;
+  intendedMcpSpec?: McpServerSpec;
+  sourceSkillHash?: string;
+  readbackRow?: Row;
+}): boolean {
+  const { kind, targetId, intendedMcpSpec, sourceSkillHash, readbackRow } = params;
+  const placement = readbackRow?.sites.get(targetId);
+  if (!placement) return false;
+
+  if (kind === 'mcp') {
+    if (!('spec' in placement) || !intendedMcpSpec) return false;
+    if (!placement.enabled) return false;
+    return (
+      fingerprintMcpSpec(placement.spec, true) ===
+      fingerprintMcpSpec(intendedMcpSpec, true)
+    );
+  }
+
+  if (!('contentHash' in placement)) return false;
+  if (sourceSkillHash) {
+    return placement.contentHash === sourceSkillHash;
+  }
+  return Boolean(placement.contentHash);
+}

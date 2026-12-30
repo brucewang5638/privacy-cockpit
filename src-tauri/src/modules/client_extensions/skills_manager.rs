@@ -1597,4 +1597,36 @@ mod tests {
         assert!(!link.exists());
         assert!(origin.join("SKILL.md").exists());
     }
+
+    #[test]
+    fn p0_acceptance_b1_b2_shared_skill_single_write_and_preserve_independent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let codex = home.join(".codex");
+        // Shared skill in ~/.agents/skills + independent skill in ~/.claude/skills
+        write_skill(&home.join(".agents/skills"), "code-review", "# Shared review v1");
+        write_skill(&home.join(".claude/skills"), "private-skill", "# Claude private");
+
+        let targets = discover_targets_with_instance_roots(home, &codex, &[]);
+        // Re-installing existing shared skill with install_only must NOT overwrite or duplicate
+        let req = SyncSkillRequest {
+            install_only: true,
+            skill_id: "code-review".into(),
+            source_target_id: Some("agents".into()),
+            target_ids: vec!["claude_code".into()],
+        };
+        let mut changed = BTreeSet::new();
+        let errs = sync_skill_to_targets(&req, &targets, &mut vec![], &mut changed).unwrap();
+        assert!(errs.is_empty());
+
+        // Independent skill in Claude remains untouched
+        assert_eq!(
+            fs::read_to_string(home.join(".claude/skills/private-skill/SKILL.md")).unwrap(),
+            "# Claude private"
+        );
+        // Removing shared skill directory leaves independent skill intact
+        remove_skill_dir(&home.join(".agents/skills/code-review")).unwrap();
+        assert!(!home.join(".agents/skills/code-review").exists());
+        assert!(home.join(".claude/skills/private-skill/SKILL.md").exists());
+    }
 }

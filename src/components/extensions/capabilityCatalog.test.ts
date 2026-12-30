@@ -11,7 +11,11 @@ import {
   sanitizeMcpSpecForCopy,
 } from './extensionsModel';
 import { suggestAlternativeQueries } from './capabilityCatalog';
-import { detectPostSnapshotModifications, fingerprintMcpSpec } from './extensionSnapshots';
+import {
+  detectPostSnapshotModifications,
+  fingerprintMcpSpec,
+  verifyWrittenReadback,
+} from './extensionSnapshots';
 
 const makeTarget = (overrides: Partial<Target>): Target => ({
   targetId: 't1',
@@ -415,6 +419,10 @@ test('buildCapabilityTransferPlan handles Codex -> Claude Code mixed transfer ac
   assert.equal(plan.keepDiffCount, 1); // blender preserved by default
   assert.equal(plan.actionableCount, 1);
   assert.deepEqual(plan.strippedSecretSummary, ['Authorization']);
+  // Cross-format Codex (TOML) -> Claude Code (JSON) must strip TOML-only bearerTokenEnvVar
+  const githubReq = plan.mcpRequests.find((r) => r.serverId === 'github' && r.targetIds.includes('cc'));
+  assert.ok(githubReq, 'expected github MCP request targeting Claude Code');
+  assert.equal(githubReq.spec.bearerTokenEnvVar, null);
 
   // Opt-in replace on blender
   const planWithReplace = buildCapabilityTransferPlan({
@@ -928,4 +936,105 @@ test('reverse search tests: 查 PR excludes skill-installer, 从 GitHub 安装�
   const review = items.find((i) => i.rawName === 'code-review')!;
   assert.equal(review.coveredAgents.length, 4); // 4 platforms (github-copilot merges VS Code + Copilot CLI)
   assert.equal(review.coveredClients.length, 5); // 5 concrete clients matching drawer & modal
+});
+
+test('verifyWrittenReadback compares actual MCP spec content and skill contentHash, rejecting stale同名 configs', () => {
+  const oldSpec = {
+    transport: 'stdio' as const,
+    command: 'npx',
+    args: ['old-pkg'],
+    url: null,
+    env: {},
+    headers: {},
+    cwd: null,
+    bearerTokenEnvVar: null,
+    disabled: false,
+  };
+  const newSpec = {
+    ...oldSpec,
+    command: 'uvx',
+    args: ['mcp-for-blender'],
+  };
+  const staleRow = rowsFor({
+    targets,
+    warnings: [],
+    entries: [
+      {
+        serverId: 'blender',
+        isBuiltin: false,
+        inLibrary: false,
+        builtinAvailable: false,
+        description: '',
+        hasVariantConflict: false,
+        canonicalSpec: oldSpec,
+        placements: [
+          { targetId: 'cc', enabled: true, matchesCanonical: true, spec: oldSpec },
+        ],
+      },
+    ],
+  })[0];
+
+  assert.equal(
+    verifyWrittenReadback({
+      kind: 'mcp',
+      targetId: 'cc',
+      intendedMcpSpec: newSpec,
+      readbackRow: staleRow,
+    }),
+    false,
+  );
+  assert.equal(
+    verifyWrittenReadback({
+      kind: 'mcp',
+      targetId: 'cc',
+      intendedMcpSpec: oldSpec,
+      readbackRow: staleRow,
+    }),
+    true,
+  );
+
+  const skillRow = rowsFor({
+    targets,
+    warnings: [],
+    entries: [
+      {
+        skillId: 'code-review',
+        name: 'code-review',
+        description: '',
+        isBuiltin: false,
+        inLibrary: false,
+        hasVariantConflict: false,
+        canonicalSourceTargetId: 'cx',
+        placements: [
+          {
+            targetId: 'cc',
+            skillPath: 'C:\\Users\\a\\.claude\\skills\\code-review',
+            isSharedLink: false,
+            disabled: false,
+            fileCount: 1,
+            contentHash: 'hash-old',
+            matchesCanonical: true,
+          },
+        ],
+      },
+    ],
+  })[0];
+  assert.equal(
+    verifyWrittenReadback({
+      kind: 'skills',
+      targetId: 'cc',
+      sourceSkillHash: 'hash-new',
+      readbackRow: skillRow,
+    }),
+    false,
+  );
+  assert.equal(
+    verifyWrittenReadback({
+      kind: 'skills',
+      targetId: 'cc',
+      sourceSkillHash: 'hash-old',
+      readbackRow: skillRow,
+    }),
+    true,
+  );
 });
