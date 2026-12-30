@@ -10,6 +10,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-30
+
+### Fixed
+
+- **Full multiline & truncated private key removal (P0-1)**: Updated `PreSendTextChecker` and `privacyDlpService` to detect both complete and truncated PEM private key blocks with `endLine` tracking, and changed both "remove all and copy" and single-finding removal to drop the entire `[line..endLine]` span so Base64 key material can never leak into clipboard or show a false zero-finding rescan.
+- **Five-state switch confirmation & banner exclusivity (P0-2)**: Superseded active-account checks now return an explicit `REQUEST_SUPERSEDED` sentinel instead of stale cached identity. Switch confirmation strictly forbids device fingerprint sync for every non-`confirmed` state, and the Account Center UI suppresses the success banner whenever `accountStatus !== 'confirmed'`.
+- **Windows portable resource layout (P0-3)**: Placed all 25 declared `bundle.resources` entries at root-relative archive paths matching Windows Tauri v2 `resource_dir()`, including `scripts/claude-desktop-auth-helper.cjs`, verified against the generated ZIP central directory (25/25).
+- **Windows PowerShell DLP Hook reliability (P0-4)**: Added UTF-8 BOM, headless-safe UTF-8 `StreamWriter` stderr output, `Stdio::null()` stdout, concurrent stderr drain thread, `-NoLogo`, and serialized PowerShell launches inside unit tests while keeping the strict `10000ms` timeout and all assertions intact.
+- **Legacy relay cleanup, fail-closed sidecar, and macOS restore (P1-5)**: Restored `remove_api_service_overrides_for_account_switch` loopback/override cleanup, fail-closed handling on corrupt `codex_local_access.json`, ACP migration instructions constant, and pure catalog JSON formatting; ensured `prepare_bound_service_launch` returns unsupported; removed the deleted floating-card startup call from `macos_login_restore.rs`.
+- **Release hygiene**: Fixed `SHA256SUMS.txt` self-hashing and updated release download links to `brucewang5638/privacy-cockpit/releases`.
+
+### Changed
+
+- **Frontend slimming & modularization**: Extracted `SessionNavigator` into `src/components/data-manager/`, detached legacy workspace/layout providers and CSS from `App.tsx`, pruned 748 strictly unreachable legacy UI/CSS/test/orphan-hook files (-233K lines, -164 KB CSS bundle, `tsc --noEmit` ~3.1x faster), and extracted `src/app/navigation/pageRouting.ts` and `src/app/windows/MissingAppPathDialog.tsx`.
+- **Rust warning cleanup**: Eliminated all `unused_imports`, `private_interfaces`, `deprecated`, `unused_mut`, `unused_variables`, `unused_parens`, `unused_doc_comments`, and `unreachable_code` warnings (total warnings 928 -> 787) with proper `#[cfg(unix)]` / `#[cfg(target_os = "macos")]` guards.
+
 ## [0.1.0] - 2026-12-29
 
 ### Added

@@ -939,7 +939,7 @@ dependencies = [
 
 [[package]]
 name = "cockpit-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -959,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "cockpit-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -4816,7 +4816,7 @@ dependencies = [
 
 [[package]]
 name = "privacy-cockpit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -4927,7 +4927,7 @@ dependencies = [
 
 [[package]]
 name = "privacy-cockpit-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",

@@ -1,6 +1,6 @@
 [package]
 name = "privacy-cockpit"
-version = "0.1.0"
+version = "0.1.1"
 description = "Privacy Cockpit"
 authors = ["brucewang5638"]
 license = "CC-BY-NC-SA-4.0"
