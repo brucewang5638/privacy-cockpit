@@ -2,8 +2,14 @@ import type { PlatformId } from '../types/platform';
 import type { UnifiedVaultAccount } from './vault/vaultTypes';
 import { auditAccountEgressConsistency, makeAccountPrivacyKey, type AccountPrivacyProfile } from '../stores/useAccountPrivacyStore';
 import {
-  evaluatePrivacyOverview, isSocksProxyUrl, platformSupportsSocks5,
-  type DualSelfTestEvaluation, type EvaluatePrivacyOverviewInput, type PrivacyOverviewConclusion,
+  buildUnifiedProtectionDimensions,
+  evaluatePrivacyOverview,
+  isSocksProxyUrl,
+  platformSupportsSocks5,
+  type DualSelfTestEvaluation,
+  type EvaluatePrivacyOverviewInput,
+  type PrivacyOverviewConclusion,
+  type ProtectionDimensionSnapshot,
 } from './privacyStatusModel';
 import type {
   FileProtectionVerifyReport, HookHealthReport, McpAuditReport, PrivacyAuditReport,
@@ -28,6 +34,7 @@ export interface PrivacySummary {
   workspace: string;
   scannedAt: number;
   conclusion: PrivacyOverviewConclusion;
+  dimensions?: ProtectionDimensionSnapshot[];
 }
 
 type Account = Pick<UnifiedVaultAccount, 'platformId' | 'id' | 'label'>;
@@ -156,10 +163,15 @@ export function privacySummary(evidence: PrivacyEvidence, input: EvaluatePrivacy
       primaryAction: 'rescan', primaryLabel: '重新检查',
     });
   }
+  const scannedAt = evidence.checking || evidence.checkFailed ? 0 : evidence.report?.scannedAt ?? 0;
+  const dimensions = buildUnifiedProtectionDimensions(input, {
+    checkedAt: scannedAt || null,
+  });
   return {
     scope: input.selectedAgent,
     workspace: input.workspaceSelected ? evidence.report?.workspace.workspacePath ?? '' : '',
-    scannedAt: evidence.checking || evidence.checkFailed ? 0 : evidence.report?.scannedAt ?? 0,
+    scannedAt,
     conclusion,
+    dimensions,
   };
 }

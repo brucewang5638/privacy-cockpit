@@ -820,3 +820,283 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
     rows,
   };
 }
+
+/**
+ * P1-3 Unified Protection Model (evolves CapabilityStatus without parallel systems).
+ * Strictly separates:
+ * - `configState`: whether protection rule/setting is written locally
+ * - `executionOutcome`: outcome of the latest change attempt
+ * - `evidenceSource`: where current proof comes from (never treats `configured` as `verified`)
+ */
+export type ProtectionConfigState = 'configured' | 'unconfigured' | 'partial' | 'unsupported';
+
+export type ProtectionExecutionOutcome =
+  | 'written'
+  | 'already_matched'
+  | 'skipped'
+  | 'blocked'
+  | 'failed'
+  | 'conflict'
+  | 'not_run';
+
+export type ProtectionEvidenceSource = 'live_probe' | 'self_test' | 'file_read' | 'cache' | 'none';
+
+export type ProtectionDimensionId =
+  | 'sending'
+  | 'files_plugins'
+  | 'telemetry'
+  | 'network'
+  | 'fingerprint';
+
+export interface ProtectionDimensionSnapshot {
+  id: ProtectionDimensionId;
+  label: string;
+  capabilityStatus: CapabilityStatus;
+  configState: ProtectionConfigState;
+  executionOutcome: ProtectionExecutionOutcome;
+  evidenceSource: ProtectionEvidenceSource;
+  evidenceSummary: string;
+  checkedAt: number | null;
+  reversible: boolean;
+  conflictCount: number;
+  verifiedInClient: boolean;
+}
+
+export function buildUnifiedProtectionDimensions(
+  input: EvaluatePrivacyOverviewInput,
+  meta?: {
+    checkedAt?: number | null;
+    lastExecutionOutcome?: Partial<Record<ProtectionDimensionId, ProtectionExecutionOutcome>>;
+    fingerprintSupported?: boolean;
+    fingerprintConfigured?: boolean;
+    fingerprintMatched?: boolean;
+    fingerprintConflict?: boolean;
+  },
+): ProtectionDimensionSnapshot[] {
+  const checkedAt = meta?.checkedAt ?? null;
+  const outcomes = meta?.lastExecutionOutcome ?? {};
+
+  // 1. 发送内容（Pre-send DLP Hook）
+  const sendingConfig: ProtectionConfigState = !input.hookSupported
+    ? 'unsupported'
+    : input.hookInstalled
+      ? input.hookParseError
+        ? 'partial'
+        : 'configured'
+      : 'unconfigured';
+  const sendingVerified = Boolean(
+    input.hookSupported &&
+      input.hookInstalled &&
+      input.hookClientVerified &&
+      !input.hookVerificationStale &&
+      !input.hookParseError &&
+      input.hookSelfTestStatus !== 'failed' &&
+      input.hookSelfTestStatus !== 'false_positive',
+  );
+  const sendingCap: CapabilityStatus = !input.hookSupported
+    ? 'unsupported'
+    : input.hookParseError || input.hookSelfTestStatus === 'false_positive'
+      ? 'risk'
+      : sendingVerified
+        ? 'verified'
+        : input.hookInstalled
+          ? input.hookSelfTestPassed
+            ? 'partial'
+            : 'configured'
+          : 'unverified';
+  const sendingSource: ProtectionEvidenceSource = sendingVerified
+    ? 'live_probe'
+    : input.hookSelfTestStatus && input.hookSelfTestStatus !== 'not_run'
+      ? 'self_test'
+      : input.hookInstalled || input.hookParseError
+        ? 'file_read'
+        : 'none';
+  const sendingSummary = !input.hookSupported
+    ? '当前客户端不支持自动发送前拦截，请使用主动粘贴检查。'
+    : sendingVerified
+      ? '规则已安装且已在客户端完成验证。'
+      : input.hookInstalled && input.hookSelfTestPassed
+        ? '本机自测已通过，尚待在真实客户端确认拦截效果（未视为已验证）。'
+        : input.hookInstalled
+          ? '规则已写入，但尚未验证实际拦截效果。'
+          : '尚未配置发送前检查规则。';
+
+  // 2. 文件与插件（File guard + MCP audit）
+  const filesConfig: ProtectionConfigState =
+    input.exposedFilesCount === 0 && input.mcpHighRiskCount === 0 && (input.claudeDenyConfigured || input.codexIgnorePresent || input.mcpScanned)
+      ? 'configured'
+      : input.exposedFilesCount > 0 || input.mcpHighRiskCount > 0 || input.fileUnreadableEntries > 0 || input.mcpUnreadableCount > 0
+        ? 'partial'
+        : 'unconfigured';
+  const filesCap: CapabilityStatus =
+    input.mcpHighRiskCount > 0 || input.exposedFilesCount > 0
+      ? 'risk'
+      : input.fileCheckFailed || input.fileUnreadableEntries > 0 || input.mcpUnreadableCount > 0 || input.fileTruncated || input.fileDepthLimited || !input.mcpScanned
+        ? 'partial'
+        : input.workspaceSelected && (input.claudeDenyConfigured || input.codexIgnorePresent)
+          ? 'configured'
+          : 'unverified';
+  const filesSummary =
+    input.mcpHighRiskCount > 0
+      ? `发现 ${input.mcpHighRiskCount} 项高风险插件或配置。`
+      : input.exposedFilesCount > 0
+        ? `当前项目有 ${input.exposedFilesCount} 个敏感文件缺少读取限制规则。`
+        : !input.mcpScanned || input.fileCheckFailed
+          ? '文件与插件检查尚未完成，无法确认完整状态。'
+          : '已完成本地静态扫描；需以客户端实际读取行为为准。';
+
+  // 3. 数据上报（Telemetry switches）
+  const telemetryConfig: ProtectionConfigState =
+    input.telemetryTotal === 0
+      ? 'unsupported'
+      : input.telemetryHardened >= input.telemetryTotal
+        ? 'configured'
+        : input.telemetryHardened > 0
+          ? 'partial'
+          : 'unconfigured';
+  const telemetryCap: CapabilityStatus =
+    input.telemetryTotal === 0
+      ? 'na'
+      : input.telemetryHardened >= input.telemetryTotal
+        ? 'configured'
+        : 'partial';
+  const telemetrySummary =
+    input.telemetryTotal === 0
+      ? '当前范围未检测到可控的数据上报开关。'
+      : `已关闭 ${input.telemetryHardened}/${input.telemetryTotal} 项可选上报开关（仅代表本机配置）。`;
+
+  // 4. 网络连接（Proxy / egress observation）
+  const networkConflictCount = input.networkPolicyConflictCount + input.networkUnsupportedSocksCount;
+  const networkConfig: ProtectionConfigState = input.networkUnsupportedSocksCount > 0
+    ? 'unsupported'
+    : input.proxyConfigured
+      ? networkConflictCount > 0
+        ? 'partial'
+        : 'configured'
+      : 'unconfigured';
+  const networkCap: CapabilityStatus =
+    networkConflictCount > 0
+      ? 'risk'
+      : input.proxyConfigured && input.networkObserved && input.networkObservedConnections > 0
+        ? 'verified'
+        : input.proxyConfigured
+          ? 'configured'
+          : input.networkObserved
+            ? 'partial'
+            : 'unverified';
+  const networkSource: ProtectionEvidenceSource =
+    input.networkObserved && input.networkObservedConnections > 0
+      ? 'live_probe'
+      : input.proxyConfigured
+        ? 'file_read'
+        : 'none';
+  const networkSummary =
+    input.networkUnsupportedSocksCount > 0
+      ? '检测到不支持的 SOCKS5 代理协议。'
+      : input.networkPolicyConflictCount > 0
+        ? `检测到 ${input.networkPolicyConflictCount} 项出口策略冲突。`
+        : input.proxyConfigured && input.networkObservedConnections > 0
+          ? `已观测到 ${input.networkObservedConnections} 条客户端连接经过配置路径。`
+          : input.proxyConfigured
+            ? '代理已配置，但尚未观测到客户端真实连接证据。'
+            : '未配置独立代理，当前跟随系统网络。';
+
+  // 5. 设备编号（Application-level software fingerprint）
+  const fpSupported = meta?.fingerprintSupported ?? false;
+  const fpConfigured = meta?.fingerprintConfigured ?? false;
+  const fpMatched = meta?.fingerprintMatched ?? false;
+  const fpConflict = meta?.fingerprintConflict ?? false;
+  const fpConfig: ProtectionConfigState = !fpSupported
+    ? 'unsupported'
+    : fpConfigured
+      ? fpMatched
+        ? 'configured'
+        : 'partial'
+      : 'unconfigured';
+  const fpCap: CapabilityStatus = !fpSupported
+    ? 'unsupported'
+    : fpConflict
+      ? 'risk'
+      : fpMatched
+        ? 'configured'
+        : fpConfigured
+          ? 'partial'
+          : 'unverified';
+  const fpSummary = !fpSupported
+    ? '当前客户端暂不支持应用层软件编号写入。'
+    : fpConflict
+      ? '检测到本机设备编号与档案预期不一致，请重新核对。'
+      : fpMatched
+        ? '本机软件配置文件已核对一致；客户端是否已重新读取需重启后确认。'
+        : fpConfigured
+          ? '已分配账号编号档案，但尚未确认已写入本机配置。'
+          : '未启用按账号写入软件设备编号。';
+
+  return [
+    {
+      id: 'sending',
+      label: '发送内容',
+      capabilityStatus: sendingCap,
+      configState: sendingConfig,
+      executionOutcome: outcomes.sending ?? (input.hasPartialRestoreConflict ? 'conflict' : 'not_run'),
+      evidenceSource: sendingSource,
+      evidenceSummary: sendingSummary,
+      checkedAt,
+      reversible: true,
+      conflictCount: input.hasPartialRestoreConflict ? 1 : 0,
+      verifiedInClient: sendingVerified,
+    },
+    {
+      id: 'files_plugins',
+      label: '文件与插件',
+      capabilityStatus: filesCap,
+      configState: filesConfig,
+      executionOutcome: outcomes.files_plugins ?? 'not_run',
+      evidenceSource: input.mcpScanned || input.workspaceSelected ? 'file_read' : 'none',
+      evidenceSummary: filesSummary,
+      checkedAt,
+      reversible: true,
+      conflictCount: input.hasPartialRestoreConflict ? 1 : 0,
+      verifiedInClient: false,
+    },
+    {
+      id: 'telemetry',
+      label: '数据上报',
+      capabilityStatus: telemetryCap,
+      configState: telemetryConfig,
+      executionOutcome: outcomes.telemetry ?? 'not_run',
+      evidenceSource: input.telemetryTotal > 0 ? 'file_read' : 'none',
+      evidenceSummary: telemetrySummary,
+      checkedAt,
+      reversible: true,
+      conflictCount: 0,
+      verifiedInClient: false,
+    },
+    {
+      id: 'network',
+      label: '网络连接',
+      capabilityStatus: networkCap,
+      configState: networkConfig,
+      executionOutcome: outcomes.network ?? 'not_run',
+      evidenceSource: networkSource,
+      evidenceSummary: networkSummary,
+      checkedAt,
+      reversible: true,
+      conflictCount: networkConflictCount,
+      verifiedInClient: Boolean(input.proxyConfigured && input.networkObservedConnections > 0),
+    },
+    {
+      id: 'fingerprint',
+      label: '设备编号',
+      capabilityStatus: fpCap,
+      configState: fpConfig,
+      executionOutcome: outcomes.fingerprint ?? 'not_run',
+      evidenceSource: fpMatched || fpConflict ? 'file_read' : 'none',
+      evidenceSummary: fpSummary,
+      checkedAt,
+      reversible: true,
+      conflictCount: fpConflict ? 1 : 0,
+      verifiedInClient: false,
+    },
+  ];
+}
