@@ -40,10 +40,12 @@ import type {
   AccountAuthStatus,
   AccountResourceStatus,
   AccountSyncStatus,
+  PlatformFeatureVerificationMatrix,
   QuotaDataSource,
   QuotaFreshness,
   QuotaSnapshot,
   QuotaTone,
+  RuntimeOs,
   UnifiedVaultAccount,
   VaultDetailField,
   VaultPlatformCapabilities,
@@ -207,6 +209,19 @@ function defaultCapabilities(platformId: PlatformId, label: string): VaultPlatfo
     supportsSubscriptionRefresh: false,
     supportsExtensionSync: false,
     supportsAgyToolsImport: false,
+    supportsActiveAccountDetection: false,
+    supportsDeviceFingerprint: false,
+    supportsPreSendHook: false,
+    supportsSessionManagement: true,
+    supportsSocks5Proxy: true,
+    deviceFingerprintTargetId: null,
+    featureVerification: {
+      accountSwitch: 'implemented_unverified',
+      quotaQuery: 'implemented_unverified',
+      sessionManagement: 'implemented_unverified',
+      deviceFingerprint: 'unsupported',
+      preSendCheck: 'unsupported',
+    },
   };
 }
 
@@ -219,6 +234,22 @@ export const PLATFORM_CAPABILITY_MATRIX: Record<PlatformId, VaultPlatformCapabil
     supportsNotes: true,
     supportsCliLaunch: true,
     supportsSubscriptionRefresh: true,
+    supportsActiveAccountDetection: true,
+    supportsDeviceFingerprint: true,
+    supportsPreSendHook: true,
+    supportsSocks5Proxy: true,
+    deviceFingerprintTargetId: 'codex',
+    osNotes: {
+      windows: '设备编号仅修改 ~/.codex/installation_id，不修改 Windows MachineGuid。',
+      macos: 'Keychain 与 auth.json 双源只读探测；运行中进程仍需重启确认。',
+    },
+    featureVerification: {
+      accountSwitch: 'automated_tested',
+      quotaQuery: 'automated_tested',
+      sessionManagement: 'automated_tested',
+      deviceFingerprint: 'automated_tested',
+      preSendCheck: 'automated_tested',
+    },
   },
   antigravity: {
     ...defaultCapabilities('antigravity', 'Antigravity'),
@@ -228,6 +259,21 @@ export const PLATFORM_CAPABILITY_MATRIX: Record<PlatformId, VaultPlatformCapabil
     supportsCliLaunch: true,
     supportsExtensionSync: true,
     supportsAgyToolsImport: true,
+    supportsActiveAccountDetection: true,
+    supportsDeviceFingerprint: true,
+    supportsPreSendHook: false,
+    supportsSocks5Proxy: true,
+    deviceFingerprintTargetId: 'antigravity',
+    osNotes: {
+      windows: '独立探测经典版凭据与 state.vscdb，不与 Antigravity IDE 混淆。',
+    },
+    featureVerification: {
+      accountSwitch: 'automated_tested',
+      quotaQuery: 'automated_tested',
+      sessionManagement: 'implemented_unverified',
+      deviceFingerprint: 'automated_tested',
+      preSendCheck: 'unsupported',
+    },
   },
   antigravity_ide: {
     ...defaultCapabilities('antigravity_ide', 'Antigravity IDE'),
@@ -237,6 +283,22 @@ export const PLATFORM_CAPABILITY_MATRIX: Record<PlatformId, VaultPlatformCapabil
     supportsCliLaunch: true,
     supportsExtensionSync: true,
     supportsAgyToolsImport: true,
+    supportsActiveAccountDetection: true,
+    supportsDeviceFingerprint: false,
+    supportsPreSendHook: false,
+    supportsSocks5Proxy: true,
+    deviceFingerprintTargetId: null,
+    osNotes: {
+      windows: '独立目录识别已接入；设备编号暂未单独适配，列入后续计划。',
+    },
+    featureVerification: {
+      accountSwitch: 'implemented_unverified',
+      quotaQuery: 'automated_tested',
+      sessionManagement: 'implemented_unverified',
+      deviceFingerprint: 'unsupported',
+      preSendCheck: 'unsupported',
+    },
+    unsupportedNotes: 'Antigravity IDE 暂不支持设备编号写入，禁止回落写入经典版目录。',
   },
   claude_manager: {
     ...defaultCapabilities('claude_manager', 'Claude'),
@@ -244,10 +306,28 @@ export const PLATFORM_CAPABILITY_MATRIX: Record<PlatformId, VaultPlatformCapabil
     supportsApiKeyImport: true,
     supportsNotes: true,
     supportsCliLaunch: true,
+    supportsActiveAccountDetection: true,
+    supportsDeviceFingerprint: false,
+    supportsPreSendHook: true,
+    supportsSocks5Proxy: false,
+    deviceFingerprintTargetId: null,
+    osNotes: {
+      windows: 'Claude Code 支持本地登录识别；Claude Desktop 会话受系统加密保护暂无法明文核对。不支持 SOCKS5 代理。',
+    },
+    featureVerification: {
+      accountSwitch: 'automated_tested',
+      quotaQuery: 'automated_tested',
+      sessionManagement: 'implemented_unverified',
+      deviceFingerprint: 'unsupported',
+      preSendCheck: 'automated_tested',
+    },
+    unsupportedNotes: 'Claude 不支持 SOCKS5 代理，请使用 HTTP/HTTPS 代理。',
   },
   cursor: {
     ...defaultCapabilities('cursor', 'Cursor'),
     supportsOAuth: true,
+    supportsDeviceFingerprint: true,
+    deviceFingerprintTargetId: 'cursor',
   },
   'github-copilot': {
     ...defaultCapabilities('github-copilot', 'GitHub Copilot'),
@@ -256,11 +336,15 @@ export const PLATFORM_CAPABILITY_MATRIX: Record<PlatformId, VaultPlatformCapabil
   windsurf: {
     ...defaultCapabilities('windsurf', 'Windsurf'),
     supportsOAuth: false,
+    supportsDeviceFingerprint: true,
+    deviceFingerprintTargetId: 'windsurf',
     unsupportedNotes: 'Windsurf 暂不支持内建 OAuth 跳转，请使用本机导入或 JSON 导入。',
   },
   kiro: {
     ...defaultCapabilities('kiro', 'Kiro'),
     supportsOAuth: true,
+    supportsDeviceFingerprint: true,
+    deviceFingerprintTargetId: 'kiro',
   },
   gemini_desktop: {
     ...defaultCapabilities('gemini_desktop', 'Gemini Desktop'),
@@ -278,7 +362,11 @@ export const PLATFORM_CAPABILITY_MATRIX: Record<PlatformId, VaultPlatformCapabil
     unsupportedNotes: 'Grok 会话绑定本机设备状态，已从通用凭据导出中排除。',
   },
   zed: defaultCapabilities('zed', 'Zed'),
-  trae: defaultCapabilities('trae', 'Trae'),
+  trae: {
+    ...defaultCapabilities('trae', 'Trae'),
+    supportsDeviceFingerprint: true,
+    deviceFingerprintTargetId: 'trae',
+  },
   trae_solo: defaultCapabilities('trae_solo', 'Trae SOLO'),
   trae_cn: defaultCapabilities('trae_cn', 'Trae CN'),
   trae_solo_cn: defaultCapabilities('trae_solo_cn', 'Trae SOLO CN'),
@@ -325,9 +413,37 @@ export const PLATFORM_CAPABILITY_MATRIX: Record<PlatformId, VaultPlatformCapabil
   },
 };
 
+export function detectRuntimeOs(): RuntimeOs {
+  if (typeof navigator !== 'undefined') {
+    const ua = navigator.userAgent.toLowerCase();
+    if (ua.includes('win')) return 'windows';
+    if (ua.includes('mac')) return 'macos';
+    if (ua.includes('linux')) return 'linux';
+  }
+  const proc = (globalThis as { process?: { platform?: string } }).process;
+  if (proc?.platform === 'win32') return 'windows';
+  if (proc?.platform === 'darwin') return 'macos';
+  if (proc?.platform === 'linux') return 'linux';
+  return 'unknown';
+}
+
 export function getPlatformCapabilities(platformId: PlatformId): VaultPlatformCapabilities {
   return PLATFORM_CAPABILITY_MATRIX[platformId] ?? defaultCapabilities(platformId, platformId);
 }
+
+export function getPlatformCapabilitiesForOs(
+  platformId: PlatformId,
+  os: RuntimeOs = detectRuntimeOs(),
+): VaultPlatformCapabilities & { os: RuntimeOs; osNote: string | null } {
+  const base = getPlatformCapabilities(platformId);
+  return {
+    ...base,
+    os,
+    osNote: base.osNotes?.[os] ?? null,
+  };
+}
+
+export type { PlatformFeatureVerificationMatrix };
 
 /**
  * Deduplication key using platformId + stable account/org ID FIRST.

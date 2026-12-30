@@ -32,7 +32,13 @@ const SUPPORTED_FINGERPRINT_TARGET_MAP: Partial<Record<PlatformId, string>> = {
   trae: 'trae',
 };
 
+import { PLATFORM_CAPABILITY_MATRIX } from './platformAdapters';
+
 export function normalizeFingerprintPlatform(pid: PlatformId): string | null {
+  const cap = PLATFORM_CAPABILITY_MATRIX[pid];
+  if (cap) {
+    return cap.supportsDeviceFingerprint ? (cap.deviceFingerprintTargetId ?? pid) : null;
+  }
   return SUPPORTED_FINGERPRINT_TARGET_MAP[pid] ?? null;
 }
 

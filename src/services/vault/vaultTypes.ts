@@ -180,6 +180,22 @@ export interface VaultPlatformExtras {
   detailFields: VaultDetailField[];
 }
 
+export type RuntimeOs = 'windows' | 'macos' | 'linux' | 'unknown';
+
+export type FeatureVerificationLevel =
+  | 'real_client_verified'
+  | 'automated_tested'
+  | 'implemented_unverified'
+  | 'unsupported';
+
+export interface PlatformFeatureVerificationMatrix {
+  accountSwitch: FeatureVerificationLevel;
+  quotaQuery: FeatureVerificationLevel;
+  sessionManagement: FeatureVerificationLevel;
+  deviceFingerprint: FeatureVerificationLevel;
+  preSendCheck: FeatureVerificationLevel;
+}
+
 export interface VaultPlatformCapabilities {
   platformId: PlatformId;
   label: string;
@@ -197,6 +213,15 @@ export interface VaultPlatformCapabilities {
   supportsSubscriptionRefresh: boolean;
   supportsExtensionSync: boolean;
   supportsAgyToolsImport: boolean;
+  /** P1-4 unified capability flags (optional for backward compatibility with older fixtures). */
+  supportsActiveAccountDetection?: boolean;
+  supportsDeviceFingerprint?: boolean;
+  supportsPreSendHook?: boolean;
+  supportsSessionManagement?: boolean;
+  supportsSocks5Proxy?: boolean;
+  deviceFingerprintTargetId?: string | null;
+  osNotes?: Partial<Record<RuntimeOs, string>>;
+  featureVerification?: PlatformFeatureVerificationMatrix;
   unsupportedNotes?: string;
 }
 
