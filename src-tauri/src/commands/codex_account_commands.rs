@@ -939,23 +939,17 @@ fn match_local_codex_api_key_account_id(
     Some(first.id.clone())
 }
 
-// Display-only lookup. The UI receives an already managed account ID, never credentials.
+// Display-only lookup. Delegates to the unified active-account resolver so
+// account center, workbench, privacy shield, and tray share one source of truth.
 #[tauri::command]
 pub fn get_local_codex_display_account_id() -> Option<String> {
-    let home = codex_account::get_codex_home();
-    let accounts = codex_account::list_accounts();
-
-    if let Some(identity) = codex_account::read_official_oauth_identity(&home) {
-        return match_local_codex_oauth_account_id(&identity, &accounts);
+    let state = crate::modules::active_account_resolver::resolve_codex_active_account();
+    match state.local_config.status {
+        privacy_cockpit_core::account_identity::ActiveAccountStatus::Confirmed => {
+            state.local_config.account_id
+        }
+        _ => None,
     }
-
-    let auth = codex_account::read_configured_codex_auth_value(&home).ok()??;
-    let api_key = auth
-        .get("OPENAI_API_KEY")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    match_local_codex_api_key_account_id(api_key, &accounts)
 }
 
 #[cfg(test)]

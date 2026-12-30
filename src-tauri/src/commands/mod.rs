@@ -1,4 +1,5 @@
 pub mod account;
+pub mod active_account;
 pub(crate) mod cli_launch_path;
 pub(crate) mod desktop_cli;
 pub mod announcement;

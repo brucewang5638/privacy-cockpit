@@ -10,9 +10,11 @@
 //!   fresh `MachineGuid` and virtual MAC isolation.
 
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -469,6 +471,72 @@ fn profile_archive_lock_key(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+struct FileLockGuard {
+    path: PathBuf,
+}
+
+impl Drop for FileLockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn lockfile_path_for(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("fingerprint_profiles.json");
+    path.with_file_name(format!("{name}.lock"))
+}
+
+fn acquire_cross_process_lock(path: &Path) -> Result<FileLockGuard, String> {
+    let lock_path = lockfile_path_for(path);
+    if let Some(parent) = lock_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let stale_after = Duration::from_secs(30);
+    loop {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(mut file) => {
+                let _ = writeln!(file, "pid={} ts={}", std::process::id(), Utc::now().timestamp());
+                return Ok(FileLockGuard { path: lock_path });
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Reclaim stale lockfile left behind by a crashed process.
+                if let Ok(meta) = fs::metadata(&lock_path) {
+                    if let Ok(modified) = meta.modified() {
+                        if SystemTime::now()
+                            .duration_since(modified)
+                            .unwrap_or_default()
+                            > stale_after
+                        {
+                            let _ = fs::remove_file(&lock_path);
+                            continue;
+                        }
+                    }
+                }
+                if Instant::now() >= deadline {
+                    return Err(
+                        "设备编号档案正被其他进程写入，请稍后重试（已中止覆盖）。".to_string(),
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => {
+                return Err(format!(
+                    "无法创建设备编号档案写入锁（{}），已中止写入：{err}",
+                    lock_path.display()
+                ));
+            }
+        }
+    }
+}
+
 fn with_profiles_lock<T>(path: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     static PROFILE_ARCHIVE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
         OnceLock::new();
@@ -485,6 +553,7 @@ fn with_profiles_lock<T>(path: &Path, f: impl FnOnce() -> Result<T, String>) -> 
     let _guard = file_mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _file_guard = acquire_cross_process_lock(path)?;
     f()
 }
 
@@ -1110,5 +1179,68 @@ mod tests {
 
         upsert_generated_profile_at(&path, "codex", "fresh", "Fresh").expect("upsert after recovery");
         assert_eq!(try_list_profiles_at(&path).expect("read back").len(), 1);
+    }
+
+    #[test]
+    fn cross_process_lockfile_blocks_when_held_and_releases_on_drop() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join(FINGERPRINT_PROFILES_FILE);
+        let lock_path = lockfile_path_for(&path);
+        fs::write(&lock_path, "pid=99999\n").expect("simulate live external lock");
+
+        let err = upsert_generated_profile_at(&path, "codex", "blocked", "Blocked")
+            .expect_err("active external lockfile must fail closed");
+        assert!(err.contains("其他进程写入"));
+        assert!(!path.exists());
+
+        fs::remove_file(&lock_path).expect("release external lock");
+        upsert_generated_profile_at(&path, "codex", "ok", "OK").expect("write succeeds after release");
+        assert!(path.exists());
+        assert!(!lock_path.exists(), "lockfile must be cleaned up on drop");
+    }
+
+    #[test]
+    fn fingerprint_contract_json_matches_ts_schema() {
+        let profile = generate_fresh_profile("codex", "acc-1", "User 1");
+        let view = profile.to_view();
+        let v = serde_json::to_value(&view).expect("serialize view");
+        let obj = v.as_object().expect("view object");
+        for key in [
+            "accountKey",
+            "platformId",
+            "accountId",
+            "accountLabel",
+            "mode",
+            "installationIdMasked",
+            "machineIdMasked",
+            "devDeviceIdMasked",
+            "sqmIdMasked",
+            "appliedTargets",
+            "localConfigStatus",
+            "matchesLocalConfig",
+            "createdAt",
+            "updatedAt",
+            "lastAppliedAt",
+        ] {
+            assert!(obj.contains_key(key), "missing FingerprintProfileView key {key}");
+        }
+        assert_eq!(obj["localConfigStatus"], "not_checked");
+
+        let res = ApplyFingerprintResult {
+            account_key: profile.account_key,
+            outcome: ApplyOutcome::AlreadyMatched,
+            local_config_status: LocalConfigStatus::Matched,
+            updated_files: Vec::new(),
+            backups_created: Vec::new(),
+            skipped_targets: Vec::new(),
+            message: "ok".to_string(),
+        };
+        let rv = serde_json::to_value(&res).expect("serialize apply result");
+        let robj = rv.as_object().expect("apply result object");
+        assert_eq!(robj["outcome"], "already_matched");
+        assert_eq!(robj["localConfigStatus"], "matched");
+        for key in ["accountKey", "outcome", "localConfigStatus", "updatedFiles", "backupsCreated", "skippedTargets", "message"] {
+            assert!(robj.contains_key(key), "missing ApplyFingerprintResult key {key}");
+        }
     }
 }

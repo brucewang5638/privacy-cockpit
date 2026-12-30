@@ -39,7 +39,7 @@ impl AntigravityRuntimeTarget {
         }
     }
 
-    fn bound_account_id(self) -> Option<String> {
+    pub(crate) fn bound_account_id(self) -> Option<String> {
         let settings = match self {
             Self::Legacy => modules::antigravity_legacy_instance::load_default_settings(),
             Self::Ide => modules::instance::load_default_settings(),

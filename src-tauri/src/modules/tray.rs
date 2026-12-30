@@ -1064,37 +1064,60 @@ fn build_antigravity_summary_window_lines(
 
 #[cfg(not(target_os = "macos"))]
 fn build_antigravity_display_info(lang: &str) -> AccountDisplayInfo {
-    match crate::modules::account::get_current_account() {
-        Ok(Some(account)) => {
-            let quota_lines = if let Some(quota) = &account.quota {
-                let effective_quota = if account.disabled {
-                    quota.clone()
-                } else {
-                    quota.effective_now()
-                };
-                let window_lines = build_antigravity_summary_window_lines(lang, &effective_quota);
-                if !window_lines.is_empty() {
-                    window_lines
-                } else {
-                    let grouped_lines =
-                        build_antigravity_group_quota_lines(lang, &effective_quota.models);
-                    if grouped_lines.is_empty() {
-                        build_model_quota_lines(lang, &effective_quota.models)
+    use privacy_cockpit_core::account_identity::ActiveAccountStatus;
+    let state = crate::modules::active_account_resolver::resolve_antigravity_active_account(false);
+    match state.local_config.status {
+        ActiveAccountStatus::Confirmed => {
+            if let Some(id) = state.local_config.account_id {
+                if let Ok(mut account) = crate::modules::account::load_account(&id) {
+                    let _ = crate::modules::quota_cache::apply_cached_quota(&mut account, "authorized");
+                    let quota_lines = if let Some(quota) = &account.quota {
+                        let effective_quota = if account.disabled {
+                            quota.clone()
+                        } else {
+                            quota.effective_now()
+                        };
+                        let window_lines = build_antigravity_summary_window_lines(lang, &effective_quota);
+                        if !window_lines.is_empty() {
+                            window_lines
+                        } else {
+                            let grouped_lines =
+                                build_antigravity_group_quota_lines(lang, &effective_quota.models);
+                            if grouped_lines.is_empty() {
+                                build_model_quota_lines(lang, &effective_quota.models)
+                            } else {
+                                grouped_lines
+                            }
+                        }
                     } else {
-                        grouped_lines
-                    }
+                        vec![get_text("loading", lang)]
+                    };
+                    return AccountDisplayInfo {
+                        account: format!("📧 {}", account.email),
+                        quota_lines,
+                    };
                 }
-            } else {
-                vec![get_text("loading", lang)]
-            };
+            }
             AccountDisplayInfo {
-                account: format!("📧 {}", account.email),
-                quota_lines,
+                account: "📧 账号读取失败".to_string(),
+                quota_lines: vec!["未知".to_string()],
             }
         }
+        ActiveAccountStatus::Unmanaged => AccountDisplayInfo {
+            account: "📧 本机登录未纳管".to_string(),
+            quota_lines: vec!["未知".to_string()],
+        },
+        ActiveAccountStatus::Conflict => AccountDisplayInfo {
+            account: "📧 账号身份冲突（待核对）".to_string(),
+            quota_lines: vec!["未知".to_string()],
+        },
+        ActiveAccountStatus::ReadError => AccountDisplayInfo {
+            account: "📧 本机登录读取失败".to_string(),
+            quota_lines: vec!["未知".to_string()],
+        },
         _ => AccountDisplayInfo {
             account: format!("📧 {}", get_text("not_logged_in", lang)),
-            quota_lines: vec!["—".to_string()],
+            quota_lines: vec!["未知".to_string()],
         },
     }
 }
@@ -1273,7 +1296,39 @@ fn format_codex_window_label(window_minutes: Option<i64>, fallback: &str) -> Str
 
 #[cfg(not(target_os = "macos"))]
 fn build_codex_display_info(lang: &str) -> AccountDisplayInfo {
-    if let Some(account) = crate::modules::codex_account::get_current_account() {
+    use privacy_cockpit_core::account_identity::ActiveAccountStatus;
+    let state = crate::modules::active_account_resolver::resolve_codex_active_account();
+    let confirmed_account = match state.local_config.status {
+        ActiveAccountStatus::Confirmed => state
+            .local_config
+            .account_id
+            .as_deref()
+            .and_then(crate::modules::codex_account::load_account),
+        ActiveAccountStatus::Unmanaged => {
+            let hint = state
+                .local_config
+                .display_hint
+                .unwrap_or_else(|| "未纳管账号".to_string());
+            return AccountDisplayInfo {
+                account: format!("📧 本机登录未纳管（{hint}）"),
+                quota_lines: vec!["未知".to_string()],
+            };
+        }
+        ActiveAccountStatus::Conflict => {
+            return AccountDisplayInfo {
+                account: "📧 账号身份冲突（待核对）".to_string(),
+                quota_lines: vec!["未知".to_string()],
+            };
+        }
+        ActiveAccountStatus::ReadError => {
+            return AccountDisplayInfo {
+                account: "📧 本机登录读取失败".to_string(),
+                quota_lines: vec!["未知".to_string()],
+            };
+        }
+        _ => None,
+    };
+    if let Some(account) = confirmed_account {
         let mut quota_lines = if let Some(quota) = &account.quota {
             let has_presence =
                 quota.hourly_window_present.is_some() || quota.weekly_window_present.is_some();

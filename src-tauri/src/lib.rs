@@ -909,6 +909,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             modules::mascot_perch_window::sync_mascot_perch,
+            commands::active_account::get_platform_active_account_state,
+            commands::active_account::list_flagship_active_account_states,
             commands::codex_pelican::codex_pelican_start,
             commands::codex_pelican::codex_pelican_monitor_list,
             commands::codex_pelican::codex_pelican_monitor_set,
