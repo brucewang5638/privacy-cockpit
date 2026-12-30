@@ -30,8 +30,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { useTranslation } from 'react-i18next';
 import { FolderOpen, RefreshCw } from 'lucide-react';
 import { WorkspaceProvider } from './components/workspace/WorkspaceProvider';
-import { InterfaceLayoutDialog } from './components/layout/InterfaceLayoutDialog';
-import { InterfaceLayoutProvider, useInterfaceLayout } from './components/layout/InterfaceLayout';
+import { InterfaceLayoutProvider } from './components/layout/InterfaceLayout';
 import './components/workspace/workspace.css';
 import './components/layout/InterfaceLayout.css';
 import { VisibleBootPage } from './components/BootReadyMarker';
@@ -56,7 +55,6 @@ import { useAutoRefresh } from './hooks/useAutoRefresh';
 import { listenForCodebuddyRateLimitQueries } from './utils/workbuddyLogLimits';
 import { useCodexQuotaSync } from './hooks/useCodexQuotaSync';
 import { useCodebuddyCnAccountSync } from './hooks/useCodebuddyCnAccountSync';
-import { useEasterEggTrigger } from './hooks/useEasterEggTrigger';
 import { useGlobalModal } from './hooks/useGlobalModal';
 import { changeLanguage, getCurrentLanguage, localizedVersionJump, normalizeLanguage, syncLanguage } from './i18n';
 import { refreshAfterAntigravityDeletion, useAccountStore } from './stores/useAccountStore';
@@ -654,7 +652,6 @@ function isWindowsPlatform(): boolean {
 function MainApp() {
   const { t, i18n } = useTranslation();
   const isLinux = /^linux\b/i.test(navigator.platform);
-  const { showChoice: showLayoutChoice, initialize: initializeLayout } = useInterfaceLayout();
   const selectedAgent = useAgentTreeStore((state) => state.selectedAgent);
 
   const [page, setCurrentPage] = useState<Page>(() => {
@@ -742,8 +739,6 @@ function MainApp() {
   const [logViewerMode, setLogViewerMode] = useState<LogViewerMode>('closed');
   const [showPlatformLayoutModal, setShowPlatformLayoutModal] = useState(false);
   const [platformLayoutRequestedGroupId, setPlatformLayoutRequestedGroupId] = useState<string | null>(null);
-  const [, setShowBreakout] = useState(false);
-  const [hasBreakoutSession, setHasBreakoutSession] = useState(false);
   const [appPathMissing, setAppPathMissing] = useState<AppPathMissingDetail | null>(null);
   const appPathRequests = useRef<AppPathMissingDetail[]>([]);
   const advanceAppPathRequest = () => {
@@ -790,10 +785,6 @@ function MainApp() {
   const externalImportHandledAtRef = useRef<Map<string, number>>(new Map());
   const { showModal, closeModal } = useGlobalModal();
   const trayRefreshInFlightRef = useRef(false);
-  const openBreakout = useCallback(() => {
-    setHasBreakoutSession(true);
-    setShowBreakout(true);
-  }, []);
   const ensureExternalImportVersionCompatible = useCallback(
     async (payload: ExternalProviderImportPayload): Promise<boolean> => {
       const requiredVersion = payload.minAppVersion?.trim().replace(/^v/i, '');
@@ -884,39 +875,6 @@ function MainApp() {
       dispatchExternalProviderImportEvent(normalized);
     }, 0);
   }, [ensureExternalImportVersionCompatible]);
-  const handleBreakoutMinimize = useCallback(() => {
-    setShowBreakout(false);
-  }, []);
-  const handleBreakoutTerminate = useCallback(() => {
-    setShowBreakout(false);
-    setHasBreakoutSession(false);
-  }, []);
-  void handleBreakoutMinimize;
-  void handleBreakoutTerminate;
-  const handleResumeBreakout = useCallback(() => {
-    if (!hasBreakoutSession) return;
-    setShowBreakout(true);
-  }, [hasBreakoutSession]);
-
-  const {
-    count: easterEggClickCount,
-    registerClick: handleEasterEggTriggerClick,
-    reset: resetEasterEggTrigger,
-  } = useEasterEggTrigger({
-    threshold: 20,
-    windowMs: 8000,
-    onTrigger: openBreakout,
-  });
-  const handleBreakoutEntryTriggerClick = useCallback(() => {
-    if (hasBreakoutSession) {
-      resetEasterEggTrigger();
-      handleResumeBreakout();
-      return;
-    }
-    handleEasterEggTriggerClick();
-  }, [handleEasterEggTriggerClick, handleResumeBreakout, hasBreakoutSession, resetEasterEggTrigger]);
-  void easterEggClickCount;
-  void handleBreakoutEntryTriggerClick;
   
   // 启用自动刷新 hook
   useAutoRefresh();
@@ -1237,14 +1195,13 @@ function MainApp() {
         if (cancelled) {
           return;
         }
-        initializeLayout(settings?.last_run_version);
         applyUpdateReminderPreference(settings?.remind_on_update ?? true, preferenceRevision);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [applyUpdateReminderPreference, initializeLayout]);
+  }, [applyUpdateReminderPreference]);
 
   useEffect(() => {
     const handleUpdateReminderChanged = (event: Event) => {
@@ -2397,7 +2354,6 @@ function MainApp() {
           `[StartupPerf][VersionJump] check_version_jump completed in ${(performance.now() - versionJumpInvokeStartedAt).toFixed(2)}ms; hasJump=${Boolean(jumpInfo)}`,
         );
         if (jumpInfo) {
-          initializeLayout(jumpInfo.previous_version);
           console.log('[App] Version jump detected:', jumpInfo.previous_version, '->', jumpInfo.current_version);
           (
             window as Window & {
@@ -2426,7 +2382,7 @@ function MainApp() {
 
     const timer = setTimeout(detectVersionJump, 1000);
     return () => clearTimeout(timer);
-  }, [initializeLayout]);
+  }, []);
 
   useEffect(() => {
     return subscribeTauriEvent<string>('settings:language_changed', (event) => {
@@ -3210,9 +3166,8 @@ function MainApp() {
         </Suspense>
         </div>
       )}
-      {showLayoutChoice && !showUpdateNotification && <InterfaceLayoutDialog />}
       {/* 版本跳跃通知（更新后首次启动） */}
-      {versionJumpInfo && !showLayoutChoice && (
+      {versionJumpInfo && (
         <Suspense fallback={null}>
           {showVersionJumpNotification && (
             <VersionJumpNotification

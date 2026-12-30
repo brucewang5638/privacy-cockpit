@@ -1,5 +1,6 @@
 pub mod account;
 pub mod active_account_resolver;
+pub mod main_window_lifecycle;
 pub mod mascot_perch_window;
 pub(crate) mod account_groups_store;
 pub mod account_index_repair;

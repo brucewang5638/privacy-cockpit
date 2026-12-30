@@ -5,7 +5,7 @@
 - 采集命令：`node scripts/baselines/audit_network_endpoints.cjs`
 - 说明：本文档为**静态源码审计基线**，不等同于真实桌面端运行时抓包验证。
 
-## 一、P0-a 移除 `App.tsx` 广告/赞助/远端配置启动调用的影响核查
+## 一、P0-a / P3 移除广告、赞助、彩蛋与旧入口的影响核查
 
 | 影响域 | 结论 | 源码依据 |
 |---|---|---|
@@ -13,7 +13,9 @@
 | 缓存线路加载 (Cached Relay Routes) | **无主动加载** | `App.tsx` 移除了 `fetchRemoteConfigState`，不再启动时触发 `remote_config_cached_routes` / `sponsor-routes-updated`；用户现有本地代理/自定义供应商配置不受影响。 |
 | Codex OAuth App Version | **使用安全默认值** | `src-tauri/src/modules/remote_config.rs` 仍保留 `DEFAULT_CODEX_OAUTH_APP_VERSION = "26.820.60940"` 与本地缓存回退；`SettingsCodexPlatformPanel.tsx` / `QuickSettingsPopover.tsx` 仅只读 store 默认值。 |
 | 账号刷新 (Account Refresh) | **无影响** | 不再因 `sponsor-routes-updated` 事件在后台额外触发 `codex/claude fetchAccounts()`；手动刷新与切号刷新链路完整保留。 |
-| 残留旧页面引用（留待 P3） | **需知情** | 其他旧页面仍静态引用了这三个 store（详见下方清单），且 Rust `remote_config.rs` 已断开上游 feed。 |
+| P3 历史功能清理 | **已下线入口** | 已从 `App.tsx` 移除 `Breakout` 彩蛋、`useEasterEggTrigger`、`InterfaceLayoutDialog`；已从 `SettingsAppearancePanel.tsx` 移除 `topRightAdVisible` 开关；已从 `tray.rs` 移除旧版 `SHOW_FLOATING_CARD` 菜单项并将主窗口恢复/导航/退出解耦至独立 `main_window_lifecycle.rs`。 |
+| 保留红线 | **完整保留** | 保留 `cockpit-cli`、`cockpit-core`、`privacy-cockpit-core`、Claude 登录所需 Electron 依赖、全部 20+ 平台后端适配、`SessionNavigator` 及正式 `MascotPerch`。 |
+| 残留旧页面引用 | **需知情** | 未删旧页面仍静态引用上述 store（详见下方清单），但 Rust `remote_config.rs` 已断开上游 feed；真机抓包尚未实测。 |
 
 ## 二、按用户场景梳理的网络行为
 
