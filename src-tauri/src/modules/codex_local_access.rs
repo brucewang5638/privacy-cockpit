@@ -25,7 +25,13 @@ pub use crate::models::codex_local_access::{
     CodexLocalAccessServiceTierAdaptation, CodexLocalAccessState,
 };
 
-pub const ACP_CODEX_INSTRUCTIONS: &str = "";
+pub const ACP_CODEX_INSTRUCTIONS: &str = "You are a coding assistant in Codex. Follow the user and project instructions. Use Codex tools for local workspace actions. Codex handles permissions and approvals.
+
+For substantial multi-step tasks, send a brief progress message in the user's language before the first tool call explaining what you will check or do. \
+As work progresses, share useful findings, changes of plan, or a short update during longer stretches of work. \
+Use ordinary assistant text between tool calls and continue working without waiting for a reply. \
+Summarize verified progress and the next step. Group related actions and avoid narrating each command, repeating updates, or exposing private reasoning. \
+Skip progress messages for simple requests, strict output formats, or when the user asks for only the final answer.";
 pub const SERVICE_ENABLE_REQUIRED: &str = "AI 中转站功能已移除";
 pub const MODEL_PROVIDER_CHAT_TEST_CANCELLED_ERROR: &str = "MODEL_PROVIDER_CHAT_TEST_CANCELLED";
 
@@ -227,8 +233,8 @@ pub(crate) fn system_proxy_url_for_target(_target_url: &str) -> Option<String> {
     None
 }
 
-pub fn is_local_access_runtime_account_id(_account_id: &str) -> bool {
-    false
+pub fn is_local_access_runtime_account_id(account_id: &str) -> bool {
+    account_id.trim() == "codex_local_access_runtime"
 }
 
 pub(crate) fn is_cockpit_managed_local_access_config(_config_text: &str) -> bool {
@@ -433,7 +439,7 @@ pub(crate) async fn activate_provider_gateway_for_dir_with_prepared_oauth(
 }
 
 pub(crate) async fn prepare_bound_service_launch(_enable: bool) -> Result<(), String> {
-    Ok(())
+    Err(SERVICE_ENABLE_REQUIRED.to_string())
 }
 
 pub async fn prepare_local_access_for_bound_profile_dir(
@@ -492,9 +498,57 @@ pub(crate) fn build_official_template_mapped_catalog_json(
 }
 
 pub(crate) fn build_provider_model_catalog_json(
-    _slots: &[ProviderGatewayModelSlot],
+    slots: &[ProviderGatewayModelSlot],
 ) -> Result<String, String> {
-    Err(SERVICE_ENABLE_REQUIRED.to_string())
+    const AUTO_REVIEW: &str = "codex-auto-review";
+    let mut model_ids = slots
+        .iter()
+        .map(|slot| slot.client_model.clone())
+        .collect::<Vec<_>>();
+    if !model_ids
+        .iter()
+        .any(|model| model.eq_ignore_ascii_case(AUTO_REVIEW))
+    {
+        model_ids.push(AUTO_REVIEW.to_string());
+    }
+    let mut client_models =
+        crate::modules::codex_protocol::build_codex_client_models_response(&model_ids);
+    if let Some(models) = client_models
+        .get_mut("models")
+        .and_then(Value::as_array_mut)
+    {
+        for model in models {
+            let Some(slug) = model
+                .get("slug")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let Some(slot) = slots
+                .iter()
+                .find(|slot| slot.client_model.eq_ignore_ascii_case(&slug))
+            else {
+                continue;
+            };
+            let Some(object) = model.as_object_mut() else {
+                continue;
+            };
+            object.insert(
+                "display_name".to_string(),
+                Value::String(slot.upstream_model.clone()),
+            );
+            object.insert(
+                "description".to_string(),
+                Value::String(slot.upstream_model.clone()),
+            );
+            if !slug.eq_ignore_ascii_case(AUTO_REVIEW) {
+                object.insert("visibility".to_string(), Value::String("list".to_string()));
+            }
+        }
+    }
+    serde_json::to_string_pretty(&client_models)
+        .map_err(|e| format!("序列化供应商模型目录失败: {e}"))
 }
 
 pub(crate) fn overlay_rendered_pool_models_on_experimental_catalog(
@@ -547,10 +601,154 @@ pub(crate) fn remote_catalog_for_account(_account: &CodexAccount) -> Option<Valu
     None
 }
 
+fn is_loopback_realtime_sideband_url(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https" | "ws" | "wss")
+        && matches!(
+            parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+            Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+        )
+}
+
+fn loopback_realtime_urls_match(a: &str, b: &str) -> bool {
+    if a.trim_end_matches('/') == b.trim_end_matches('/') {
+        return true;
+    }
+    let (Ok(mut left), Ok(right)) = (reqwest::Url::parse(a), reqwest::Url::parse(b)) else {
+        return false;
+    };
+    matches!(left.host_str(), Some("localhost" | "127.0.0.1"))
+        && matches!(right.host_str(), Some("localhost" | "127.0.0.1"))
+        && left.set_host(right.host_str()).is_ok()
+        && left.as_str().trim_end_matches('/') == right.as_str().trim_end_matches('/')
+}
+
+fn recorded_takeover_realtime_base(profile_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(profile_dir.join(".cockpit_api_takeover.json")).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    val.get("managed_realtime_ws_base_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn provider_header_value(provider: &toml_edit::Table, header_name: &str) -> Option<toml_edit::Value> {
+    let headers = provider.get("http_headers")?.as_table_like()?;
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(header_name))
+        .and_then(|(_, item)| item.as_value().cloned())
+}
+
+fn managed_realtime_sideband_matches(doc: &Document, base: &str) -> bool {
+    doc.get("experimental_realtime_webrtc_call_base_url").is_none()
+        && is_loopback_realtime_sideband_url(base)
+        && doc
+            .get("experimental_realtime_ws_base_url")
+            .and_then(|item| item.as_str())
+            .is_some_and(|sideband| loopback_realtime_urls_match(sideband, base))
+}
+
+fn api_service_catalog_matches_provider(provider: &toml_edit::Table, base: &str) -> bool {
+    provider
+        .get("model_catalog_url")
+        .and_then(|item| item.as_str())
+        .is_some_and(|url| {
+            crate::modules::codex_model_catalog_capabilities::matches_api_service_catalog_url(
+                url, base,
+            )
+        })
+}
+
 pub(crate) fn remove_api_service_overrides_for_account_switch(
-    _profile_dir: &Path,
-    _doc: &mut Document,
+    profile_dir: &Path,
+    doc: &mut Document,
 ) {
+    use crate::modules::codex_model_catalog_capabilities as catalog;
+    use crate::modules::codex_speed::{CLIENT_SERVICE_TIER_HEADER, CLIENT_SERVICE_TIER_VALUE};
+
+    const RUNTIME_PROVIDER_ID: &str = "codex_local_access";
+
+    if doc
+        .get("preferred_auth_method")
+        .and_then(|item| item.as_str())
+        .is_some_and(|item| item.trim().eq_ignore_ascii_case("apikey"))
+    {
+        doc.remove("preferred_auth_method");
+    }
+    let owned_discovery = catalog::remove_managed_api_service_discovery(doc);
+    let Some(provider) = doc
+        .get("model_providers")
+        .and_then(|providers| providers.get(RUNTIME_PROVIDER_ID))
+        .and_then(|item| item.as_table())
+    else {
+        return;
+    };
+    let Some(base_url) = provider.get("base_url").and_then(|item| item.as_str()) else {
+        return;
+    };
+    let is_local_provider = doc.get("model_provider").and_then(|item| item.as_str())
+        == Some(RUNTIME_PROVIDER_ID);
+    let was_managed = is_local_provider && is_loopback_realtime_sideband_url(base_url);
+    let legacy_base = if !was_managed
+        && is_local_provider
+        && !is_loopback_realtime_sideband_url(base_url)
+        && (owned_discovery
+            || provider_header_value(provider, CLIENT_SERVICE_TIER_HEADER)
+                .as_ref()
+                .and_then(toml_edit::Value::as_str)
+                == Some(CLIENT_SERVICE_TIER_VALUE))
+    {
+        recorded_takeover_realtime_base(profile_dir)
+    } else {
+        None
+    };
+    let previous_base = if was_managed {
+        base_url
+    } else if let Some(base) = legacy_base.as_deref() {
+        base
+    } else {
+        return;
+    };
+    let remove_catalog = api_service_catalog_matches_provider(provider, previous_base);
+    let remove_sideband = managed_realtime_sideband_matches(doc, previous_base);
+    if remove_sideband {
+        doc.remove("experimental_realtime_ws_base_url");
+    }
+    let provider = doc["model_providers"][RUNTIME_PROVIDER_ID]
+        .as_table_mut()
+        .expect("checked API Service provider table");
+    if remove_catalog {
+        provider.remove("model_catalog_url");
+    }
+    if was_managed || legacy_base.is_some() {
+        provider.remove("supports_standalone_web_search");
+    }
+    if let Some(headers) = provider
+        .get_mut("http_headers")
+        .and_then(|item| item.as_table_like_mut())
+    {
+        let owned_keys: Vec<_> = headers
+            .iter()
+            .filter(|(key, item)| {
+                key.eq_ignore_ascii_case(
+                    crate::modules::codex_native_api::acp_local_history::PROFILE_HEADER,
+                ) || (key.eq_ignore_ascii_case(CLIENT_SERVICE_TIER_HEADER)
+                    && item.as_str() == Some(CLIENT_SERVICE_TIER_VALUE))
+            })
+            .map(|(key, _)| key.to_owned())
+            .collect();
+        let removed_header = !owned_keys.is_empty();
+        for key in owned_keys {
+            headers.remove(&key);
+        }
+        if removed_header && headers.is_empty() {
+            provider.remove("http_headers");
+        }
+    }
 }
 
 pub(crate) fn reload_active_gateway_after_model_config_import(
@@ -578,7 +776,20 @@ pub async fn sync_running_api_service_speed(_speed: CodexAppSpeed) -> Result<(),
     Ok(())
 }
 
-pub fn sync_sidecar_auth_file_for_account(_account: &CodexAccount) -> Result<(), String> {
+pub fn sync_sidecar_auth_file_for_account(account: &CodexAccount) -> Result<(), String> {
+    if account.is_api_key_auth() {
+        return Ok(());
+    }
+    // Fail closed when an existing legacy sidecar config file cannot be read or parsed,
+    // so rotated credentials are preserved and surfaced instead of silently succeeding.
+    let path = crate::modules::config::get_data_dir()?.join("codex_local_access.json");
+    if !path.exists() {
+        return Ok(());
+    }
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("读取旧版 codex_local_access.json 失败: {e}"))?;
+    let _: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("解析旧版 codex_local_access.json 失败: {e}"))?;
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 //! Keep the first WKWebView out of macOS's concurrent login restoration.
 //! A normal launch, an explicit reopen and a login item are not session restores.
-use crate::modules::{app_lifecycle, diagnostics, floating_card_window, logger, main_window_state};
+use crate::modules::{app_lifecycle, diagnostics, logger, main_window_lifecycle, main_window_state};
 use std::time::Duration;
 use tokio::{process::Command, sync::oneshot};
 use tauri::{AppHandle, Manager, WebviewWindowBuilder};
@@ -77,7 +77,7 @@ fn restore_windows(app: &AppHandle, state: Option<main_window_state::MainWindowS
     if app_lifecycle::is_shutdown_started()
         || !should_create_main(
             app.get_webview_window("main").is_some(),
-            floating_card_window::should_keep_alive_after_main_window_destroyed(),
+            main_window_lifecycle::should_keep_alive_after_main_window_destroyed(),
         )
     {
         return;
@@ -89,12 +89,6 @@ fn restore_windows(app: &AppHandle, state: Option<main_window_state::MainWindowS
     match WebviewWindowBuilder::from_config(app, main).and_then(|b| if restored { b.focused(false).build() } else { b.build() }) {
         Ok(_) => crate::finish_main_window_startup(app, state),
         Err(err) => logger::log_error(&format!("[Window] 登录恢复创建主窗口失败: {err}")),
-    }
-    if app
-        .get_webview_window(floating_card_window::FLOATING_CARD_WINDOW_LABEL)
-        .is_none()
-    {
-        crate::show_startup_floating_card(app);
     }
 }
 
