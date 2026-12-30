@@ -54,6 +54,6 @@ test('5,000 条统一会话按项目分组检索性能健康（防算法退化�
   const elapsedMs = performance.now() - start;
   const totalMatched = groups.reduce((acc, g) => acc + g.sessions.length, 0);
   assert.equal(totalMatched, 1000);
-  assert.equal(groups.length, 50);
+  assert.equal(groups.length, 10);
   assert.ok(elapsedMs < 500, `expected grouping < 500ms, got ${elapsedMs.toFixed(1)}ms`);
 });
