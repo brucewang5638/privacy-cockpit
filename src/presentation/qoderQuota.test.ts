@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createInstance } from 'i18next';
 import zh from '../locales/zh-CN.json';
+import en from '../locales/en-US.json';
 import { qoderQuotaDisplay } from './qoderQuota';
 import type { QoderAccount } from '../types/qoder';
 
@@ -29,8 +30,16 @@ test('partial balances keep unknown denominators, reset dates and known percenta
   } });
   assert.equal(resetText, null);
   assert.equal(items[0].valueText, '剩余 51');
-  assert.equal(items[1].valueText, '已用 9 / —');
+  assert.equal(items[1].valueText, '已用 9 / 未知');
   assert.ok(items.every(row => row.percentageText === null && !row.showProgress));
+  const enI18n = createInstance();
+  void enI18n.init({ lng: 'en-US', initAsync: false, resources: { 'en-US': { translation: en } } });
+  const enDisplay = qoderQuotaDisplay(
+    { id: 'one', email: 'user@example.test', created_at: 1, last_used: 1, auth_credit_usage_raw: { addOnQuota: { used: 9 } } },
+    enI18n.t,
+    'en-US',
+  );
+  assert.equal(enDisplay.items[0].valueText, '9 / Unknown used');
   const measured = display({ credits_total: 100, credits_used: 95, auth_user_plan_raw: { expiresAt: 1810000000 } });
   assert.equal(measured.items[0].quotaClass, 'critical');
   assert.match(measured.resetText!, /2027/);

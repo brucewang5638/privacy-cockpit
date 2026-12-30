@@ -2,7 +2,6 @@ import type { TFunction } from 'i18next';
 import { getQoderSubscriptionInfo, shouldShowQoderSubscriptionReset, type QoderAccount, type QoderQuotaBucket } from '../types/qoder';
 
 const numbers = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
-const format = (value: number | null) => value == null ? '未知' : numbers.format(value);
 type QuotaItem = {
   key: 'included' | 'creditPackage' | 'sharedCreditPackage';
   label: string;
@@ -15,6 +14,7 @@ type QuotaItem = {
 
 /** Do not turn a missing bucket into 0 / 0 or a full remaining balance. */
 export function qoderQuotaDisplay(account: QoderAccount, t: TFunction, locale: string) {
+  const format = (value: number | null) => value == null ? t('common.unknown', '未知') : numbers.format(value);
   const subscription = getQoderSubscriptionInfo(account);
   const items: QuotaItem[] = [];
   const add = (key: QuotaItem['key'], label: string, bucket: QoderQuotaBucket) => {

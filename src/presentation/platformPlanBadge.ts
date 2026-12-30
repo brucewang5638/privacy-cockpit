@@ -29,7 +29,7 @@ type Translate = {
   (key: string): string;
   (key: string, defaultValue: string): string;
 };
-type PlanBadge = { label: string; className: string; title?: string };
+type PlanBadge = { label: string; className: string; title?: string; isUnknown?: boolean };
 type AccountPlatform = Exclude<PlatformId, 'codex_api_service' | 'orca'>;
 
 function antigravityPlan(account: { quota?: Pick<QuotaData, 'subscription_tier'> }) {
@@ -127,27 +127,39 @@ export function getSnapshotPlanBadge(
   const value = raw?.trim();
   const plan = value && value.toLowerCase() !== 'unknown' ? value : undefined;
   switch (platform) {
-    case 'antigravity':
-      return antigravityPlan({ quota: { subscription_tier: plan } });
-    case 'gemini_desktop':
-      return getGeminiTierPresentation(getGeminiTierBadge({ plan_tier: plan }), t);
+    case 'antigravity': {
+      const badge = antigravityPlan({ quota: { subscription_tier: plan } });
+      return plan ? badge : { ...badge, isUnknown: true };
+    }
+    case 'gemini_desktop': {
+      const badge = getGeminiTierPresentation(getGeminiTierBadge({ plan_tier: plan }), t);
+      return plan ? badge : { ...badge, isUnknown: true };
+    }
     case 'codebuddy':
     case 'codebuddy_cn':
     case 'workbuddy':
-    case 'workbuddy_ai':
-      return getCodebuddySuiteSnapshotPlanBadge(platform, plan);
+    case 'workbuddy_ai': {
+      const badge = getCodebuddySuiteSnapshotPlanBadge(platform, plan);
+      return plan ? badge : { ...badge, isUnknown: true };
+    }
     case 'qoder':
-    case 'qoder_cn':
-      return getQoderPlanPresentationForLabel(plan);
-    case 'grok':
-      return getGrokPlanPresentationForLabel(plan, t);
-    case 'minimaxcode':
-      return getMinimaxCodePlanPresentationForLabel(plan, t);
+    case 'qoder_cn': {
+      const badge = getQoderPlanPresentationForLabel(plan);
+      return plan ? badge : { ...badge, isUnknown: true };
+    }
+    case 'grok': {
+      const badge = getGrokPlanPresentationForLabel(plan, t);
+      return plan ? badge : { ...badge, isUnknown: true };
+    }
+    case 'minimaxcode': {
+      const badge = getMinimaxCodePlanPresentationForLabel(plan, t);
+      return plan ? badge : { ...badge, isUnknown: true };
+    }
     case 'claudeAgent':
-      if (!plan) return { label: t('common.unknown'), className: 'unknown' };
+      if (!plan) return { label: t('common.unknown'), className: 'unknown', isUnknown: true };
       return getClaudePlanPresentation({ plan_type: plan }, t);
     case 'codex': {
-      if (!plan) return { label: '未知', className: 'unknown', title: t('common.unknown') };
+      if (!plan) return { label: '未知', className: 'unknown', title: t('common.unknown'), isUnknown: true };
       const badge = getCodexSubscriptionBadge({ plan_type: plan });
       return { label: badge.label, className: withCodexPlanBadgeStyle(badge.className) };
     }

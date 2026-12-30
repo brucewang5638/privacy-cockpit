@@ -140,7 +140,10 @@ export function AccountRecycleBinModal({ platform = 'codex', onClose, onRestored
   const name = (account: service.RecycledAccount) => maskAccountText(displayName(account));
   const accountPlans = useMemo(() => accounts.map((account) => {
     const tier = getSnapshotPlanBadge(platform, account.account_id, account.plan_type, t);
-    const filterValue = 'plan:' + (tier.className === 'unknown' && tier.label === '—' ? '' : tier.label);
+    const isUnknownPlan =
+      tier.isUnknown ??
+      (!account.plan_type?.trim() || account.plan_type.trim().toLowerCase() === 'unknown');
+    const filterValue = 'plan:' + (isUnknownPlan ? '' : tier.label);
     return { account, tier, filterValue };
   }), [accounts, platform, t]);
   const planOptions = Array.from(new Set([

@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createInstance } from 'i18next';
 import { loadHookModule } from '../../tests/helpers/reactHookHarness';
 import english from '../locales/en-US.json';
+import chinese from '../locales/zh-CN.json';
 import { getDisplayGroups } from '../services/groupService';
 import type { Account, ModelQuota, QuotaData } from '../types/account';
 import { buildAntigravityCompactQuotas } from './antigravityCompactQuota';
@@ -82,7 +83,7 @@ test('compact quota text distinguishes empty, hidden, exhausted, blocked and cac
     return renderToStaticMarkup(createElement(exports.AntigravityCompactQuotas, { groups, items: byAccount.get(accountId), t }));
   }
   const paid = render('paid', ['family:Gemini', 'claude_45']);
-  assert.match(paid, /Gemini \(Weekly\)<\/span>41% left.*Claude \(5h\)<\/span>—.*Claude \(Weekly\)<\/span>0% left/);
+  assert.match(paid, /Gemini \(Weekly\)<\/span>41% left.*Claude \(5h\)<\/span>Unknown.*Claude \(Weekly\)<\/span>0% left/);
   assert.match(paid, /Weekly limit reached/);
   assert.doesNotMatch(paid, /63%|Gemini \(5h\)/);
   assert.doesNotMatch(render('paid', ['family:Gemini']), /Claude|0% left/);
@@ -91,4 +92,13 @@ test('compact quota text distinguishes empty, hidden, exhausted, blocked and cac
   const cached = render('cached', ['claude_45']);
   assert.match(cached, /63% left/);
   assert.match(cached, /showing the last successful data/);
+
+  const tZh = await createInstance().init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: chinese } } });
+  const paidZh = renderToStaticMarkup(createElement(exports.AntigravityCompactQuotas, {
+    groups: ['family:Gemini', 'claude_45'].map(id => ({ id, color: 'blue' })),
+    items: byAccount.get('paid'),
+    t: tZh,
+  }));
+  assert.match(paidZh, /Claude \(5h\)<\/span>未知/);
+  assert.doesNotMatch(paidZh, /—/);
 });
