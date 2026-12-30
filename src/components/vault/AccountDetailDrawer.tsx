@@ -42,7 +42,10 @@ const RESOURCE_LABELS: Record<AccountResourceStatus, { text: string; cls: string
   exhausted: { text: '额度耗尽', cls: 'is-err' },
   expired: { text: '订阅过期', cls: 'is-err' },
   overdue: { text: '存在欠费', cls: 'is-err' },
-  unknown: { text: '待刷新', cls: 'is-muted' },
+  unlimited: { text: '无限额度', cls: 'is-ok' },
+  unsupported: { text: '暂不支持', cls: 'is-muted' },
+  no_window: { text: '无时间窗口', cls: 'is-muted' },
+  unknown: { text: '未知', cls: 'is-muted' },
 };
 
 const SYNC_LABELS: Record<AccountSyncStatus, { text: string; cls: string }> = {

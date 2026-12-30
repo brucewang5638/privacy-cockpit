@@ -1069,8 +1069,25 @@ export function SongsongAccountVaultPage({
                               {getPlatformLabel(item.platformId, t)}
                             </span>
                           )}
-                          <span className="ss-acc-meta-time" title={'上次切换 ' + (item.switchedAtText || '未知')}>
-                            {item.provenance.lastRefreshedAtText ? '额度更新 ' + item.provenance.lastRefreshedAtText : '额度待更新'}
+                          <span
+                            className="ss-acc-meta-time"
+                            title={
+                              `上次切换 ${item.switchedAtText || '未知'}` +
+                              (item.quotaSnapshot.lastAttemptAt
+                                ? ` · 上次尝试 ${new Date(item.quotaSnapshot.lastAttemptAt).toLocaleString()}`
+                                : '')
+                            }
+                          >
+                            {item.provenance.lastRefreshedAtText
+                              ? `额度更新 ${item.provenance.lastRefreshedAtText}${
+                                  item.quotaSnapshot.freshness === 'stale' ||
+                                  item.quotaSnapshot.refreshStatus === 'failed'
+                                    ? '（历史缓存）'
+                                    : ''
+                                }`
+                              : item.quotaSnapshot.resourceStatus === 'unsupported'
+                                ? '暂不支持额度查询'
+                                : '额度待更新'}
                           </span>
                         </div>
 
@@ -1145,6 +1162,12 @@ export function SongsongAccountVaultPage({
                               </div>
                             ))}
                           </div>
+                        ) : item.quotaSnapshot.resourceStatus === 'unlimited' ? (
+                          <span className="ss-q-sub">无限额度</span>
+                        ) : item.quotaSnapshot.resourceStatus === 'unsupported' ? (
+                          <span className="ss-q-sub">当前平台暂不支持额度查询</span>
+                        ) : item.quotaSnapshot.resourceStatus === 'no_window' ? (
+                          <span className="ss-q-sub">当前账号无对应时间窗口</span>
                         ) : (
                           <span className="ss-q-sub">点右侧刷新按钮查看最新额度</span>
                         )}

@@ -95,13 +95,17 @@ function matchesStatusFilter(item: UnifiedVaultAccount, statusFilter: VaultStatu
   if (statusFilter === 'all') return true;
   if (statusFilter === 'attention') return isAttentionAccount(item);
   if (statusFilter === 'healthy') {
-    return !isAttentionAccount(item) && item.resourceStatus === 'healthy';
+    return (
+      !isAttentionAccount(item) &&
+      (item.quotaSnapshot.resourceStatus === 'healthy' ||
+        item.quotaSnapshot.resourceStatus === 'unlimited')
+    );
   }
   return (
-    item.resourceStatus === 'low' ||
-    item.resourceStatus === 'exhausted' ||
-    item.resourceStatus === 'expired' ||
-    item.resourceStatus === 'overdue'
+    item.quotaSnapshot.resourceStatus === 'low' ||
+    item.quotaSnapshot.resourceStatus === 'exhausted' ||
+    item.quotaSnapshot.resourceStatus === 'expired' ||
+    item.quotaSnapshot.resourceStatus === 'overdue'
   );
 }
 
@@ -150,10 +154,17 @@ export function planTierRank(planClass?: string, planBadge?: string): number {
 
 function usabilityBucket(item: UnifiedVaultAccount): number {
   if (item.authStatus !== 'ok') return 3;
+  if (item.quotaSnapshot.resourceStatus === 'unlimited') return 0;
   if (
-    item.resourceStatus === 'exhausted' ||
-    item.resourceStatus === 'overdue' ||
-    item.resourceStatus === 'expired' ||
+    item.quotaSnapshot.resourceStatus === 'unsupported' ||
+    item.quotaSnapshot.resourceStatus === 'no_window'
+  ) {
+    return 1;
+  }
+  if (
+    item.quotaSnapshot.resourceStatus === 'exhausted' ||
+    item.quotaSnapshot.resourceStatus === 'overdue' ||
+    item.quotaSnapshot.resourceStatus === 'expired' ||
     item.quotaPct === 0
   ) {
     return 2;

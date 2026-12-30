@@ -42,6 +42,7 @@ export interface ClaudeAccount {
   quota?: ClaudeQuota | null;
   quota_error?: ClaudeQuotaErrorInfo | null;
   usage_updated_at?: number | null;
+  usage_last_attempt_at?: number | null;
   status?: string | null;
   status_reason?: string | null;
   api_key?: string | null;

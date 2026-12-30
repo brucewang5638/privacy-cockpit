@@ -14,6 +14,8 @@ export interface Account {
     quota_error?: QuotaErrorInfo;
     agy_quota_check?: AgyQuotaCheck;
     direct_quota?: boolean;
+    usage_updated_at?: number | null;
+    usage_last_attempt_at?: number | null;
     disabled?: boolean;
     disabled_reason?: string;
     disabled_at?: number;

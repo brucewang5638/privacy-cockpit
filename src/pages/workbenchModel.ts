@@ -114,6 +114,9 @@ function formatCheckedTime(ts?: number): string | null {
 }
 
 function formatActiveQuota(acc: UnifiedVaultAccount): string | null {
+  if (acc.quotaSnapshot.resourceStatus === 'unlimited') return '无限额度';
+  if (acc.quotaSnapshot.resourceStatus === 'unsupported') return '暂不支持额度查询';
+  if (acc.quotaSnapshot.resourceStatus === 'no_window') return '无时间窗口';
   const firstPrimary = acc.quotaMetrics.find((m) => m.tier === 'primary');
   if (firstPrimary?.valueText) {
     return `${firstPrimary.label} ${firstPrimary.valueText}`;
@@ -143,11 +146,20 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     (a) => !authUnusableIds.has(`${a.platformId}:${a.id}`) && isResourceUnusable(a),
   );
   // 未知、旧缓存和失败状态不能用“总数减去异常数”推断为可用。
-  const confirmed = (acc: UnifiedVaultAccount) =>
-    acc.authStatus === 'ok' && acc.syncStatus === 'ok' &&
-    (acc.resourceStatus === 'healthy' || acc.resourceStatus === 'low');
+  // 统一基于 `quotaSnapshot` 判断（无限额度可用，暂不支持/无窗口不误报耗尽）。
+  const confirmed = (acc: UnifiedVaultAccount) => {
+    const snap = acc.quotaSnapshot;
+    const authOk = snap.authStatus === 'ok';
+    const freshOk = snap.refreshStatus !== 'failed' && snap.refreshStatus !== 'refreshing' && snap.freshness !== 'stale' && acc.syncStatus === 'ok';
+    const resOk = snap.resourceStatus === 'healthy' || snap.resourceStatus === 'low' || snap.resourceStatus === 'unlimited';
+    return authOk && freshOk && resOk;
+  };
+  const isNeutralNonQuota = (acc: UnifiedVaultAccount) =>
+    acc.quotaSnapshot.resourceStatus === 'unsupported' || acc.quotaSnapshot.resourceStatus === 'no_window';
   const usableCount = accounts.filter(confirmed).length;
-  const unconfirmed = accounts.filter((a) => !confirmed(a) && !isAuthUnusable(a) && !isResourceUnusable(a));
+  const unconfirmed = accounts.filter(
+    (a) => !confirmed(a) && !isNeutralNonQuota(a) && !isAuthUnusable(a) && !isResourceUnusable(a),
+  );
 
   const activeAccount = accounts.find((a) => a.active) ?? null;
   const activeAccountIsUnusable = Boolean(
@@ -242,8 +254,10 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
       severity: 'warning',
       title: `${platformLabel(first.platformId)} 账号「${first.label}」状态待确认`,
       detail: first.authStatus === 'pending_oauth' ? '等待登录授权。'
-        : first.syncStatus === 'syncing' ? '正在刷新额度。'
-        : first.syncStatus === 'error' ? '上次刷新失败，请重试。'
+        : first.quotaSnapshot.refreshStatus === 'refreshing' || first.syncStatus === 'syncing' ? '正在刷新额度。'
+        : first.quotaSnapshot.refreshStatus === 'failed' || first.syncStatus === 'error'
+          ? (first.quotaSnapshot.hasCachedData ? '上次刷新失败，当前显示历史缓存。' : '上次刷新失败，请重试。')
+        : first.quotaSnapshot.freshness === 'stale' ? '当前显示历史缓存，建议刷新确认。'
         : '还没查到登录状态或额度。',
       actionLabel: '查看账号',
       action: { kind: 'open_platform', platformId: first.platformId },

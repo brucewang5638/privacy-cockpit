@@ -13,16 +13,34 @@ import { createPrivacyOverviewStore } from '../stores/usePrivacyOverviewStore';
 import { adaptGenericAccount } from '../services/vault/platformAdapters';
 
 function makeAccount(overrides: Partial<UnifiedVaultAccount> = {}): UnifiedVaultAccount {
+  const authStatus = overrides.authStatus ?? 'ok';
+  const resourceStatus = overrides.resourceStatus ?? 'healthy';
+  const syncStatus = overrides.syncStatus ?? 'ok';
+  const quotaPct = overrides.quotaPct !== undefined ? overrides.quotaPct : 76;
   return {
     id: 'acc-1',
     platformId: 'codex',
     label: 'dev@example.com',
     active: false,
-    authStatus: 'ok',
-    resourceStatus: 'healthy',
-    syncStatus: 'ok',
+    authStatus,
+    resourceStatus,
+    syncStatus,
+    quotaSnapshot: overrides.quotaSnapshot ?? {
+      authStatus,
+      resourceStatus,
+      refreshStatus: syncStatus === 'error' ? 'failed' : syncStatus === 'syncing' ? 'refreshing' : 'succeeded',
+      freshness: syncStatus === 'stale' || syncStatus === 'error' ? 'stale' : 'fresh',
+      source: syncStatus === 'stale' || syncStatus === 'error' ? 'cache' : 'live',
+      remainingPercent: quotaPct,
+      lastSuccessAt: 1_700_000_000_000,
+      lastAttemptAt: 1_700_000_000_000,
+      requestVersion: 0,
+      errorCode: null,
+      errorMessage: null,
+      hasCachedData: quotaPct !== null,
+    },
     alerts: [],
-    quotaPct: 76,
+    quotaPct,
     quotaMetrics: [
       {
         key: 'h5',

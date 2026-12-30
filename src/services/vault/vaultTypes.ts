@@ -53,6 +53,9 @@ export type AccountResourceStatus =
   | 'exhausted'
   | 'expired'
   | 'overdue'
+  | 'unlimited'
+  | 'unsupported'
+  | 'no_window'
   | 'unknown';
 
 /** Independent status axis 3: last sync / cache freshness state. */
@@ -62,6 +65,38 @@ export type AccountSyncStatus =
   | 'stale'
   | 'error'
   | 'never';
+
+/** Explicit refresh lifecycle state (never conflated with cached quota value). */
+export type QuotaRefreshStatus = 'idle' | 'refreshing' | 'succeeded' | 'failed';
+
+/** Explicit freshness state of displayed quota figures. */
+export type QuotaFreshness = 'fresh' | 'cached' | 'stale' | 'unknown';
+
+/** Origin of the currently displayed quota figures. */
+export type QuotaDataSource = 'live' | 'cache' | 'local_file' | 'none';
+
+/**
+ * Unified quota snapshot carried directly on `UnifiedVaultAccount`.
+ * Separates authorization, resource availability, refresh lifecycle, freshness,
+ * data source, last successful fetch time, and last attempt time.
+ */
+export interface QuotaSnapshot {
+  authStatus: AccountAuthStatus;
+  resourceStatus: AccountResourceStatus;
+  refreshStatus: QuotaRefreshStatus;
+  freshness: QuotaFreshness;
+  source: QuotaDataSource;
+  remainingPercent: number | null;
+  /** Last confirmed successful quota query timestamp (epoch ms). Never advances on failure. */
+  lastSuccessAt: number | null;
+  /** Last quota query attempt timestamp (epoch ms). Advances on both success and failure. */
+  lastAttemptAt: number | null;
+  /** Monotonic client-side request version used to discard out-of-order responses. */
+  requestVersion: number;
+  errorCode: string | null;
+  errorMessage: string | null;
+  hasCachedData: boolean;
+}
 
 export type AlertSeverity = 'danger' | 'warning' | 'info';
 
@@ -185,6 +220,8 @@ export interface UnifiedVaultAccount {
   authStatus: AccountAuthStatus;
   resourceStatus: AccountResourceStatus;
   syncStatus: AccountSyncStatus;
+  /** Unified authoritative quota snapshot consumed across Account Center, Workbench, Mascot, and filters. */
+  quotaSnapshot: QuotaSnapshot;
   alerts: AccountAlertBadge[];
   quotaPct: number | null;
   /** Full untruncated list of quota metrics. */

@@ -40,6 +40,9 @@ import type {
   AccountAuthStatus,
   AccountResourceStatus,
   AccountSyncStatus,
+  QuotaDataSource,
+  QuotaFreshness,
+  QuotaSnapshot,
   QuotaTone,
   UnifiedVaultAccount,
   VaultDetailField,
@@ -48,6 +51,80 @@ import type {
   VaultQuotaMetric,
   VaultQuotaWindow,
 } from './vaultTypes';
+
+export function normalizeEpochMs(ts: unknown): number | null {
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return null;
+  return ts > 1e12 ? Math.round(ts) : Math.round(ts * 1000);
+}
+
+function buildQuotaSnapshot(params: {
+  authStatus: AccountAuthStatus;
+  resourceStatus: AccountResourceStatus;
+  syncStatus: AccountSyncStatus;
+  remainingPercent: number | null;
+  lastSuccessAt: number | null;
+  lastAttemptAt: number | null;
+  hasCachedData: boolean;
+  isStale: boolean;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+}): QuotaSnapshot {
+  const {
+    authStatus,
+    resourceStatus,
+    syncStatus,
+    remainingPercent,
+    lastSuccessAt,
+    lastAttemptAt,
+    hasCachedData,
+    isStale,
+    errorCode = null,
+    errorMessage = null,
+  } = params;
+
+  const hasError = syncStatus === 'error' || Boolean(errorMessage) || authStatus !== 'ok';
+  const refreshStatus: QuotaSnapshot['refreshStatus'] =
+    syncStatus === 'syncing'
+      ? 'refreshing'
+      : hasError
+        ? 'failed'
+        : lastSuccessAt != null
+          ? 'succeeded'
+          : 'idle';
+
+  let freshness: QuotaFreshness = 'unknown';
+  let source: QuotaDataSource = 'none';
+  if (hasCachedData) {
+    if (isStale || syncStatus === 'stale' || hasError) {
+      freshness = 'stale';
+      source = 'cache';
+    } else if (lastSuccessAt != null) {
+      freshness = 'fresh';
+      source = 'live';
+    } else {
+      freshness = 'cached';
+      source = 'cache';
+    }
+  } else if (resourceStatus === 'unlimited' || resourceStatus === 'no_window') {
+    freshness = lastSuccessAt != null ? 'fresh' : 'unknown';
+    source = lastSuccessAt != null ? 'live' : 'none';
+  }
+
+  return {
+    authStatus,
+    resourceStatus,
+    refreshStatus,
+    freshness,
+    source,
+    remainingPercent,
+    lastSuccessAt,
+    lastAttemptAt,
+    requestVersion: 0,
+    errorCode,
+    errorMessage,
+    hasCachedData,
+  };
+}
 
 function clampPct(n: number): number {
   if (!Number.isFinite(n)) return 0;
@@ -363,12 +440,18 @@ function mapPresentationMetrics(
   });
 }
 
-function deriveResourceStatus(metrics: VaultQuotaMetric[], alerts: AccountAlertBadge[]): AccountResourceStatus {
+function deriveResourceStatus(
+  metrics: VaultQuotaMetric[],
+  alerts: AccountAlertBadge[],
+  hints?: { unlimited?: boolean; unsupported?: boolean; noWindow?: boolean },
+): AccountResourceStatus {
+  if (hints?.unsupported) return 'unsupported';
   if (alerts.some((a) => a.key === 'overdue')) return 'overdue';
   if (alerts.some((a) => a.key === 'subscription_expired')) return 'expired';
   if (alerts.some((a) => a.key === 'quota_exhausted' || a.key === 'weekly_blocked')) return 'exhausted';
+  if (hints?.unlimited) return 'unlimited';
   const progressMetrics = metrics.filter((m) => m.showProgress !== false);
-  if (progressMetrics.length === 0) return 'unknown';
+  if (progressMetrics.length === 0) return hints?.noWindow ? 'no_window' : 'unknown';
   if (progressMetrics.some((m) => m.percentage <= 0)) return 'exhausted';
   if (progressMetrics.some((m) => m.percentage <= 20)) return 'low';
   return 'healthy';
@@ -514,6 +597,38 @@ export function adaptCodexAccount(
   const codexAddedSource = raw.api_provider_id?.startsWith('cc_switch_')
     ? 'CC Switch · API Key'
     : raw.token_source_mode || (isCodexApiKeyAccount(raw) ? 'API Key' : 'OAuth / 本机');
+  const isCodexApiKey = isCodexApiKeyAccount(raw);
+  const codexUnlimited = Boolean(
+    raw.quota?.raw_data &&
+      typeof raw.quota.raw_data === 'object' &&
+      (raw.quota.raw_data as Record<string, unknown>).unlimited === true,
+  );
+  const codexNoWindow = Boolean(
+    raw.quota &&
+      raw.quota.hourly_window_present === false &&
+      raw.quota.weekly_window_present === false &&
+      quotaMetrics.filter((m) => m.showProgress !== false).length === 0,
+  );
+  const resourceStatus = deriveResourceStatus(quotaMetrics, alerts, {
+    unlimited: codexUnlimited,
+    unsupported: isCodexApiKey && quotaMetrics.length === 0,
+    noWindow: codexNoWindow,
+  });
+  const lastSuccessAt = normalizeEpochMs(raw.usage_updated_at);
+  const lastAttemptAt = normalizeEpochMs(raw.usage_last_attempt_at) ?? lastSuccessAt;
+  const quotaPct = quotaMetrics[0]?.percentage ?? null;
+  const quotaSnapshot = buildQuotaSnapshot({
+    authStatus,
+    resourceStatus,
+    syncStatus,
+    remainingPercent: quotaPct,
+    lastSuccessAt,
+    lastAttemptAt,
+    hasCachedData: quotaMetrics.length > 0,
+    isStale: Boolean(raw.quota_error?.message),
+    errorCode: raw.quota_error?.code ?? (raw.requires_reauth ? 'AUTH_REQUIRED' : null),
+    errorMessage: raw.quota_error?.message || raw.reauth_reason || null,
+  });
   return {
     id: raw.id,
     platformId: 'codex',
@@ -524,10 +639,11 @@ export function adaptCodexAccount(
     planTitle: pres.planTitle,
     active: activeId === raw.id,
     authStatus,
-    resourceStatus: deriveResourceStatus(quotaMetrics, alerts),
+    resourceStatus,
     syncStatus,
+    quotaSnapshot,
     alerts,
-    quotaPct: quotaMetrics[0]?.percentage ?? null,
+    quotaPct,
     quotaMetrics,
     footerMeta: sub.text || pres.cycleText || raw.api_base_url?.trim() || undefined,
     switchedAtText: formatTs(raw.last_switched_at ?? raw.last_used),
@@ -736,6 +852,30 @@ export function adaptAntigravityAccount(
 
   const accountEmail = raw.email?.trim() || raw.token?.email?.trim() || '';
   const displayName = raw.name?.trim() || '';
+  const agyResourceStatus = deriveResourceStatus(quotaMetrics, alerts, {
+    unsupported: raw.quota?.quota_unsupported === true,
+    noWindow: Boolean(raw.quota && !raw.quota.quota_unsupported && quotaMetrics.length === 0),
+  });
+  const agyLastSuccessAt = normalizeEpochMs(
+    raw.usage_updated_at ?? raw.quota?.quota_summary_updated_at ?? (raw.quota?.quota_data_stale ? null : raw.quota?.last_updated),
+  );
+  const agyLastAttemptAt =
+    normalizeEpochMs(raw.usage_last_attempt_at ?? raw.agy_quota_check?.started_at ?? raw.quota?.last_updated) ??
+    agyLastSuccessAt;
+  const agyIsStale = Boolean(raw.quota?.quota_data_stale || raw.quota?.quota_summary_stale || issue);
+  const agyQuotaPct = quotaMetrics[0]?.percentage ?? null;
+  const quotaSnapshot = buildQuotaSnapshot({
+    authStatus,
+    resourceStatus: agyResourceStatus,
+    syncStatus,
+    remainingPercent: agyQuotaPct,
+    lastSuccessAt: agyLastSuccessAt,
+    lastAttemptAt: agyLastAttemptAt,
+    hasCachedData: quotaMetrics.length > 0,
+    isStale: agyIsStale,
+    errorCode: agyErrorReason ?? (issue ? issue.key : null),
+    errorMessage: agyErrorDetail ?? (issue ? i18n.t(issue.key) : raw.disabled_reason ?? null),
+  });
 
   return {
     id: raw.id,
@@ -747,10 +887,11 @@ export function adaptAntigravityAccount(
     planTitle: pres.planTitle,
     active: activeId === raw.id,
     authStatus,
-    resourceStatus: deriveResourceStatus(quotaMetrics, alerts),
+    resourceStatus: agyResourceStatus,
     syncStatus,
+    quotaSnapshot,
     alerts,
-    quotaPct: quotaMetrics[0]?.percentage ?? null,
+    quotaPct: agyQuotaPct,
     quotaMetrics,
     quotaGroups: quotaGroups.length > 0 ? quotaGroups : undefined,
     footerMeta: creditsText ? `可用 AI 积分: ${creditsText}` : undefined,
@@ -759,7 +900,7 @@ export function adaptAntigravityAccount(
       addedSource: raw.token?.oauth_client_key || 'OAuth / 本机',
       createdAtText: formatTs(raw.created_at),
       lastSyncedAtText: formatTs(raw.quota?.last_updated),
-      lastRefreshedAtText: formatTs(raw.quota?.quota_summary_updated_at ?? raw.quota?.last_updated, true),
+      lastRefreshedAtText: formatTs(agyLastSuccessAt, true),
       lastSwitchedAtText: formatTs(raw.last_switched_at ?? raw.last_used),
       lastError: issue ? i18n.t(issue.key) : raw.disabled_reason,
     },
@@ -867,6 +1008,21 @@ export function adaptGeminiDesktopAccount(
   const accountEmail = raw.email?.trim() || '';
   const displayName = raw.display_name?.trim() || '';
   const planPres = getPlatformPlanBadge('gemini_desktop', raw, i18n.t);
+  const geminiResourceStatus = deriveResourceStatus(quotaMetrics, alerts);
+  const geminiQuotaPct = quotaMetrics.find((m) => m.showProgress !== false)?.percentage ?? null;
+  const geminiFetchedAt = normalizeEpochMs(usage?.fetched_at);
+  const quotaSnapshot = buildQuotaSnapshot({
+    authStatus,
+    resourceStatus: geminiResourceStatus,
+    syncStatus,
+    remainingPercent: geminiQuotaPct,
+    lastSuccessAt: usage?.status === 'error' ? null : geminiFetchedAt,
+    lastAttemptAt: geminiFetchedAt,
+    hasCachedData: quotaMetrics.length > 0,
+    isStale: usage?.status === 'error',
+    errorCode: usage?.status === 'auth_required' ? 'AUTH_REQUIRED' : usage?.status === 'error' ? 'USAGE_ERROR' : null,
+    errorMessage: raw.reauth_reason || usage?.error_message || null,
+  });
 
   return {
     id: raw.id,
@@ -878,10 +1034,11 @@ export function adaptGeminiDesktopAccount(
     planTitle: planPres.title,
     active: activeId === raw.id,
     authStatus,
-    resourceStatus: deriveResourceStatus(quotaMetrics, alerts),
+    resourceStatus: geminiResourceStatus,
     syncStatus,
+    quotaSnapshot,
     alerts,
-    quotaPct: quotaMetrics.find((m) => m.showProgress !== false)?.percentage ?? null,
+    quotaPct: geminiQuotaPct,
     quotaMetrics,
     footerMeta: usage?.overage_credits?.credits_remaining != null
       ? `扩展积分: ${usage.overage_credits.credits_remaining}`
@@ -1035,7 +1192,7 @@ export function adaptGenericAccount(
     pres?.planLabel ||
     (typeof obj.plan_type === 'string' && obj.plan_type ? obj.plan_type : undefined);
 
-  const errObj = obj.quota_error as { message?: string } | undefined;
+  const errObj = obj.quota_error as { message?: string; code?: string; timestamp?: number } | undefined;
   if (typeof obj.quota_query_last_error === 'string' && obj.quota_query_last_error.trim()) {
     syncStatus = 'error';
     alerts.push({
@@ -1056,6 +1213,70 @@ export function adaptGenericAccount(
     });
   }
 
+  const claudeRaw = platformId === 'claude_manager' ? (raw as ClaudeAccount) : null;
+  const genericUnsupported =
+    Boolean(claudeRaw && (claudeRaw.auth_mode === 'api_key' || claudeRaw.auth_mode === 'desktop_gateway'));
+  const claudeQuota = claudeRaw?.quota ?? null;
+  const claudeRemainingPct =
+    claudeQuota != null
+      ? Math.min(
+          clampPct(100 - claudeQuota.five_hour_percentage),
+          clampPct(100 - claudeQuota.seven_day_percentage),
+        )
+      : null;
+  let genericResourceStatus: AccountResourceStatus;
+  if (claudeRaw && !genericUnsupported && claudeQuota != null && claudeRemainingPct !== null) {
+    if (alerts.some((a) => a.key === 'overdue')) {
+      genericResourceStatus = 'overdue';
+    } else if (alerts.some((a) => a.key === 'subscription_expired')) {
+      genericResourceStatus = 'expired';
+    } else if (claudeRemainingPct <= 0) {
+      genericResourceStatus = 'exhausted';
+    } else if (claudeRemainingPct <= 20) {
+      genericResourceStatus = 'low';
+    } else {
+      genericResourceStatus = 'healthy';
+    }
+  } else {
+    genericResourceStatus = deriveResourceStatus(quotaMetrics, alerts, {
+      unsupported: genericUnsupported,
+      unlimited: Boolean(obj.quota_unlimited === true || obj.unlimited === true),
+      noWindow: Boolean(obj.quota && typeof obj.quota === 'object' && quotaMetrics.length === 0 && !genericUnsupported),
+    });
+  }
+  // Strictly prefer authoritative success timestamp `usage_updated_at` over legacy `quota_updated_at`.
+  const genericSuccessRaw = obj.usage_updated_at ?? obj.quota_updated_at;
+  const genericLastSuccessAt = normalizeEpochMs(genericSuccessRaw);
+  const genericLastAttemptAt =
+    normalizeEpochMs(obj.usage_last_attempt_at ?? errObj?.timestamp) ?? genericLastSuccessAt;
+  const genericQuotaPct =
+    claudeRemainingPct !== null
+      ? claudeRemainingPct
+      : quotaMetrics.find((m) => m.showProgress !== false)?.percentage ?? null;
+  const genericErrorMessage =
+    errObj?.message ||
+    (typeof obj.quota_query_last_error === 'string' && obj.quota_query_last_error.trim()
+      ? obj.quota_query_last_error.trim()
+      : null);
+  const genericErrorCode =
+    errObj && typeof errObj.code === 'string'
+      ? errObj.code
+      : authStatus === 'reauth_required'
+        ? 'AUTH_REQUIRED'
+        : null;
+  const quotaSnapshot = buildQuotaSnapshot({
+    authStatus,
+    resourceStatus: genericResourceStatus,
+    syncStatus,
+    remainingPercent: genericQuotaPct,
+    lastSuccessAt: genericLastSuccessAt,
+    lastAttemptAt: genericLastAttemptAt,
+    hasCachedData: quotaMetrics.length > 0,
+    isStale: Boolean(genericErrorMessage),
+    errorCode: genericErrorCode,
+    errorMessage: genericErrorMessage,
+  });
+
   return {
     id,
     platformId,
@@ -1066,10 +1287,11 @@ export function adaptGenericAccount(
     planTitle: pres?.planTitle,
     active: activeId === id,
     authStatus,
-    resourceStatus: deriveResourceStatus(quotaMetrics, alerts),
+    resourceStatus: genericResourceStatus,
     syncStatus,
+    quotaSnapshot,
     alerts,
-    quotaPct: quotaMetrics.find((m) => m.showProgress !== false)?.percentage ?? null,
+    quotaPct: genericQuotaPct,
     quotaMetrics,
     footerMeta: pres?.cycleText || pres?.sublineText || claudeApiBaseUrl || undefined,
     switchedAtText: formatTs(obj.last_switched_at ?? obj.last_used),
@@ -1077,7 +1299,7 @@ export function adaptGenericAccount(
       addedSource: claudeAddedSource || (typeof obj.auth_source === 'string' ? obj.auth_source : '账号中心'),
       createdAtText: formatTs(obj.created_at),
       lastSyncedAtText: formatTs(obj.updated_at ?? obj.last_used),
-      lastRefreshedAtText: formatTs(obj.quota_updated_at, true),
+      lastRefreshedAtText: formatTs(genericSuccessRaw, true),
       lastSwitchedAtText: formatTs(obj.last_switched_at ?? obj.last_used),
       lastError: errObj?.message || (typeof obj.quota_query_last_error === 'string' ? obj.quota_query_last_error : undefined),
     },

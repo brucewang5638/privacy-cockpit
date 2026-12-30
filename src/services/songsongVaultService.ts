@@ -1,6 +1,13 @@
 import { normalizeFingerprintPlatform } from './vault/vaultAccountPrivacySummary';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { quotaErrorText, quotaRefreshState, refreshVaultQuota, type QuotaRefreshMethods } from './vault/vaultQuotaRefresh';
+import {
+  applyRefreshOverlayToAccount,
+  notifyActiveAccountChanged,
+  quotaErrorText,
+  quotaRefreshState,
+  refreshVaultQuota,
+  type QuotaRefreshMethods,
+} from './vault/vaultQuotaRefresh';
 import type { PlatformId } from '../types/platform';
 import {
   applyAccountFingerprint,
@@ -477,12 +484,12 @@ export function useVaultAccounts(target: PlatformId | 'all') {
         .map((r) => adaptGenericAccount(pid, r, confirmedActiveId))
         .filter((x): x is UnifiedVaultAccount => x !== null)
         .map((row) => {
-          const syncOverride = refreshState[`${pid}:${row.id}`] ?? (state.error ? 'error' : undefined);
+          const runtime = refreshState[`${pid}:${row.id}`];
+          const overlaid = applyRefreshOverlayToAccount(row, runtime, state.error);
           return {
-            ...row,
+            ...overlaid,
             localIdentityStatus: localStatus,
             selectedInApp: Boolean(selectedId && selectedId === row.id),
-            ...(syncOverride ? { syncStatus: syncOverride } : {}),
           };
         });
     };
@@ -590,7 +597,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
       emitMascotBusy(`正在刷新「${item.label}」额度…`);
       try {
         const handle = STORE_MAP[item.platformId];
-        await refreshVaultQuota(item.platformId, item.id, handle?.getState(), () => {
+        const result = await refreshVaultQuota(item.platformId, item.id, handle?.getState(), () => {
           // 从平台重新取值，不能拿点击前的行或“刷新中”的展示状态判断成功。
           const state = handle?.getState();
           if (!state || state.error) return undefined;
@@ -598,6 +605,10 @@ export function useVaultAccounts(target: PlatformId | 'all') {
           return adaptGenericAccount(item.platformId, raw, state.currentAccountId ?? state.currentAccount?.id ?? null) ?? undefined;
         });
         setItems(readSnapshot());
+        // If user switched active account or a newer request superseded this one, keep quiet for the new context.
+        if (result.outcome === 'stale_discarded' || result.contextChanged) {
+          return;
+        }
         emitMascotFeedback('success', `「${item.label}」额度已更新`);
       } catch (err) {
         const message = quotaErrorText(item.platformId, err);
@@ -632,6 +643,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
         if (item.platformId === 'antigravity' || item.platformId === 'antigravity_ide') {
           await useAccountStore.getState().switchAccount(item.id, item.platformId);
         } else await switchAccount(item.id);
+        notifyActiveAccountChanged(item.platformId, item.id);
         if (isFlagshipActivePlatform(item.platformId)) {
           const refreshed = await refreshPlatformActiveAccount(item.platformId);
           const confirmed =

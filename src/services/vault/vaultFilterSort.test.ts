@@ -10,16 +10,34 @@ import {
 import type { UnifiedVaultAccount } from './vaultTypes';
 
 function makeAccount(overrides: Partial<UnifiedVaultAccount>): UnifiedVaultAccount {
+  const authStatus = overrides.authStatus ?? 'ok';
+  const resourceStatus = overrides.resourceStatus ?? 'healthy';
+  const syncStatus = overrides.syncStatus ?? 'ok';
+  const quotaPct = overrides.quotaPct !== undefined ? overrides.quotaPct : 50;
   return {
     id: 'id-1',
     platformId: 'codex',
     label: 'user@example.test',
     active: false,
-    authStatus: 'ok',
-    resourceStatus: 'healthy',
-    syncStatus: 'ok',
+    authStatus,
+    resourceStatus,
+    syncStatus,
+    quotaSnapshot: overrides.quotaSnapshot ?? {
+      authStatus,
+      resourceStatus,
+      refreshStatus: syncStatus === 'error' ? 'failed' : syncStatus === 'syncing' ? 'refreshing' : 'succeeded',
+      freshness: syncStatus === 'stale' || syncStatus === 'error' ? 'stale' : 'fresh',
+      source: syncStatus === 'stale' || syncStatus === 'error' ? 'cache' : 'live',
+      remainingPercent: quotaPct,
+      lastSuccessAt: 1_700_000_000_000,
+      lastAttemptAt: 1_700_000_000_000,
+      requestVersion: 0,
+      errorCode: null,
+      errorMessage: null,
+      hasCachedData: quotaPct !== null,
+    },
     alerts: [],
-    quotaPct: 50,
+    quotaPct,
     quotaMetrics: [],
     provenance: { addedSource: 'local' },
     extras: { tags: [], note: '', detailFields: [] },

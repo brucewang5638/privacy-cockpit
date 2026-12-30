@@ -92,6 +92,7 @@ export interface CodexAccount {
   egress_proxy_error?: string | null;
   egress_proxy_legacy_bound?: boolean;
   usage_updated_at?: number | null;
+  usage_last_attempt_at?: number | null;
   id: string;
   email: string;
   auth_mode?: string;
