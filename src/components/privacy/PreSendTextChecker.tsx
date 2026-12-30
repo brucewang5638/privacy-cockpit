@@ -14,10 +14,13 @@ import {
   DLP_ACTION_LABELS,
   DLP_TIER_META,
   SYNTHETIC_ERROR_LOG_SAMPLE,
-  removeSensitiveLines,
+  expandFindingLineNumbers,
+  formatLineRanges,
+  removeFindingsLines,
   scanSensitiveText,
   type DlpAction,
   type DlpCategoryId,
+  type DlpFinding,
 } from '../../services/privacyDlpService';
 import './PreSendTextChecker.css';
 
@@ -59,15 +62,14 @@ export function PreSendTextChecker({
   const hasBlockingRisk = activeFindings.some(
     (f) => f.action === 'block' || f.tier === 'critical' || f.tier === 'high',
   );
-  const sensitiveLineNumbers = useMemo(() => {
-    const nums = Array.from(new Set(activeFindings.map((f) => f.line)));
-    nums.sort((a, b) => a - b);
-    return nums;
-  }, [activeFindings]);
+  const sensitiveLineNumbers = useMemo(
+    () => expandFindingLineNumbers(activeFindings),
+    [activeFindings],
+  );
 
   const cleanedByLineRemoval = useMemo(
-    () => removeSensitiveLines(text, sensitiveLineNumbers),
-    [text, sensitiveLineNumbers],
+    () => removeFindingsLines(text, activeFindings),
+    [text, activeFindings],
   );
 
   const handleTextChange = (next: string) => {
@@ -90,8 +92,8 @@ export function PreSendTextChecker({
     }
   };
 
-  const handleRemoveSingleLine = (lineNum: number) => {
-    const next = removeSensitiveLines(text, [lineNum]);
+  const handleRemoveFinding = (finding: DlpFinding) => {
+    const next = removeFindingsLines(text, [finding]);
     handleTextChange(next);
   };
 
@@ -110,7 +112,7 @@ export function PreSendTextChecker({
     inputRef.current?.closest('section')?.scrollIntoView({ block: 'nearest' });
   }, [compact]);
 
-  const lineSummary = sensitiveLineNumbers.map((n) => `第 ${n} 行`).join('、');
+  const lineSummary = formatLineRanges(sensitiveLineNumbers);
 
   return (
     <section
@@ -269,10 +271,14 @@ export function PreSendTextChecker({
                 <button
                   type="button"
                   className="dt-btn"
-                  onClick={() => handleRemoveSingleLine(finding.line)}
+                  onClick={() => handleRemoveFinding(finding)}
                 >
                   <Trash2 size={12} aria-hidden="true" />
-                  <span>删掉第 {finding.line} 行</span>
+                  <span>
+                    {finding.endLine > finding.line
+                      ? `删掉第 ${finding.line}–${finding.endLine} 行`
+                      : `删掉第 ${finding.line} 行`}
+                  </span>
                 </button>
               </div>
             );
@@ -291,7 +297,11 @@ export function PreSendTextChecker({
                   <div key={`ev-${finding.id}`} className="pst-evidence-row">
                     <span className="pst-evidence-left">
                       <span className="dt-tag">{finding.categoryLabel}</span>
-                      <span>第 {finding.line} 行</span>
+                      <span>
+                        {finding.endLine > finding.line
+                          ? `第 ${finding.line}–${finding.endLine} 行`
+                          : `第 ${finding.line} 行`}
+                      </span>
                       <code className="dt-row-mono">{finding.maskedPreview}</code>
                     </span>
                     <span className="ps-card-meta">

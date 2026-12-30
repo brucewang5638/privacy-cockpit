@@ -74,6 +74,7 @@ export interface DlpFinding {
   tier: DlpRiskTier;
   action: DlpAction;
   line: number;
+  endLine: number;
   keyHint?: string;
   lineHeadline: string;
   remediationStep: string;
@@ -98,7 +99,8 @@ interface PatternRule {
 const RULES: PatternRule[] = [
   {
     categoryId: 'private_key',
-    regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    // Match both complete PEM private key blocks and truncated blocks missing END footer.
+    regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:\r?\n(?:[A-Za-z0-9+/=]{16,}|[A-Za-z0-9-]+:\s*\S+))*)/g,
     replacement: '[已脱敏:私钥内容]',
   },
   {
@@ -186,13 +188,18 @@ function extractSafeKeyHint(categoryId: DlpCategoryId, raw: string): string | un
 function buildRemediation(
   categoryId: DlpCategoryId,
   line: number,
+  endLine: number,
   keyHint?: string,
 ): { lineHeadline: string; remediationStep: string } {
+  const lineRange = endLine > line ? `第 ${line}–${endLine} 行` : `第 ${line} 行`;
   switch (categoryId) {
     case 'private_key':
       return {
-        lineHeadline: `第 ${line} 行可能包含私钥内容。`,
-        remediationStep: '请删掉私钥内容这一段，再发送。',
+        lineHeadline: `${lineRange}可能包含私钥内容。`,
+        remediationStep:
+          endLine > line
+            ? `请整段删掉 ${lineRange} 的私钥内容，再发送。`
+            : '请删掉私钥内容这一段，再发送。',
       };
     case 'api_key_jwt':
       return {
@@ -243,6 +250,45 @@ export function removeSensitiveLines(text: string, lineNumbers: number[]): strin
   return kept.join(hasCrlf ? '\r\n' : '\n');
 }
 
+export function expandFindingLineNumbers(findings: readonly Pick<DlpFinding, 'line' | 'endLine'>[]): number[] {
+  const nums = new Set<number>();
+  for (const f of findings) {
+    const start = Math.max(1, f.line);
+    const end = Math.max(start, f.endLine ?? start);
+    for (let line = start; line <= end; line += 1) {
+      nums.add(line);
+    }
+  }
+  return Array.from(nums).sort((a, b) => a - b);
+}
+
+export function removeFindingsLines(
+  text: string,
+  findings: readonly Pick<DlpFinding, 'line' | 'endLine'>[],
+): string {
+  return removeSensitiveLines(text, expandFindingLineNumbers(findings));
+}
+
+export function formatLineRanges(lineNumbers: readonly number[]): string {
+  if (lineNumbers.length === 0) return '';
+  const sorted = Array.from(new Set(lineNumbers)).sort((a, b) => a - b);
+  const ranges: string[] = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const cur = sorted[i];
+    if (cur === prev + 1) {
+      prev = cur;
+    } else {
+      ranges.push(start === prev ? `第 ${start} 行` : `第 ${start}–${prev} 行`);
+      start = cur;
+      prev = cur;
+    }
+  }
+  ranges.push(start === prev ? `第 ${start} 行` : `第 ${start}–${prev} 行`);
+  return ranges.join('、');
+}
+
 export function scanSensitiveText(
   text: string,
   actions: Record<DlpCategoryId, DlpAction> = DEFAULT_DLP_ACTIONS,
@@ -278,8 +324,14 @@ export function scanSensitiveText(
       const fp = quickFingerprint(rule.categoryId, matched);
       const ignored = allowSet.has(fp);
       const line = lineNumberAt(text, m.index);
+      const endLine = Math.max(line, lineNumberAt(text, m.index + Math.max(0, matched.length - 1)));
       const keyHint = extractSafeKeyHint(rule.categoryId, matched);
-      const { lineHeadline, remediationStep } = buildRemediation(rule.categoryId, line, keyHint);
+      const { lineHeadline, remediationStep } = buildRemediation(
+        rule.categoryId,
+        line,
+        endLine,
+        keyHint,
+      );
       findings.push({
         id: `${rule.categoryId}-${m.index}-${findings.length}`,
         fingerprint: fp,
@@ -288,6 +340,7 @@ export function scanSensitiveText(
         tier: meta.tier,
         action,
         line,
+        endLine,
         keyHint,
         lineHeadline,
         remediationStep,
