@@ -1078,7 +1078,7 @@ fn build_antigravity_display_info(lang: &str) -> AccountDisplayInfo {
                             quota.effective_now()
                         };
                         let window_lines = build_antigravity_summary_window_lines(lang, &effective_quota);
-                        if !window_lines.is_empty() {
+                        let mut lines = if !window_lines.is_empty() {
                             window_lines
                         } else {
                             let grouped_lines =
@@ -1088,7 +1088,17 @@ fn build_antigravity_display_info(lang: &str) -> AccountDisplayInfo {
                             } else {
                                 grouped_lines
                             }
+                        };
+                        if quota.quota_data_stale
+                            || quota.quota_summary_stale
+                            || account.quota_error.is_some()
+                        {
+                            lines = lines
+                                .into_iter()
+                                .map(|line| format!("{line}（缓存·未更新）"))
+                                .collect();
                         }
+                        lines
                     } else {
                         vec![get_text("loading", lang)]
                     };
@@ -1360,6 +1370,12 @@ fn build_codex_display_info(lang: &str) -> AccountDisplayInfo {
                     Some(&format_reset_time_from_ts(lang, quota.hourly_reset_time)),
                 ));
             }
+            if account.quota_error.is_some() {
+                lines = lines
+                    .into_iter()
+                    .map(|line| format!("{line}（缓存·未更新）"))
+                    .collect();
+            }
 
             lines
         } else {
@@ -1400,22 +1416,63 @@ fn is_claude_desktop_account(account: &crate::models::claude::ClaudeAccount) -> 
 
 #[cfg(not(target_os = "macos"))]
 fn build_claude_display_info(lang: &str, desktop: bool) -> AccountDisplayInfo {
+    use privacy_cockpit_core::account_identity::ActiveAccountStatus;
+    let state = if desktop {
+        crate::modules::active_account_resolver::resolve_claude_desktop_active_account()
+    } else {
+        crate::modules::active_account_resolver::resolve_claude_code_active_account()
+    };
     let accounts = crate::modules::claude_account::list_accounts()
         .into_iter()
         .filter(|account| is_claude_desktop_account(account) == desktop)
         .collect::<Vec<_>>();
-    let current_platform = if desktop {
-        "claude_desktop_account"
-    } else {
-        "claude_code_account"
+    let account = match state.local_config.status {
+        ActiveAccountStatus::Confirmed => state
+            .local_config
+            .account_id
+            .as_deref()
+            .and_then(|id| accounts.iter().find(|item| item.id == id).cloned()),
+        ActiveAccountStatus::Unmanaged => {
+            let hint = state
+                .local_config
+                .display_hint
+                .unwrap_or_else(|| "未纳管账号".to_string());
+            return AccountDisplayInfo {
+                account: format!("📧 本机登录未纳管（{hint}）"),
+                quota_lines: vec!["未知".to_string()],
+            };
+        }
+        ActiveAccountStatus::Conflict => {
+            return AccountDisplayInfo {
+                account: "📧 账号身份冲突（待核对）".to_string(),
+                quota_lines: vec!["未知".to_string()],
+            };
+        }
+        ActiveAccountStatus::ReadError => {
+            return AccountDisplayInfo {
+                account: "📧 本机登录读取失败".to_string(),
+                quota_lines: vec!["未知".to_string()],
+            };
+        }
+        ActiveAccountStatus::Unsupported => {
+            // Claude Desktop session is OS-encrypted; never spoof selection as verified local login.
+            let selected_label = state
+                .selected_account_id
+                .as_deref()
+                .and_then(|id| accounts.iter().find(|item| item.id == id))
+                .map(|item| format!("📧 {}（上次选择，未核对本机）", item.email))
+                .unwrap_or_else(|| "📧 本机身份暂无法自动核对".to_string());
+            return AccountDisplayInfo {
+                account: selected_label,
+                quota_lines: vec!["未知".to_string()],
+            };
+        }
+        _ => None,
     };
-    let Some(account) = crate::modules::claude_account::resolve_current_account_for_platform(
-        current_platform,
-        &accounts,
-    ) else {
+    let Some(account) = account else {
         return AccountDisplayInfo {
             account: format!("📧 {}", get_text("not_logged_in", lang)),
-            quota_lines: vec!["—".to_string()],
+            quota_lines: vec!["未知".to_string()],
         };
     };
 
@@ -1443,17 +1500,30 @@ fn build_claude_display_info(lang: &str, desktop: bool) -> AccountDisplayInfo {
         } else {
             seven_day
         };
-        quota_lines.push(format_quota_line(
-            lang,
-            &get_text("claude_current_session", lang),
-            &format_percent_text(five_display),
-            Some(&format_reset_time_from_ts(lang, quota.five_hour_reset_time)),
+        let stale_suffix = if account.quota_error.is_some() {
+            "（缓存·未更新）"
+        } else {
+            ""
+        };
+        quota_lines.push(format!(
+            "{}{}",
+            format_quota_line(
+                lang,
+                &get_text("claude_current_session", lang),
+                &format_percent_text(five_display),
+                Some(&format_reset_time_from_ts(lang, quota.five_hour_reset_time)),
+            ),
+            stale_suffix
         ));
-        quota_lines.push(format_quota_line(
-            lang,
-            &get_text("claude_current_week_all_models", lang),
-            &format_percent_text(seven_display),
-            Some(&format_reset_time_from_ts(lang, quota.seven_day_reset_time)),
+        quota_lines.push(format!(
+            "{}{}",
+            format_quota_line(
+                lang,
+                &get_text("claude_current_week_all_models", lang),
+                &format_percent_text(seven_display),
+                Some(&format_reset_time_from_ts(lang, quota.seven_day_reset_time)),
+            ),
+            stale_suffix
         ));
     } else if let Some(error) = &account.quota_error {
         quota_lines.push(error.message.clone());

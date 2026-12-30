@@ -58,6 +58,7 @@ fn save_oauth_quota_result(account: &ClaudeAccount) -> Result<ClaudeAccount, Str
         current.claude_usage_raw = account.claude_usage_raw.clone();
         current.quota_error = account.quota_error.clone();
         current.usage_updated_at = account.usage_updated_at;
+        current.usage_last_attempt_at = account.usage_last_attempt_at;
         current.status = account.status.clone();
         current.status_reason = account.status_reason.clone();
         Ok(())

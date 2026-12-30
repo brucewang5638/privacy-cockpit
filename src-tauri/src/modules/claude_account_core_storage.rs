@@ -625,6 +625,9 @@ fn merge_desktop_account_fields(base: &ClaudeAccount, incoming: &ClaudeAccount) 
     if incoming.usage_updated_at.is_some() {
         merged.usage_updated_at = incoming.usage_updated_at;
     }
+    if incoming.usage_last_attempt_at.is_some() {
+        merged.usage_last_attempt_at = incoming.usage_last_attempt_at;
+    }
     merged.quota_error = incoming.quota_error.clone();
     merged.status = incoming.status.clone();
     merged.status_reason = incoming.status_reason.clone();

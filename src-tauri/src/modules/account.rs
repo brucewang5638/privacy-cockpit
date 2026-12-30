@@ -1190,7 +1190,8 @@ fn save_account_quota(mut account: Account, mut quota: QuotaData) -> Result<(), 
                         (!existing_quota.quota_summary_stale).then_some(existing_quota.last_updated)
                     });
                 account.update_quota(merged_quota);
-                account.usage_updated_at = Some(chrono::Utc::now().timestamp());
+                // Retaining cached models due to empty response must NOT advance success time `usage_updated_at`.
+                account.usage_last_attempt_at = Some(chrono::Utc::now().timestamp());
                 save_account(&account)?;
                 return Ok(());
             }
@@ -1208,7 +1209,9 @@ fn save_account_quota(mut account: Account, mut quota: QuotaData) -> Result<(), 
         }
     }
     account.update_quota(quota);
-    account.usage_updated_at = Some(chrono::Utc::now().timestamp());
+    let now_s = chrono::Utc::now().timestamp();
+    account.usage_updated_at = Some(now_s);
+    account.usage_last_attempt_at = Some(now_s);
     save_account(&account)?;
     if cli_usage {
         cli_tier::schedule(&account);

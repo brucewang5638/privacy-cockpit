@@ -249,10 +249,12 @@ pub(crate) fn save_provider_usage_snapshot(
         serde_json::Value::Object(raw) => Some(raw),
         _ => None,
     }).unwrap_or_default();
+    let attempt_ts = chrono::Utc::now().timestamp();
+    current.usage_last_attempt_at = Some(attempt_ts);
     if let Some(summary) = summary {
         raw.insert("provider_usage".into(), summary);
         raw.remove("provider_usage_query_failed");
-        current.usage_updated_at = Some(chrono::Utc::now().timestamp());
+        current.usage_updated_at = Some(attempt_ts);
         current.quota_error = None;
     } else {
         raw.insert("provider_usage_query_failed".into(), true.into());
@@ -297,6 +299,7 @@ pub(crate) fn save_refreshed_quota(
     current.replace_quota_preserving_team_history(quota, now);
     current.quota_error = None;
     current.usage_updated_at = Some(now);
+    current.usage_last_attempt_at = Some(now);
     if plan_type.is_some() && current.plan_type == original.plan_type {
         current.plan_type = plan_type;
     }
@@ -405,6 +408,7 @@ pub(crate) fn save_quota_sync_failure(
     {
         return Ok(());
     }
+    current.usage_last_attempt_at = Some(chrono::Utc::now().timestamp());
     if crate::modules::codex_quota::write_quota_error(&mut current, message) {
         save_account_with_tombstone_guard(&current)?;
         remember_quota_commit(&current, query_started);

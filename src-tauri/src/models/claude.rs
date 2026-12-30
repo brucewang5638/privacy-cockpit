@@ -43,6 +43,9 @@ pub struct ClaudeAccount {
     pub quota_error: Option<ClaudeQuotaErrorInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_updated_at: Option<i64>,
+    /// Last quota query attempt timestamp (ms); updated on both success and failure without advancing `usage_updated_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_last_attempt_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

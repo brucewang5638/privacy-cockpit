@@ -388,6 +388,9 @@ pub struct CodexAccount {
     pub quota_error: Option<CodexQuotaErrorInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_updated_at: Option<i64>,
+    /// Last quota query attempt timestamp (seconds); updated on both success and failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_last_attempt_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription_query_last_attempt_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -842,6 +845,7 @@ impl CodexAccount {
             team_quota_history: None,
             quota_error: None,
             usage_updated_at: None,
+            usage_last_attempt_at: None,
             subscription_query_last_attempt_at: None,
             subscription_query_last_success_at: None,
             subscription_query_next_retry_at: None,

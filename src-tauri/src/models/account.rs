@@ -65,6 +65,9 @@ pub struct Account {
     pub(crate) agy_plan_checked_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_updated_at: Option<i64>,
+    /// Last quota query attempt timestamp (seconds); updated on both success and failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_last_attempt_at: Option<i64>,
     pub created_at: i64,
     pub last_used: i64,
     /// Last successful credential switch; absent for historical/imported accounts.
@@ -108,6 +111,7 @@ impl Account {
             direct_quota: false,
             agy_plan_checked_at: None,
             usage_updated_at: None,
+            usage_last_attempt_at: None,
             created_at: now,
             last_used: now,
             storage_generation: Some(uuid::Uuid::new_v4().to_string()),

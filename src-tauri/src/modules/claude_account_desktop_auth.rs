@@ -536,6 +536,7 @@ fn import_desktop_profile_snapshot(
         quota: None,
         quota_error: None,
         usage_updated_at: None,
+        usage_last_attempt_at: None,
         status: None,
         status_reason: None,
         api_key: None,
@@ -2251,7 +2252,9 @@ fn apply_desktop_web_profile(account: &mut ClaudeAccount, profile: &Value) -> bo
         // 仅存瘦身后的 webProfile，避免 bootstrapAppStart 中的 statsig / feature flags
         // / system_prompts 等数 MB 包体颍到账号文件与导出 JSON。
         account.claude_usage_raw = Some(slim_web_profile_for_storage(profile));
-        account.usage_updated_at = Some(now_ts_ms());
+        let now_ms = now_ts_ms();
+        account.usage_updated_at = Some(now_ms);
+        account.usage_last_attempt_at = Some(now_ms);
         applied = true;
     } else {
         // 额度未识别时输出诊断信息，便于定位是接口失败还是字段结构不识别。
@@ -3248,7 +3251,7 @@ pub async fn refresh_account_quota(account_id: &str) -> Result<ClaudeAccount, St
                 },
                 timestamp: now_ts(),
             });
-            account.usage_updated_at = Some(now_ts_ms());
+            account.usage_last_attempt_at = Some(now_ts_ms());
             return save_account_and_index(account);
         }
         if account.auth_mode == ClaudeAuthMode::DesktopOAuth {
@@ -3268,6 +3271,7 @@ pub async fn refresh_account_quota(account_id: &str) -> Result<ClaudeAccount, St
                         if web_quota_available {
                             account.quota_error = None;
                         } else if let Some(message) = usage_error {
+                            account.usage_last_attempt_at = Some(now_ts_ms());
                             set_desktop_usage_error(
                                 &mut account,
                                 desktop_web_usage_error_code(&web_profile),
@@ -3281,6 +3285,7 @@ pub async fn refresh_account_quota(account_id: &str) -> Result<ClaudeAccount, St
                             desktop_web_profile_error_message(&web_profile).unwrap_or_else(|| {
                                 "Claude 资料接口未返回邮箱、头像或套餐字段。".to_string()
                             });
+                        account.usage_last_attempt_at = Some(now_ts_ms());
                         account.quota_error = Some(ClaudeQuotaErrorInfo {
                             code: Some("desktop_profile_failed".to_string()),
                             message: message.clone(),
@@ -3294,6 +3299,7 @@ pub async fn refresh_account_quota(account_id: &str) -> Result<ClaudeAccount, St
                         "[Claude] 刷新账号资料失败: account_id={}, error={}",
                         account_id, error
                     ));
+                    account.usage_last_attempt_at = Some(now_ts_ms());
                     let message = format!("Claude 资料刷新失败: {}", error);
                     if local_profile_applied || desktop_account_has_real_profile_data(&account) {
                         set_desktop_usage_error(&mut account, DESKTOP_USAGE_FAILED_CODE, message);
@@ -3379,7 +3385,7 @@ pub async fn refresh_account_quota(account_id: &str) -> Result<ClaudeAccount, St
                         message: error,
                         timestamp: now_ts(),
                     });
-                    account.usage_updated_at = Some(now_ts_ms());
+                    account.usage_last_attempt_at = Some(now_ts_ms());
                     return save_oauth_quota_result(&account);
                 }
             }
@@ -3391,15 +3397,17 @@ pub async fn refresh_account_quota(account_id: &str) -> Result<ClaudeAccount, St
                 message: "Claude 账号缺少 accessToken".to_string(),
                 timestamp: now_ts(),
             });
-            account.usage_updated_at = Some(now_ts_ms());
+            account.usage_last_attempt_at = Some(now_ts_ms());
             return save_oauth_quota_result(&account);
         };
 
         match request_usage(&access_token).await {
             Ok(usage) => {
+                let now_ms = now_ts_ms();
                 account.quota = Some(usage_to_quota(&usage));
                 account.claude_usage_raw = Some(usage);
-                account.usage_updated_at = Some(now_ts_ms());
+                account.usage_updated_at = Some(now_ms);
+                account.usage_last_attempt_at = Some(now_ms);
                 account.quota_error = None;
                 account.status = None;
                 account.status_reason = None;
@@ -3414,7 +3422,7 @@ pub async fn refresh_account_quota(account_id: &str) -> Result<ClaudeAccount, St
                     message: error,
                     timestamp: now_ts(),
                 });
-                account.usage_updated_at = Some(now_ts_ms());
+                account.usage_last_attempt_at = Some(now_ts_ms());
             }
         }
         let account = save_oauth_quota_result(&account)?;
@@ -3490,5 +3498,37 @@ mod desktop_session_status_tests {
         assert_eq!(code(&account), Some(DESKTOP_SESSION_INVALID_CODE));
         set_desktop_usage_error(&mut account, DESKTOP_USAGE_FAILED_CODE, "offline".into());
         assert_eq!(code(&account), Some(DESKTOP_SESSION_INVALID_CODE));
+    }
+
+    #[test]
+    fn failed_attempt_preserves_usage_updated_at_and_cached_quota() {
+        let mut acc = account();
+        let initial_success_ms = 1_700_000_000_000;
+        let attempt_ms = 1_700_000_060_000;
+        acc.usage_updated_at = Some(initial_success_ms);
+        acc.usage_last_attempt_at = Some(initial_success_ms);
+        acc.quota = Some(crate::models::claude::ClaudeQuota {
+            five_hour_percentage: 25,
+            five_hour_reset_time: None,
+            seven_day_percentage: 40,
+            seven_day_reset_time: None,
+            seven_day_sonnet_percentage: None,
+            seven_day_sonnet_reset_time: None,
+            extra_usage_percentage: None,
+            extra_usage_reset_time: None,
+            extra_usage_used_cents: None,
+            extra_usage_limit_cents: None,
+            raw_data: None,
+        });
+
+        acc.usage_last_attempt_at = Some(attempt_ms);
+        set_desktop_usage_error(&mut acc, DESKTOP_USAGE_FAILED_CODE, "network down".into());
+        assert_eq!(acc.usage_updated_at, Some(initial_success_ms));
+        assert_eq!(acc.usage_last_attempt_at, Some(attempt_ms));
+        assert!(acc.quota.is_some());
+
+        let json = serde_json::to_value(&acc).expect("serialize");
+        assert_eq!(json["usage_updated_at"], initial_success_ms);
+        assert_eq!(json["usage_last_attempt_at"], attempt_ms);
     }
 }

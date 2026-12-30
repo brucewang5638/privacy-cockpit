@@ -517,6 +517,7 @@ fn derive_account_from_snapshots(
         quota: None,
         quota_error: None,
         usage_updated_at: None,
+        usage_last_attempt_at: None,
         status: None,
         status_reason: None,
         api_key: None,
@@ -650,6 +651,7 @@ pub fn import_api_key(
         quota: None,
         quota_error: None,
         usage_updated_at: None,
+        usage_last_attempt_at: None,
         status: None,
         status_reason: None,
         api_key: None,
@@ -706,6 +708,7 @@ pub fn import_api_key(
     account.quota = None;
     account.quota_error = None;
     account.usage_updated_at = None;
+    account.usage_last_attempt_at = None;
     account.status = None;
     account.status_reason = None;
     account.api_key = Some(api_key.clone());
@@ -945,6 +948,7 @@ fn save_desktop_gateway(
         quota: None,
         quota_error: None,
         usage_updated_at: None,
+        usage_last_attempt_at: None,
         status: None,
         status_reason: None,
         api_key: None,
@@ -988,6 +992,7 @@ fn save_desktop_gateway(
     account.quota = None;
     account.quota_error = None;
     account.usage_updated_at = None;
+    account.usage_last_attempt_at = None;
     account.status = None;
     account.status_reason = None;
     account.api_key = Some(api_key.clone());
