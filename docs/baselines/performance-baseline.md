@@ -61,6 +61,6 @@
 |---|---|---|
 | 冷启动首屏可操作时间（TTFI） | 未实测 | 启动 Release 构建并记录窗口呈现到首个可点击状态耗时 |
 | 真实 15GB 上下文目录切号耗时与磁盘 IO | 未实测 | 在真实大上下文目录执行切号，记录前后文件复制量（目标零复制） |
-| 使用画像 JSONL 索引扫描（`profiling_index_m1`） | 未实测 | 单独运行 `cargo test --manifest-path src-tauri/Cargo.toml --test profiling_index_m1` |
+| 使用画像 JSONL 索引扫描（`profiling_index_m1`） | 本地集成测试已通过（28 passed / 0 failed / 2 ignored，执行耗时 **0.75s**；编译含文件锁等待 14m48s） | 2 个真实本机目录/30 会话基准用例（`audit_30_real_sessions_ground_truth`、`bench_real_local_dirs`）为 `#[ignore]`，待真机数据采样 |
 | 数据管理 500+ 真实会话首屏渲染与滚动帧率 | 未实测 | DevTools Performance 面板录帧 |
 | 松松待机空闲 CPU / 内存占用 | 未实测 | 任务管理器/Performance Monitor 静置 10 分钟采样 |
