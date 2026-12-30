@@ -377,7 +377,7 @@ mod tests {
             "last_check_time": 123,
             "check_interval_hours": 24,
             "auto_install": false,
-            "last_run_version": "1.7.1",
+            "last_run_version": "0.1.0",
             "remind_on_update": false,
             "skipped_version": ""
         }"#;
@@ -398,9 +398,9 @@ mod tests {
             "last_check_time": 123,
             "check_interval_hours": 1,
             "auto_install": false,
-            "last_run_version": "1.7.1",
+            "last_run_version": "0.1.0",
             "remind_on_update": false,
-            "skipped_version": "1.7.2",
+            "skipped_version": "0.1.1",
             "settings_version": 1
         }"#;
         let mut settings: UpdateSettings = serde_json::from_str(raw).unwrap();
@@ -408,6 +408,6 @@ mod tests {
         assert!(!settings.auto_check);
         assert!(!settings.auto_install);
         assert!(!settings.remind_on_update);
-        assert_eq!(settings.skipped_version, "1.7.2");
+        assert_eq!(settings.skipped_version, "0.1.1");
     }
 }

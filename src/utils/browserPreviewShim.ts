@@ -19,7 +19,7 @@ interface ShimWindow extends Record<string, unknown> {
 }
 
 function handleShimInvoke(cmd: string): unknown {
-  if (cmd === 'plugin:app|version') return '1.7.1-privacy-preview';
+  if (cmd === 'plugin:app|version') return '0.1.0-privacy-preview';
   if (cmd === 'plugin:event|listen') return 0;
   if (cmd === 'plugin:event|unlisten' || cmd === 'plugin:event|emit' || cmd === 'plugin:event|emit_to') {
     return null;

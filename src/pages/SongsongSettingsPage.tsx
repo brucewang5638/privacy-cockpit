@@ -76,7 +76,7 @@ export function SongsongSettingsPage({
   const [quiet, setQuiet] = useState<boolean>(getMascotQuiet);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
-  const [appVersion, setAppVersion] = useState('1.7.1');
+  const [appVersion, setAppVersion] = useState('0.1.0');
   const [updateSettings, setUpdateSettings] = useState<UpdateSettingsState>(DEFAULT_UPDATE_SETTINGS);
   const [updateSaving, setUpdateSaving] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
