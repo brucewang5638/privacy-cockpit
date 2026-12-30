@@ -79,9 +79,6 @@ import { useMinimaxCodeAccountStore } from './stores/useMinimaxCodeAccountStore'
 import { useGeminiAccountStore } from './stores/useGeminiAccountStore';
 import { useZedAccountStore } from './stores/useZedAccountStore';
 import { antigravityAppPathTarget, getAntigravityRuntimeTarget, normalizeAntigravityRuntimeTarget, resolveAntigravityStartupTarget, setAntigravityRuntimeTarget } from './utils/antigravityRuntimeTarget';
-import { useTopRightAdStore } from './stores/useTopRightAdStore';
-import { useSponsorStore } from './stores/useSponsorStore';
-import { useRemoteConfigStore } from './stores/useRemoteConfigStore';
 import type { UpdateCheckResult, UpdateInfo } from './components/UpdateNotification';
 import type {
   VersionJumpInfo, UpdateCheckSource,
@@ -353,8 +350,6 @@ function getTraeAppPath(config: GeneralConfig, app: TraePlatformApp): string {
   }
 }
 
-const TOP_RIGHT_AD_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
-const REMOTE_CONFIG_FALLBACK_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
 const EXTERNAL_IMPORT_DEDUPE_WINDOW_MS = 30 * 1000;
 
 type WakeupHistoryRecord = {
@@ -794,16 +789,6 @@ function MainApp() {
   const updatePromptPolicyRef = useRef(new UpdatePromptPolicy());
   const externalImportHandledAtRef = useRef<Map<string, number>>(new Map());
   const { showModal, closeModal } = useGlobalModal();
-  const fetchTopRightAdState = useTopRightAdStore((state) => state.fetchState);
-  const forceRefreshTopRightAdState = useTopRightAdStore((state) => state.forceRefreshState);
-  const sponsorModuleState = useSponsorStore((state) => state.state);
-  const fetchSponsorModuleState = useSponsorStore((state) => state.fetchState);
-  const sponsorModuleInitialized = useSponsorStore((state) => state.initialized);
-  const fetchRemoteConfigState = useRemoteConfigStore((state) => state.fetchState);
-  const sponsorEntryVisible = Boolean(sponsorModuleState.sponsorModule);
-  const [, setTopRightAdVisible] = useState(true);
-  const topRightAdVisibleRef = useRef<boolean | null>(null);
-  void sponsorEntryVisible;
   const trayRefreshInFlightRef = useRef(false);
   const openBreakout = useCallback(() => {
     setHasBreakoutSession(true);
@@ -1086,119 +1071,6 @@ function MainApp() {
       }
     };
   }, []);
-
-  useEffect(() => {
-    void fetchTopRightAdState();
-  }, [fetchTopRightAdState]);
-
-  useEffect(() => {
-    let disposed = false;
-
-    let latestRead = 0;
-    const loadTopRightAdVisible = async (event?: Event) => {
-      const request = ++latestRead;
-      try {
-        const config = await readMainWindowPreferences(event);
-        if (disposed || request !== latestRead) {
-          return;
-        }
-        const nextVisible = config.top_right_ad_visible ?? true;
-        const previousVisible = topRightAdVisibleRef.current;
-        topRightAdVisibleRef.current = nextVisible;
-        setTopRightAdVisible(nextVisible);
-        if (previousVisible === false && nextVisible) {
-          void forceRefreshTopRightAdState();
-        }
-      } catch (error) {
-        if (disposed || request !== latestRead) {
-          return;
-        }
-        console.error('Failed to load top-right ad visibility config:', error);
-      }
-    };
-
-    void loadTopRightAdVisible();
-    window.addEventListener('config-updated', loadTopRightAdVisible);
-    return () => {
-      disposed = true;
-      window.removeEventListener('config-updated', loadTopRightAdVisible);
-    };
-  }, [forceRefreshTopRightAdState]);
-
-  useEffect(() => {
-    void fetchSponsorModuleState();
-  }, [fetchSponsorModuleState]);
-
-  useEffect(() => {
-    let disposed = false;
-    let timer: number | null = null;
-
-    const scheduleNextRefresh = (delayMs: number) => {
-      if (disposed) return;
-      const normalizedDelay = Number.isFinite(delayMs) && delayMs >= 60_000
-        ? delayMs
-        : REMOTE_CONFIG_FALLBACK_REFRESH_INTERVAL_MS;
-      timer = window.setTimeout(() => {
-        void refresh(false);
-      }, normalizedDelay);
-    };
-
-    const refresh = async (force: boolean) => {
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
-      }
-      const state = await fetchRemoteConfigState(force);
-      scheduleNextRefresh(state.refreshIntervalMs);
-    };
-
-    void refresh(true);
-
-    return () => {
-      disposed = true;
-      if (timer !== null) {
-        window.clearTimeout(timer);
-      }
-    };
-  }, [fetchRemoteConfigState]);
-
-  useEffect(() => {
-    const intervalId = window.setInterval(() => {
-      void fetchTopRightAdState();
-      void fetchSponsorModuleState();
-    }, TOP_RIGHT_AD_REFRESH_INTERVAL_MS);
-    return () => {
-      window.clearInterval(intervalId);
-    };
-  }, [fetchSponsorModuleState, fetchTopRightAdState]);
-
-  useEffect(() => {
-    const handleLanguageChanged = () => {
-      void fetchTopRightAdState();
-      void fetchSponsorModuleState();
-    };
-    window.addEventListener('general-language-updated', handleLanguageChanged);
-    return () => {
-      window.removeEventListener('general-language-updated', handleLanguageChanged);
-    };
-  }, [fetchSponsorModuleState, fetchTopRightAdState]);
-
-  useEffect(() => {
-    const handleSponsorRoutesUpdated = () => {
-      void useCodexAccountStore.getState().fetchAccounts();
-      void useClaudeAccountStore.getState().fetchAccounts();
-    };
-    window.addEventListener('sponsor-routes-updated', handleSponsorRoutesUpdated);
-    return () => {
-      window.removeEventListener('sponsor-routes-updated', handleSponsorRoutesUpdated);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (sponsorModuleInitialized && page === 'api-relay' && !sponsorEntryVisible) {
-      setCurrentPage('dashboard');
-    }
-  }, [page, sponsorEntryVisible, sponsorModuleInitialized]);
 
   const openUpdateNotificationDetails = useCallback((source: UpdateCheckSource = 'manual') => {
     if (source === 'manual') updatePromptPolicyRef.current.openManual();
