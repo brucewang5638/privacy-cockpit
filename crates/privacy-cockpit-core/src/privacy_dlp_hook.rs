@@ -415,8 +415,27 @@ pub fn powershell_hook_script_content() -> &'static str {
 # NEVER writes raw prompt text to disk or logs.
 $ErrorActionPreference = 'Stop'
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-[Console]::InputEncoding = $utf8NoBom
-[Console]::OutputEncoding = $utf8NoBom
+try {
+    [Console]::InputEncoding = $utf8NoBom
+    [Console]::OutputEncoding = $utf8NoBom
+} catch {
+    # Non-console / redirected CI runners may not expose mutable console code pages.
+}
+$stderrWriter = $null
+try {
+    $stderrWriter = [System.IO.StreamWriter]::new([Console]::OpenStandardError(), $utf8NoBom)
+    $stderrWriter.AutoFlush = $true
+} catch {
+    $stderrWriter = $null
+}
+
+function Write-Utf8Stderr([string]$Line) {
+    if ($null -ne $stderrWriter) {
+        $stderrWriter.WriteLine($Line)
+    } else {
+        [Console]::Error.WriteLine($Line)
+    }
+}
 
 function Get-DlpFingerprint([string]$Category, [string]$Value) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -586,10 +605,11 @@ try {
                 $lineNum = Get-LineNumber $prompt $m.Index
                 $keyHint = Get-SafeKeyHint $r.name $token
                 $guidance = Get-RuleGuidance $r.name $keyHint
-                [Console]::Error.WriteLine("[Songsong DLP] 这条消息已被拦下（规则: $($r.name)）")
-                [Console]::Error.WriteLine("第 $lineNum 行可能包含$($guidance.desc)。")
-                [Console]::Error.WriteLine($guidance.step)
-                [Console]::Error.WriteLine("保留错误码和出错位置，AI 仍然能帮你排查问题。")
+                Write-Utf8Stderr "[Songsong DLP] 这条消息已被拦下（规则: $($r.name)）"
+                Write-Utf8Stderr "第 $lineNum 行可能包含$($guidance.desc)。"
+                Write-Utf8Stderr $guidance.step
+                Write-Utf8Stderr "保留错误码和出错位置，AI 仍然能帮你排查问题。"
+                if ($null -ne $stderrWriter) { $stderrWriter.Dispose() }
                 exit 2
             }
             $warnLine = Get-LineNumber $prompt $m.Index
@@ -600,16 +620,19 @@ try {
         }
     }
     if ($warnings.Count -gt 0) {
-        [Console]::Error.WriteLine("[Songsong DLP] Warning (prompt sent unmodified): matched rule(s): $($warnings -join ', ').")
+        Write-Utf8Stderr "[Songsong DLP] Warning (prompt sent unmodified): matched rule(s): $($warnings -join ', ')."
     }
+    if ($null -ne $stderrWriter) { $stderrWriter.Dispose() }
     exit 0
 } catch {
     $errType = $_.Exception.GetType().Name
     if ($Mode -eq 'enhanced') {
-        [Console]::Error.WriteLine("[Songsong DLP] Blocked (fail-closed): hook parse or runtime error ($errType).")
+        Write-Utf8Stderr "[Songsong DLP] Blocked (fail-closed): hook parse or runtime error ($errType)."
+        if ($null -ne $stderrWriter) { $stderrWriter.Dispose() }
         exit 2
     }
-    [Console]::Error.WriteLine("[Songsong DLP] Warning: hook parse or runtime error ($errType).")
+    Write-Utf8Stderr "[Songsong DLP] Warning: hook parse or runtime error ($errType)."
+    if ($null -ne $stderrWriter) { $stderrWriter.Dispose() }
     exit 1
 }
 "#
@@ -808,7 +831,7 @@ pub fn build_hook_command(hook_dir: &Path, mode: &str) -> String {
     let norm_mode = normalize_hook_mode(mode);
     let script_path = hook_dir.join(HOOK_SCRIPT_NAME);
     format!(
-        "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" -Mode {}",
+        "powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" -Mode {}",
         script_path.display(),
         norm_mode
     )
@@ -1172,6 +1195,7 @@ pub fn execute_hook_selftest(
     let norm_mode = normalize_hook_mode(mode);
     let mut cmd = Command::new("powershell.exe");
     cmd.args([
+        "-NoLogo",
         "-NoProfile",
         "-NonInteractive",
         "-ExecutionPolicy",
@@ -1182,7 +1206,7 @@ pub fn execute_hook_selftest(
         norm_mode,
     ])
     .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
+    .stdout(Stdio::null())
     .stderr(Stdio::piped());
 
     #[cfg(target_os = "windows")]
@@ -1195,6 +1219,15 @@ pub fn execute_hook_selftest(
         .spawn()
         .map_err(|e| format!("Failed to spawn hook process: {e}"))?;
 
+    // Drain stderr on a dedicated thread so a full pipe buffer can never deadlock child exit.
+    let stderr_handle = child.stderr.take().map(|mut err_pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = err_pipe.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    });
+
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(payload_json.as_bytes());
     }
@@ -1204,10 +1237,9 @@ pub fn execute_hook_selftest(
         match child.try_wait() {
             Ok(Some(status)) => {
                 let code = status.code();
-                let mut stderr_text = String::new();
-                if let Some(mut err_pipe) = child.stderr.take() {
-                    let _ = err_pipe.read_to_string(&mut stderr_text);
-                }
+                let stderr_text = stderr_handle
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
                 let stderr_trimmed = stderr_text.trim();
                 let message = match code {
                     Some(0) => {
@@ -1243,6 +1275,9 @@ pub fn execute_hook_selftest(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
                     return Ok(HookSelfTestResult {
                         blocked: false,
                         timed_out: true,
@@ -1262,6 +1297,11 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use tempfile::tempdir;
+
+    // Serialize real powershell.exe launches inside unit tests so low-core CI
+    // runners do not hit .NET Framework cold-start contention and time out.
+    #[cfg(target_os = "windows")]
+    static PS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn dlp_scanner_detects_and_masks_synthetic_secrets() {
@@ -1373,6 +1413,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn powershell_hook_respects_standard_vs_enhanced_fail_closed_and_health() {
+        let _guard = PS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().expect("tempdir");
         let claude_cfg = dir.path().join("claude_settings.json");
         let codex_hooks = dir.path().join("codex_hooks.json");
@@ -1410,6 +1451,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn powershell_hook_honors_category_off_and_allowlist_expiry() {
+        let _guard = PS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().expect("tempdir");
         let res = install_prompt_hooks_to(dir.path(), "standard", None, None).expect("install");
         let script = PathBuf::from(&res.hook_script_path);
@@ -1475,6 +1517,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn powershell_hook_reports_line_number_and_safe_key_without_leaking_secret() {
+        let _guard = PS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().expect("tempdir");
         let res = install_prompt_hooks_to(dir.path(), "standard", None, None).expect("install");
         let script = PathBuf::from(&res.hook_script_path);
@@ -1495,6 +1538,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn hook_selftest_handles_timeout_gracefully() {
+        let _guard = PS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().expect("tempdir");
         let slow = dir.path().join("slow.ps1");
         fs::write(&slow, "Start-Sleep -Seconds 5; exit 0").expect("write slow script");
