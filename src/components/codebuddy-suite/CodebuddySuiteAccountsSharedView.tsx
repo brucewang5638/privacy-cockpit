@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { AccountRemovalDialog } from '../platform/AccountRemovalDialog';
 import { DialogFrame } from '../DialogFrame';
 import { CardCommands } from '../workspace/features/CardCommands';
@@ -460,7 +461,7 @@ export function CodebuddySuiteAccountsSharedView<
       setSyncMessage(accountSync.successMessage(t, count));
       setTimeout(() => setSyncMessage(null), 3000);
     } catch (err) {
-      setSyncMessage(accountSync.failedMessage(t, String(err)));
+      setSyncMessage(accountSync.failedMessage(t, displayError(err)));
     } finally {
       setSyncing(false);
     }

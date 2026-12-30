@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { SessionNavigator } from '../workspace/features/SessionNavigator';
 import { useTranslation } from 'react-i18next';
@@ -179,7 +180,7 @@ export function CodebuddySessionManager({ platform, accounts = [] }: Props) {
         if (result.warnings.length > 0) setLoadError(result.warnings.join('\n'));
       }
     } catch (error) {
-      if (version === loadVersion.current) setLoadError(String(error));
+      if (version === loadVersion.current) setLoadError(displayError(error));
     } finally {
       if (version === loadVersion.current) setLoading(false);
     }
@@ -237,7 +238,7 @@ export function CodebuddySessionManager({ platform, accounts = [] }: Props) {
         setRebind((current) => current === rebind ? { ...rebind, destination: path } : current);
       }
     } catch (error) {
-      setRebindError(String(error));
+      setRebindError(displayError(error));
     }
   };
 
@@ -256,7 +257,7 @@ export function CodebuddySessionManager({ platform, accounts = [] }: Props) {
       setRebind(null);
       await loadSessions();
     } catch (error) {
-      setRebindError(String(error));
+      setRebindError(displayError(error));
     } finally {
       rebindPending.current = false;
       setRebinding(false);

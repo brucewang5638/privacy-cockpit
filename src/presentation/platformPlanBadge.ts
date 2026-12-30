@@ -147,7 +147,7 @@ export function getSnapshotPlanBadge(
       if (!plan) return { label: t('common.unknown'), className: 'unknown' };
       return getClaudePlanPresentation({ plan_type: plan }, t);
     case 'codex': {
-      if (!plan) return { label: '—', className: 'unknown', title: t('common.unknown') };
+      if (!plan) return { label: '未知', className: 'unknown', title: t('common.unknown') };
       const badge = getCodexSubscriptionBadge({ plan_type: plan });
       return { label: badge.label, className: withCodexPlanBadgeStyle(badge.className) };
     }

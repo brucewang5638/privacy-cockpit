@@ -372,7 +372,7 @@ export const useCodexAccountStore = create<CodexAccountState>((set, get) => ({
       account = reconcileAccountUpdates(account);
     } catch (error) {
       // 失败既可能发生在凭据预检，也可能发生在已切号后的启动阶段。
-      // 后台回读账号库与真实 current，不能凭错误猜测是否已完成落盘，
+      // 后台回读账号中心与真实 current，不能凭错误猜测是否已完成落盘，
       // 也不能让回读阻塞当前错误提示。
       void Promise.allSettled([get().fetchAccounts(), get().fetchCurrentAccount()]);
       throw error;

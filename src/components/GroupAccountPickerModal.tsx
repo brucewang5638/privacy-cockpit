@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { DialogSurface } from './DialogFrame';
 import { ModalErrorMessage } from "./ModalErrorMessage";
 import { useDialogSession } from "../hooks/useDialogSession";
@@ -201,7 +202,7 @@ export function GroupAccountPickerModal({
       })
       onClose()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(displayError(err))
     } finally {
       setSaving(false)
     }

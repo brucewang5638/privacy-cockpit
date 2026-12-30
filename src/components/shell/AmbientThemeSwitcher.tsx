@@ -1,13 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Clock, RotateCcw, SkipForward } from 'lucide-react';
+import { Clock, RotateCcw } from 'lucide-react';
 import {
-  PERIOD_DEFAULT_HOURS,
-  PERIOD_LABELS,
-  PERIOD_ORDER,
   SEASONS,
   SEASON_LABELS,
-  cycleAmbientPreview,
-  formatHourFloat,
   getAmbientState,
   resetAmbientAuto,
   setAmbientPreview,
@@ -43,19 +38,6 @@ export function AmbientThemeSwitcher() {
     };
   }, [open]);
 
-  const handleTriggerClick = (e: React.MouseEvent) => {
-    if (e.shiftKey) {
-      cycleAmbientPreview();
-      return;
-    }
-    setOpen((prev) => !prev);
-  };
-
-  const handleTriggerContextMenu = (e: React.MouseEvent) => {
-    e.preventDefault();
-    cycleAmbientPreview();
-  };
-
   return (
     <div className="ss-ambient" ref={wrapRef}>
       <button
@@ -64,9 +46,8 @@ export function AmbientThemeSwitcher() {
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={`切换四季与昼夜主题：当前 ${ambient.label}`}
-        title="点击展开四季与24小时天光面板（右键或 Shift+点击快速切换时段）"
-        onClick={handleTriggerClick}
-        onContextMenu={handleTriggerContextMenu}
+        title="点击展开四季与24小时天光面板"
+        onClick={() => setOpen((prev) => !prev)}
       >
         <span
           className="ss-ambient-dot"
@@ -74,7 +55,6 @@ export function AmbientThemeSwitcher() {
           aria-hidden="true"
         />
         <span className="ss-ambient-label">{ambient.shortLabel}</span>
-        {ambient.isPreview && <span className="ss-ambient-badge">预览</span>}
       </button>
 
       {open && (
@@ -129,36 +109,6 @@ export function AmbientThemeSwitcher() {
               aria-label="拖动预览 24 小时天光"
               onChange={(e) => setAmbientPreview({ hourFloat: Number(e.target.value) })}
             />
-          </div>
-
-          <div className="ss-ambient-periods" role="group" aria-label="八时辰快捷切换">
-            {PERIOD_ORDER.map((period) => {
-              const hour = PERIOD_DEFAULT_HOURS[period];
-              return (
-                <button
-                  key={period}
-                  type="button"
-                  className={`ss-ambient-period-btn${ambient.period === period ? ' is-active' : ''}`}
-                  onClick={() => setAmbientPreview({ period, hourFloat: hour })}
-                >
-                  <span className="ss-ambient-period-time">{formatHourFloat(hour)}</span>
-                  <span>{PERIOD_LABELS[period]}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="ss-ambient-foot">
-            <span className="ss-ambient-whisper">{ambient.speech}</span>
-            <button
-              type="button"
-              className="ss-ambient-cycle-btn"
-              onClick={() => cycleAmbientPreview()}
-              title="切换到下一时段"
-            >
-              <SkipForward size={11} aria-hidden="true" />
-              <span>下一时段</span>
-            </button>
           </div>
         </div>
       )}

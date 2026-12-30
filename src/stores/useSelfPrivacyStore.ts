@@ -30,6 +30,7 @@ interface PersistedSelfPrivacy {
   cloudSemanticEnabled: boolean; // Always defaults false
   storeRawTranscripts: boolean; // Always defaults false
   productTelemetryEnabled: boolean; // Always defaults false
+  syncFingerprintOnAccountSwitch: boolean; // Optional per-account software fingerprint sync (default OFF)
   retentionDays: RetentionDays;
   dlpCategoryActions: Record<DlpCategoryId, DlpAction>;
   dlpFalsePositiveFingerprints: string[]; // Non-reversible hashes only!
@@ -43,6 +44,7 @@ const DEFAULTS: PersistedSelfPrivacy = {
   cloudSemanticEnabled: false,
   storeRawTranscripts: false,
   productTelemetryEnabled: false,
+  syncFingerprintOnAccountSwitch: false,
   retentionDays: 30,
   dlpCategoryActions: { ...DEFAULT_DLP_ACTIONS },
   dlpFalsePositiveFingerprints: [],
@@ -147,6 +149,7 @@ function pickPersisted(state: SelfPrivacyStore): PersistedSelfPrivacy {
     cloudSemanticEnabled: state.cloudSemanticEnabled,
     storeRawTranscripts: state.storeRawTranscripts,
     productTelemetryEnabled: state.productTelemetryEnabled,
+    syncFingerprintOnAccountSwitch: state.syncFingerprintOnAccountSwitch,
     retentionDays: state.retentionDays,
     dlpCategoryActions: state.dlpCategoryActions,
     dlpFalsePositiveFingerprints: state.dlpFalsePositiveFingerprints,

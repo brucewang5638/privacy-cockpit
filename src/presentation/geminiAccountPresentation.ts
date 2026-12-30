@@ -119,8 +119,8 @@ export function presentGeminiAccount(
     label: t(`geminiDesktop.${kind}`),
     percentage: percent ?? 0,
     quotaClass: tone === 'high' ? 'low' : tone === 'low' ? 'high' : tone,
-    valueText: percent == null ? '—' : t('geminiDesktop.usedPercent', { percent }),
-    resetText: t('geminiDesktop.resetTime', { time: reset ?? '—' }),
+    valueText: percent == null ? '未知' : t('geminiDesktop.usedPercent', { percent }),
+    resetText: t('geminiDesktop.resetTime', { time: reset ?? '未知' }),
     showProgress: percent != null,
   }));
   quotaItems.push({
@@ -128,7 +128,7 @@ export function presentGeminiAccount(
     label: t('geminiDesktop.aiCredits'),
     percentage: 0,
     quotaClass: 'unknown',
-    valueText: t('geminiDesktop.remainingCredits', { credits: credits ?? '—' }),
+    valueText: t('geminiDesktop.remainingCredits', { credits: credits ?? '未知' }),
     showProgress: false,
   });
   return {

@@ -345,6 +345,20 @@ export function mergeCandidatesByAccount(
   });
 }
 
+export function filterPendingMergedAccounts(
+  merged: MergedAccountCandidate[],
+): { pending: MergedAccountCandidate[]; hiddenImportedCount: number } {
+  const pending = merged.filter(
+    (entry) =>
+      entry.status !== 'duplicate' &&
+      !entry.sources.some((s) => s.candidate.status === 'duplicate'),
+  );
+  return {
+    pending,
+    hiddenImportedCount: merged.length - pending.length,
+  };
+}
+
 export function filterMergedByTab(
   merged: MergedAccountCandidate[],
   tab: VaultScanTabKey,

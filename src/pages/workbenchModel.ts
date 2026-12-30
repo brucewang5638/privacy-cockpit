@@ -1,17 +1,8 @@
 import type { Page } from '../types/navigation';
 import type { PlatformId } from '../types/platform';
 import type { UnifiedVaultAccount } from '../services/vault/vaultTypes';
-import type { PrivacyAuditReport } from '../services/privacyShieldService';
+import type { PrivacySummary } from '../services/privacyOverview';
 import type { AgentExtensionCoverage } from '../services/extensionCoverageService';
-import {
-  auditAccountEgressConsistency,
-  makeAccountPrivacyKey,
-  type AccountPrivacyProfile,
-} from '../stores/useAccountPrivacyStore';
-import {
-  isSocksProxyUrl,
-  platformSupportsSocks5,
-} from '../services/privacyStatusModel';
 
 export type WorkbenchTone = 'safe' | 'warning' | 'risk' | undefined;
 
@@ -52,10 +43,7 @@ export interface WorkbenchModelInput {
   loading: boolean;
   accounts: UnifiedVaultAccount[];
   providersCount: number;
-  report: PrivacyAuditReport | null;
-  proxyEnabled: boolean;
-  proxyUrl: string;
-  privacyProfiles: Record<string, AccountPrivacyProfile>;
+  privacy: PrivacySummary;
   extensionCoverage: {
     loading: boolean;
     mcpTotal: number;
@@ -72,9 +60,6 @@ export interface WorkbenchModel {
   attentions: WorkbenchAttentionItem[];
   totalAttentionCount: number;
   cards: [WorkbenchCardState, WorkbenchCardState, WorkbenchCardState];
-  telemetryDone: boolean;
-  rulesDone: boolean;
-  needsProtection: boolean;
   lastCheckedText: string | null;
 }
 
@@ -141,22 +126,23 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     loading,
     accounts,
     providersCount,
-    report,
-    proxyEnabled,
-    proxyUrl,
-    privacyProfiles,
+    privacy,
     extensionCoverage,
     platformLabel,
   } = input;
 
-  const backendLive = tauriLive && Boolean(report?.backendConnected);
   const totalAccounts = accounts.length;
   const authUnusable = accounts.filter(isAuthUnusable);
   const authUnusableIds = new Set(authUnusable.map((a) => `${a.platformId}:${a.id}`));
   const exhaustedAccounts = accounts.filter(
     (a) => !authUnusableIds.has(`${a.platformId}:${a.id}`) && isResourceUnusable(a),
   );
-  const usableCount = Math.max(0, totalAccounts - authUnusable.length - exhaustedAccounts.length);
+  // 未知、旧缓存和失败状态不能用“总数减去异常数”推断为可用。
+  const confirmed = (acc: UnifiedVaultAccount) =>
+    acc.authStatus === 'ok' && acc.syncStatus === 'ok' &&
+    (acc.resourceStatus === 'healthy' || acc.resourceStatus === 'low');
+  const usableCount = accounts.filter(confirmed).length;
+  const unconfirmed = accounts.filter((a) => !confirmed(a) && !isAuthUnusable(a) && !isResourceUnusable(a));
 
   const activeAccount = accounts.find((a) => a.active) ?? null;
   const activeAccountIsUnusable = Boolean(
@@ -167,52 +153,19 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     ? [
         `当前 ${platformLabel(activeAccount.platformId)}`,
         activeAccount.label,
-        formatActiveQuota(activeAccount),
+        confirmed(activeAccount) ? formatActiveQuota(activeAccount)
+          : activeAccountIsUnusable ? '当前不可用' : '状态待确认',
       ]
         .filter(Boolean)
         .join(' · ')
     : null;
 
-  // Privacy & egress audit
-  const telemetryDone =
-    backendLive &&
-    Boolean(report?.environment.doNotTrack) &&
-    Boolean(report?.environment.otelDisabled) &&
-    Boolean(report?.environment.disableTelemetry);
-  const rulesDone = backendLive && Boolean(report?.environment.antiprobeRulesInstalled);
-  const pendingFixes = backendLive ? (telemetryDone ? 0 : 1) + (rulesDone ? 0 : 1) : 0;
-  const needsProtection = backendLive && pendingFixes > 0;
-
-  const hasProxyConfigured = proxyEnabled && Boolean(proxyUrl.trim());
-  const egressAudit = auditAccountEgressConsistency(
-    privacyProfiles,
-    accounts.map((a) => ({
-      key: makeAccountPrivacyKey(a.platformId, a.id),
-      label: a.label,
-    })),
-  );
-  const unsupportedProxyCount = Object.values(privacyProfiles).filter(
-    (p) =>
-      p.useCustomProxy &&
-      p.proxyUrl.trim() &&
-      !platformSupportsSocks5(p.platformId) &&
-      isSocksProxyUrl(p.proxyUrl),
-  ).length;
-  const hasProxyConflict = egressAudit.policyConflictCount > 0 || unsupportedProxyCount > 0;
-  const anyProxyVerified = Object.values(privacyProfiles).some((p) =>
-    Boolean(p.clientConnectionVerified),
-  );
-  const proxyUnverified = backendLive && hasProxyConfigured && !anyProxyVerified;
-
-  const sensitiveCount = backendLive ? report?.workspace.sensitiveFilesFound.length ?? 0 : 0;
-  const riskDimensions = backendLive
-    ? (report?.dimensions ?? []).filter(
-        (d) =>
-          d.status === 'risk' &&
-          !(sensitiveCount > 0 && d.key === 'workspace_git'),
-      )
-    : [];
-  const highRiskCount = (sensitiveCount > 0 ? 1 : 0) + riskDimensions.length;
+  // 直接展示同一范围的检查结论，禁止用环境变量或其他账号的线路推断保护状态。
+  const { conclusion, scope, workspace } = privacy;
+  const needsProtection = tauriLive && conclusion.primaryAction === 'preview_fixes';
+  const needsReview = tauriLive && (conclusion.pillTone === 'warning' || conclusion.pillTone === 'risk');
+  const scopeLabel = scope === 'all' ? '全局' : platformLabel(scope);
+  const project = workspace.split(/[\\/]/).filter(Boolean).pop() ?? '项目未检查';
 
   // Build exception-first attention list (empty when healthy!)
   const allAttentions: WorkbenchAttentionItem[] = [];
@@ -227,41 +180,31 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     });
   }
 
-  if (sensitiveCount > 0) {
+  if (needsReview) {
     allAttentions.push({
-      id: 'privacy-sensitive-files',
-      severity: 'danger',
-      title: `工作区检测到 ${sensitiveCount} 个敏感文件`,
-      detail: '建议立即核查是否被误纳入对话上下文或仓库。',
-      actionLabel: '查看防护',
-      action: { kind: 'navigate', page: 'privacy-shield' },
+      id: 'privacy-overview',
+      severity: conclusion.pillTone === 'risk' ? 'danger' : 'warning',
+      title: conclusion.headline,
+      detail: `${scopeLabel} · ${project} · ${conclusion.detail}`,
+      actionLabel: needsProtection ? '预览防护改动' : '查看防护',
+      action: needsProtection ? { kind: 'one_click_protect' } : { kind: 'navigate', page: 'privacy-shield' },
     });
   }
 
-  for (const dim of riskDimensions) {
+  if (unconfirmed.length > 0) {
+    const first = unconfirmed.find((a) => a.active) ?? unconfirmed[0];
     allAttentions.push({
-      id: `privacy-risk-${dim.key}`,
-      severity: 'danger',
-      title: `${dim.title}存在高风险`,
-      detail: dim.summary || undefined,
-      actionLabel: '查看防护',
-      action: { kind: 'navigate', page: 'privacy-shield' },
+      id: `unconfirmed-${first.platformId}-${first.id}`,
+      severity: 'warning',
+      title: `${platformLabel(first.platformId)} 账号「${first.label}」状态待确认`,
+      detail: first.authStatus === 'pending_oauth' ? '等待登录授权。'
+        : first.syncStatus === 'syncing' ? '正在刷新额度。'
+        : first.syncStatus === 'error' ? '上次刷新失败，请重试。'
+        : '还没查到登录状态或额度。',
+      actionLabel: '查看账号',
+      action: { kind: 'open_platform', platformId: first.platformId },
     });
   }
-
-  if (hasProxyConflict) {
-    allAttentions.push({
-      id: 'proxy-conflict',
-      severity: 'danger',
-      title:
-        unsupportedProxyCount > 0
-          ? `检测到 ${unsupportedProxyCount} 个账号使用了不受支持的 SOCKS5 代理`
-          : `检测到 ${egressAudit.policyConflictCount} 处账号出口策略冲突`,
-      actionLabel: '检查代理',
-      action: { kind: 'navigate', page: 'privacy-shield' },
-    });
-  }
-
   const activeExhausted = exhaustedAccounts.find((a) => a.active);
   if (activeExhausted) {
     allAttentions.push({
@@ -285,40 +228,6 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     });
   }
 
-  if (backendLive && report?.workspace.exposesUsernameInPath) {
-    allAttentions.push({
-      id: 'workspace-username',
-      severity: 'warning',
-      title: '项目路径包含系统用户名',
-      detail: report.workspace.workspacePath || undefined,
-      actionLabel: '查看建议',
-      action: { kind: 'navigate', page: 'privacy-shield' },
-    });
-  }
-
-  if (needsProtection) {
-    const missing: string[] = [];
-    if (!telemetryDone) missing.push('遥测未关');
-    if (!rulesDone) missing.push('防探测规则未装');
-    allAttentions.push({
-      id: 'privacy-hardening',
-      severity: 'warning',
-      title: `基础隐私加固未完成（${missing.join('、')}）`,
-      actionLabel: '一键防护',
-      action: { kind: 'one_click_protect' },
-    });
-  }
-
-  if (proxyUnverified) {
-    allAttentions.push({
-      id: 'proxy-unverified',
-      severity: 'warning',
-      title: '代理配置已保存，实际连接尚未验证',
-      actionLabel: '去验证',
-      action: { kind: 'navigate', page: 'privacy-shield' },
-    });
-  }
-
   for (const acc of accounts) {
     if (
       acc.extras.subscriptionRemainingDays != null &&
@@ -334,7 +243,7 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
       });
     } else if (
       acc.active &&
-      !isResourceUnusable(acc) &&
+      confirmed(acc) &&
       typeof acc.quotaPct === 'number' &&
       acc.quotaPct <= 15
     ) {
@@ -356,9 +265,9 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
   if (!loading && totalAccounts === 0) {
     primaryAction = { kind: 'add_account', label: '添加账号', emphasis: 'primary' };
   } else if (needsProtection) {
-    primaryAction = { kind: 'one_click_protect', label: '一键防护', emphasis: 'primary' };
-  } else if (highRiskCount > 0 || hasProxyConflict) {
-    primaryAction = { kind: 'open_privacy', label: '处理风险', emphasis: 'primary' };
+    primaryAction = { kind: 'one_click_protect', label: '预览防护改动', emphasis: 'primary' };
+  } else if (needsReview && conclusion.primaryAction !== 'rescan') {
+    primaryAction = { kind: 'open_privacy', label: '查看防护', emphasis: 'primary' };
   } else if (activeAccountIsUnusable && activeAccount) {
     primaryAction = {
       kind: 'switch_account',
@@ -370,30 +279,24 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     primaryAction = { kind: 'refresh', label: '重新检查', emphasis: 'secondary' };
   }
 
-  // Real-state squirrel message (NO chicken soup!)
-  const egressText = hasProxyConfigured
-    ? proxyUnverified
-      ? '代理待验证'
-      : `走代理`
-    : '当前直连';
-
   let squirrelMessage: string;
   if (loading) {
-    squirrelMessage = '正在汇总账号、隐私防护与工具状态…';
-  } else if (!backendLive) {
+    squirrelMessage = '正在检查账号、隐私和工具…';
+  } else if (!tauriLive) {
     squirrelMessage =
-      '当前为浏览器预览模式，无法读取本机真实状态；在桌面端打开即可自动体检并管理账号。';
+      '这里只能预览。请在桌面应用中检查隐私、管理账号。';
   } else if (totalAccounts === 0) {
     squirrelMessage =
-      '还没有导入账号，点右上角「添加账号」，我帮你一次扫出本机 App、CLI 和 IDE 插件账号。';
+      '还没有账号。点「添加账号」查找本机账号。';
   } else if (allAttentions.length > 0) {
     const first = allAttentions[0];
+    const nextStep = first.title.replace(/[。！]$/, '');
     squirrelMessage =
       allAttentions.length === 1
-        ? `有 1 件事需要关注：${first.title}。`
-        : `有 ${allAttentions.length} 件事需要关注，优先处理：${first.title}。`;
+        ? `${nextStep}。`
+        : `有 ${allAttentions.length} 件事需要关注。${nextStep}。`;
   } else {
-    squirrelMessage = `当前 ${usableCount}/${totalAccounts} 个账号可用，已检查的基础隐私防护正常，${egressText}。`;
+    squirrelMessage = `当前 ${usableCount}/${totalAccounts} 个账号可用。${conclusion.headline}`;
   }
 
   // 3 Glanceable real-state summary cards (no nested buttons!)
@@ -402,11 +305,12 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     accountSubParts.push(
       providersCount > 0
         ? `已配 ${providersCount} 个自定义供应商`
-        : '点右上角即可自动扫描本机账号',
+        : '点「添加账号」开始查找',
     );
   } else {
     if (exhaustedAccounts.length > 0) accountSubParts.push(`${exhaustedAccounts.length} 个耗尽`);
     if (authUnusable.length > 0) accountSubParts.push(`${authUnusable.length} 个需处理`);
+    if (unconfirmed.length > 0) accountSubParts.push(`${unconfirmed.length} 个待确认`);
     if (providersCount > 0) accountSubParts.push(`${providersCount} 个供应商`);
     if (accountSubParts.length === 0) accountSubParts.push('全部账号状态正常');
   }
@@ -424,7 +328,7 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
       ? undefined
       : authUnusable.length > 0
         ? 'risk'
-        : exhaustedAccounts.length > 0
+        : exhaustedAccounts.length > 0 || unconfirmed.length > 0
           ? 'warning'
           : totalAccounts > 0
             ? 'safe'
@@ -432,32 +336,12 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     targetPage: 'overview',
   };
 
-  const privacyValue = !backendLive
-    ? '未验证（预览）'
-    : highRiskCount > 0 || hasProxyConflict
-      ? `${highRiskCount + (hasProxyConflict ? 1 : 0)} 项高风险`
-      : pendingFixes > 0
-        ? `待加固 ${pendingFixes} 项`
-        : proxyUnverified
-          ? '代理待验证'
-          : '基础已加固';
-
-  const privacyTone: WorkbenchTone = !backendLive
-    ? undefined
-    : highRiskCount > 0 || hasProxyConflict
-      ? 'risk'
-      : pendingFixes > 0 || proxyUnverified
-        ? 'warning'
-        : 'safe';
-
   const privacyCard: WorkbenchCardState = {
     id: 'privacy',
     title: '隐私防护',
-    value: privacyValue,
-    sub: !backendLive
-      ? '桌面端连接后才能真实检查'
-      : `${egressText} · 遥测${telemetryDone ? '已关' : '未关'} · 防探测${rulesDone ? '已装' : '未装'}`,
-    tone: privacyTone,
+    value: tauriLive ? conclusion.pillLabel : '未验证（预览）',
+    sub: tauriLive ? `${scopeLabel} · ${project} · ${conclusion.headline}` : '桌面端可检查实际配置',
+    tone: !tauriLive || conclusion.pillTone === 'muted' ? undefined : conclusion.pillTone,
     targetPage: 'privacy-shield',
   };
 
@@ -478,10 +362,10 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
       : extensionCoverage.loading
         ? '检查中…'
         : totalSlots === 0
-          ? '尚未装配'
-          : `${installedSlots} / ${totalSlots} 已装配`,
+          ? '还没添加工具'
+          : `${installedSlots} / ${totalSlots} 已添加`,
     sub: !tauriLive
-      ? '桌面端可检查各 Agent 覆盖率'
+      ? '在桌面应用中查看各平台的工具'
       : `${extensionCoverage.mcpTotal} 个 MCP · ${extensionCoverage.skillsTotal} 个技能`,
     tone: !tauriLive || extensionCoverage.loading || totalSlots === 0
       ? undefined
@@ -498,9 +382,6 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     attentions,
     totalAttentionCount: allAttentions.length,
     cards: [accountCard, privacyCard, extensionsCard],
-    telemetryDone,
-    rulesDone,
-    needsProtection,
-    lastCheckedText: backendLive ? formatCheckedTime(report?.scannedAt) : null,
+    lastCheckedText: tauriLive ? formatCheckedTime(privacy.scannedAt) : null,
   };
 }

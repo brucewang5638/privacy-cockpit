@@ -61,10 +61,17 @@ export function PrivacyHistoryTab({
 
   const isBusy = busyKey !== null;
 
-  const latestPartialRestore = useMemo(
-    () => operations.find((op) => op.kind === 'restore' && op.status === 'partial_restored') ?? null,
-    [operations],
-  );
+  const latestPartialRestore = useMemo(() => {
+    const latest = operations.find((op) => op.kind === 'restore' && op.status === 'partial_restored');
+    if (!latest || !latest.sourceOpId) return null;
+    const sourceOp = operations.find((op) => op.opId === latest.sourceOpId);
+    if (!sourceOp) return latest;
+    // Clear conflict banner automatically once every conflicted target has been resolved!
+    const stillConflicted = sourceOp.items.some(
+      (item) => item.restoreStatus === 'conflict_preserved',
+    );
+    return stillConflicted ? latest : null;
+  }, [operations]);
 
   const visibleOps = useMemo(() => {
     if (filter === 'all') return operations;
@@ -79,7 +86,9 @@ export function PrivacyHistoryTab({
         item.restoreStatus !== 'restored' &&
         item.restoreStatus !== 'removed_created' &&
         item.restoreStatus !== 'backup_missing' &&
-        (!item.existedBefore || Boolean(item.backupPath)),
+        (!item.existedBefore ||
+          (Boolean(item.backupPath) &&
+            (!item.backupExpiresAt || item.backupExpiresAt * 1000 > Date.now()))),
     );
   };
 
@@ -91,7 +100,7 @@ export function PrivacyHistoryTab({
           <div className="ps-hero-copy">
             <div className="ps-hero-title">{latestPartialRestore.summary}</div>
             <div className="ps-hero-desc">
-              内容与上次应用后的版本不一致的文件已保留现有修改，不会被静默覆盖。
+              有些文件后来改过，已保留你的修改。
             </div>
           </div>
           <button
@@ -108,7 +117,7 @@ export function PrivacyHistoryTab({
       <section className="dt-group">
         <div className="ps-card-head ps-pad-head">
           <div className="ps-card-head-left">
-            <span className="ps-card-title">操作与恢复（{visibleOps.length}）</span>
+            <span className="ps-card-title">改动记录（{visibleOps.length}）</span>
           </div>
           <select
             className="dt-select"
@@ -127,13 +136,13 @@ export function PrivacyHistoryTab({
           <div className="ps-empty-state">
             <div className="ps-muted-text">
               {backendConnected
-                ? '还没有操作记录。修改配置时会逐文件保存独立备份，方便随时核对与恢复。'
-                : '未连接桌面端，暂无法读取本机变更与备份记录。'}
+                ? '还没有改动。修改设置前可预览，备份有效时可撤销。'
+                : '请在桌面应用中查看改动和备份。'}
             </div>
             {backendConnected && (
               <button type="button" className="dt-btn" onClick={onCheckNow}>
                 <RefreshCw size={12} />
-                <span>检查本机</span>
+                <span>刷新记录</span>
               </button>
             )}
           </div>
@@ -178,7 +187,7 @@ export function PrivacyHistoryTab({
                         onClick={() => onRestoreOperation(op.opId)}
                       >
                         <RotateCcw size={12} />
-                        <span>{busyKey === `restore-${op.opId}` ? '恢复中…' : '恢复此次改动'}</span>
+                        <span>{busyKey === `restore-${op.opId}` ? '撤销中…' : '撤销这次改动'}</span>
                       </button>
                     )}
                   </div>
@@ -186,7 +195,7 @@ export function PrivacyHistoryTab({
                   {isOpen && (
                     <div className="ps-overview-detail">
                       {op.items.length === 0 ? (
-                        <div className="ps-card-meta">该记录无具体文件变更（只读操作无撤销）。</div>
+                        <div className="ps-card-meta">这次只查看了文件，无需撤销。</div>
                       ) : (
                         <div className="ps-file-list">
                           {op.items.map((item) => {
@@ -200,6 +209,16 @@ export function PrivacyHistoryTab({
                                   ? { label: '无变化跳过', tone: 'muted' as const }
                                   : { label: '写入失败', tone: 'risk' as const }
                             );
+                            const canRestoreSingle =
+                              backendConnected &&
+                              op.kind === 'apply' &&
+                              item.applyStatus === 'applied' &&
+                              item.restoreStatus !== 'restored' &&
+                              item.restoreStatus !== 'removed_created' &&
+                              item.restoreStatus !== 'backup_missing' &&
+                              (!item.existedBefore ||
+                                (Boolean(item.backupPath) &&
+                                  (!item.backupExpiresAt || item.backupExpiresAt * 1000 > Date.now())));
                             return (
                               <div key={`${op.opId}:${item.targetId}`} className="ps-history-item-card">
                                 <div className="ps-file-row">
@@ -207,7 +226,20 @@ export function PrivacyHistoryTab({
                                     <span className="dt-row-label">{item.title}</span>
                                     <code className="dt-row-mono">{item.filePath}</code>
                                   </div>
-                                  <span className={`ps-badge is-${badge.tone}`}>{badge.label}</span>
+                                  <div className="ps-btn-row">
+                                    <span className={`ps-badge is-${badge.tone}`}>{badge.label}</span>
+                                    {canRestoreSingle && (
+                                      <button
+                                        type="button"
+                                        className="dt-btn-ghost"
+                                        disabled={isBusy}
+                                        onClick={() => onRestoreOperation(op.opId, [item.targetId], false)}
+                                      >
+                                        <RotateCcw size={11} />
+                                        <span>只撤回这个文件</span>
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                                 {item.error && (
                                   <div className="ps-card-meta" style={{ color: 'var(--dt-err)' }}>
@@ -252,7 +284,7 @@ export function PrivacyHistoryTab({
             <HardDrive size={14} />
             <span className="ps-card-title">备份与保留期限</span>
           </span>
-          <span className="ps-card-meta">恢复只改变本机配置。历史发送内容无法撤回。</span>
+          <span className="ps-card-meta">只能恢复本机设置。已发给 AI 的消息无法撤回。</span>
         </button>
 
         {backupPanelOpen && (
@@ -260,7 +292,7 @@ export function PrivacyHistoryTab({
             <div className="ps-card-head">
               <div className="ps-muted-text">
                 {backupSummary
-                  ? `当前共有 ${backupSummary.backupCount} 份受控备份（占用 ${formatBytes(backupSummary.totalBytes)}），保留期限 ${backupSummary.retentionDays} 天，已过期 ${backupSummary.expiredCount} 份。`
+                  ? `共 ${backupSummary.backupCount} 份备份，占用 ${formatBytes(backupSummary.totalBytes)}。保留 ${backupSummary.retentionDays} 天，已过期 ${backupSummary.expiredCount} 份。`
                   : '暂无备份统计。'}
               </div>
               <div className="ps-btn-row">
@@ -276,7 +308,7 @@ export function PrivacyHistoryTab({
               </div>
             </div>
             <div className="ps-card-meta">
-              操作摘要与原配置备份分开保存。备份到期或被清理后，对应的恢复按钮将自动撤下，避免误导恢复。
+              备份过期或被删除后，仍可查看记录，但无法恢复文件。
             </div>
           </div>
         )}

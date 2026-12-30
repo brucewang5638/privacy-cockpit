@@ -44,7 +44,7 @@ function findProps(tree: unknown, name: string, value?: string): Record<string, 
 }
 
 for (const platform of ['Codebuddy', 'Qoder']) {
-  test(`${platform} instance picker keeps filtered accounts and current-first order within its region`, () => {
+  test(`${platform} overview keeps filtered accounts within its region (instances archived)`, () => {
     const store = {
       accounts: platform === 'Qoder'
         ? [...accounts, { ...accounts[0], id: 'cn', auth_user_plan_raw: { login_source: 'qoder_cn' } }]
@@ -99,10 +99,8 @@ for (const platform of ['Codebuddy', 'Qoder']) {
       '../components/ModalErrorMessage': { useModalErrorState: () => ({}) },
     });
     assert.deepEqual(overview, ['a']);
-    findProps(page.flush(), 'onTabChange')!.onTabChange('instances');
-    const picker = findProps(page.flush(), 'accountsForSelect')!;
-    assert.deepEqual(Array.from(picker.accountsForSelect as typeof accounts, item => item.id), ['b', 'a']);
     assert.equal(store.accounts[0].id, 'a');
+    assert.ok(findProps(page.flush(), 'onTabChange'));
     page.unmount();
   });
 }

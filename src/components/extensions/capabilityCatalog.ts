@@ -398,7 +398,7 @@ export const CURATED_CAPABILITIES: Record<string, CuratedCapabilityEntry> = {
   },
   'cockpit-tools': {
     zhTitle: '工作台内置连接',
-    summary: '提供松松工作台自身的本地查询与配合能力',
+    summary: '提供Privacy Cockpit自身的本地查询与配合能力',
     categories: ['ops', 'dev'],
     tags: ['内置', '工作台'],
     whenToUse: ['需要让 AI 工具读取工作台提供的本地状态'],

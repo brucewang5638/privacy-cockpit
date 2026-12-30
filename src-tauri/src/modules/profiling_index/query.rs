@@ -1,12 +1,15 @@
-//! Fast, strictly consistent SQLite query engine over `profiling_index.sqlite` (v2).
+//! Fast, strictly consistent SQLite query engine over `profiling_index.sqlite` (v3).
 //!
 //! Guarantees:
 //! - ALL four filters (`day`, `agent_id`, `project`, `model`) apply uniformly across
 //!   `file_activity_buckets`, `file_tool_rollups`, `file_active_spans`, and `file_diagnostics`.
-//! - Window metrics, `short_sessions + long_sessions == sessions`, session-level medians,
-//!   `by_agent` (`mcp`, `plan`, `subagent`), and `top_sessions` window totals are ALL computed
-//!   directly from in-window rows so cross-view numbers always reconcile.
-//! - Unknown pricing is NEVER reported as `$0.00` free; unknown tool outcomes NEVER dilute error rates.
+//! - Window metrics, `short_sessions + long_sessions == sessions == main_sessions + child_sessions`,
+//!   session-level medians, `by_agent` (`mcp`, `plan`, `subagent`), and `top_sessions` window totals
+//!   are ALL computed directly from in-window rows so cross-view numbers always reconcile.
+//! - `top_sessions` exposes both lifetime (`primary_*`) and current-slice (`matched_*`) tags,
+//!   separating `is_filtered_subset` (project/model filter) from `is_cross_window` (time window).
+//! - Unknown pricing is NEVER reported as `$0.00` free; unknown/orphan tool outcomes NEVER overflow
+//!   `calls` or dilute error rates.
 //! - Backend preserves raw `f64` precision on computed metrics (single-round on frontend display).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -295,10 +298,36 @@ pub fn build_index_status(
     })
 }
 
+fn parse_day_override(raw: Option<&str>) -> Option<NaiveDate> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").ok()
+}
+
+fn push_in_file_keys_sql(
+    sql: &mut String,
+    params: &mut Vec<rusqlite::types::Value>,
+    keys: &[String],
+    col: &str,
+) {
+    let placeholders: Vec<String> = keys
+        .iter()
+        .map(|k| {
+            params.push(k.clone().into());
+            format!("?{}", params.len())
+        })
+        .collect();
+    sql.push_str(&format!(" AND {col} IN ({})", placeholders.join(", ")));
+}
+
 #[derive(Default)]
 struct WindowSums {
     active_days: u64,
     sessions: u64,
+    main_sessions: u64,
+    child_sessions: u64,
     prompts: u64,
     turns: u64,
     input_tokens: u64,
@@ -315,6 +344,7 @@ struct WindowSums {
     tool_succeeded: u64,
     tool_errors: u64,
     tool_unknown: u64,
+    orphan_tool_results: u64,
     user_aborts: u64,
     active_duration_ms: u64,
     distinct_projects: u64,
@@ -372,6 +402,7 @@ fn query_window_sums(
                 COALESCE(SUM(tool_succeeded), 0),
                 COALESCE(SUM(tool_errors), 0),
                 COALESCE(SUM(tool_unknown), 0),
+                COALESCE(SUM(orphan_tool_results), 0),
                 COALESCE(SUM(tests_run), 0),
                 COALESCE(SUM(docs_written), 0),
                 COALESCE(SUM(compaction_count), 0),
@@ -424,6 +455,7 @@ fn query_window_sums(
                 r.get::<_, i64>(23)? as u64,
                 r.get::<_, i64>(24)? as u64,
                 r.get::<_, i64>(25)? as u64,
+                r.get::<_, i64>(26)? as u64,
             ))
         })
         .map_err(|e| e.to_string())?;
@@ -446,14 +478,15 @@ fn query_window_sums(
     sums.tool_succeeded = row.15;
     sums.tool_errors = row.16;
     sums.tool_unknown = row.17;
-    sums.tests_run = row.18;
-    sums.docs_written = row.19;
-    sums.compaction_count = row.20;
-    sums.user_aborts = row.21;
-    sums.active_duration_ms = row.22;
-    sums.distinct_projects = row.23;
-    sums.unassigned_project_tokens = row.24;
-    sums.unassigned_project_sessions = row.25;
+    sums.orphan_tool_results = row.18;
+    sums.tests_run = row.19;
+    sums.docs_written = row.20;
+    sums.compaction_count = row.21;
+    sums.user_aborts = row.22;
+    sums.active_duration_ms = row.23;
+    sums.distinct_projects = row.24;
+    sums.unassigned_project_tokens = row.25;
+    sums.unassigned_project_sessions = row.26;
 
     // Tool category sums (now strictly filtered by day, agent, project, AND model!)
     let mut tsql = String::from(
@@ -491,18 +524,21 @@ fn query_window_sums(
         }
     }
 
-    // Per-session in-window aggregation -> GUARANTEES `short_sessions + long_sessions == sessions`
+    // Per-session in-window aggregation -> GUARANTEES
+    // `short_sessions + long_sessions == sessions == main_sessions + child_sessions`
     // AND exact in-window session-level medians!
     {
         let mut ssql = String::from(
-            "SELECT file_key,
-                    COALESCE(SUM(turns), 0),
-                    COALESCE(SUM(prompts), 0),
-                    COALESCE(SUM(tool_calls), 0),
-                    COALESCE(SUM(input_tokens + output_tokens + thinking_tokens + cache_read_tokens + cache_write_tokens), 0),
-                    COALESCE(SUM(active_duration_ms), 0)
-             FROM file_activity_buckets
-             WHERE day >= ?1 AND day <= ?2",
+            "SELECT b.file_key,
+                    COALESCE(SUM(b.turns), 0),
+                    COALESCE(SUM(b.prompts), 0),
+                    COALESCE(SUM(b.tool_calls), 0),
+                    COALESCE(SUM(b.input_tokens + b.output_tokens + b.thinking_tokens + b.cache_read_tokens + b.cache_write_tokens), 0),
+                    COALESCE(SUM(b.active_duration_ms), 0),
+                    MAX(CASE WHEN COALESCE(ps.parent_session_id, '') != '' THEN 1 ELSE 0 END)
+             FROM file_activity_buckets b
+             LEFT JOIN profile_sessions ps ON ps.file_key = b.file_key
+             WHERE b.day >= ?1 AND b.day <= ?2",
         );
         let mut sp: Vec<rusqlite::types::Value> = vec![
             start_day.to_string().into(),
@@ -510,11 +546,11 @@ fn query_window_sums(
         ];
         if let Some(a) = agent_filter {
             sp.push(a.to_string().into());
-            ssql.push_str(&format!(" AND agent_id = ?{}", sp.len()));
+            ssql.push_str(&format!(" AND b.agent_id = ?{}", sp.len()));
         }
-        push_project_filter_sql(&mut ssql, &mut sp, project_filter, "project");
-        push_model_filter_sql(&mut ssql, &mut sp, model_filter, "model");
-        ssql.push_str(" GROUP BY file_key");
+        push_project_filter_sql(&mut ssql, &mut sp, project_filter, "b.project");
+        push_model_filter_sql(&mut ssql, &mut sp, model_filter, "b.model");
+        ssql.push_str(" GROUP BY b.file_key");
 
         let mut sstmt = conn.prepare(&ssql).map_err(|e| e.to_string())?;
         let mut turns_vec = Vec::new();
@@ -531,11 +567,17 @@ fn query_window_sums(
                     row.get::<_, i64>(3)? as u64,
                     row.get::<_, i64>(4)? as u64,
                     row.get::<_, i64>(5)? as u64,
+                    row.get::<_, i64>(6)? > 0,
                 ))
             })
             .map_err(|e| e.to_string())?
         {
-            let (tu, pr, tc, tok, dur) = r.map_err(|e| e.to_string())?;
+            let (tu, pr, tc, tok, dur, is_child) = r.map_err(|e| e.to_string())?;
+            if is_child {
+                sums.child_sessions += 1;
+            } else {
+                sums.main_sessions += 1;
+            }
             if tu <= 14 {
                 sums.short_sessions += 1;
             } else {
@@ -658,21 +700,23 @@ fn m_opt_f64(val: Option<f64>, cred: MetricCredibility, has_data: bool) -> Annot
     }
 }
 
-fn normalize_tool_outcomes(calls: u64, succeeded: u64, errors: u64) -> (u64, u64, u64, f64, Option<f64>) {
-    let known = succeeded.saturating_add(errors);
-    let eff_known = known.min(calls);
+/// Clamps succeeded + errors <= calls so orphan/duplicate tool results never overflow
+/// total calls, distort outcome coverage, or pollute error rates.
+fn normalize_tool_outcomes(calls: u64, succeeded: u64, errors: u64) -> (u64, u64, u64, u64, f64, Option<f64>) {
+    if calls == 0 {
+        return (0, 0, 0, 0, 0.0, None);
+    }
+    let eff_errors = errors.min(calls);
+    let eff_succeeded = succeeded.min(calls.saturating_sub(eff_errors));
+    let eff_known = eff_succeeded.saturating_add(eff_errors);
     let eff_unknown = calls.saturating_sub(eff_known);
-    let cov_pct = if calls > 0 {
-        (eff_known as f64 / calls as f64) * 100.0
-    } else {
-        0.0
-    };
-    let err_rate = if known > 0 {
-        Some((errors as f64 / known as f64) * 100.0)
+    let cov_pct = (eff_known as f64 / calls as f64) * 100.0;
+    let err_rate = if eff_known > 0 {
+        Some((eff_errors as f64 / eff_known as f64) * 100.0)
     } else {
         None
     };
-    (succeeded, eff_unknown, known, cov_pct, err_rate)
+    (eff_succeeded, eff_errors, eff_unknown, eff_known, cov_pct, err_rate)
 }
 
 pub fn query_profiling_index(
@@ -697,14 +741,27 @@ pub fn query_profiling_index(
         .map(str::to_string);
 
     let today = Local::now().date_naive();
-    let start_date = today - ChronoDuration::days(i64::from(range_days) - 1);
-    let prev_end_date = start_date - ChronoDuration::days(1);
+    let outer_start_date = today - ChronoDuration::days(i64::from(range_days) - 1);
+    let prev_end_date = outer_start_date - ChronoDuration::days(1);
     let prev_start_date = prev_end_date - ChronoDuration::days(i64::from(range_days) - 1);
 
-    let start_day = local_day_str(start_date);
-    let end_day = local_day_str(today);
+    let outer_start_day = local_day_str(outer_start_date);
+    let outer_end_day = local_day_str(today);
     let prev_start_day = local_day_str(prev_start_date);
     let prev_end_day = local_day_str(prev_end_date);
+
+    let (start_date, end_date, is_drilldown) = match (
+        parse_day_override(req.start_day.as_deref()),
+        parse_day_override(req.end_day.as_deref()),
+    ) {
+        (Some(s), Some(e)) if s <= e => (s, e, true),
+        (Some(s), None) => (s, s, true),
+        _ => (outer_start_date, today, false),
+    };
+    let start_day = local_day_str(start_date);
+    let end_day = local_day_str(end_date);
+    let start_ms = day_start_ms(start_date);
+    let end_ms = day_end_ms(end_date);
 
     let cur_sums = query_window_sums(
         conn,
@@ -713,9 +770,24 @@ pub fn query_profiling_index(
         model_filter.as_deref(),
         &start_day,
         &end_day,
-        day_start_ms(start_date),
-        day_end_ms(today),
+        start_ms,
+        end_ms,
     )?;
+    let growth_cur_sums = if is_drilldown {
+        query_window_sums(
+            conn,
+            agent_filter.as_deref(),
+            project_filter.as_deref(),
+            model_filter.as_deref(),
+            &outer_start_day,
+            &outer_end_day,
+            day_start_ms(outer_start_date),
+            day_end_ms(today),
+        )?
+    } else {
+        WindowSums::default()
+    };
+    let g_cur = if is_drilldown { &growth_cur_sums } else { &cur_sums };
     let prev_sums = query_window_sums(
         conn,
         agent_filter.as_deref(),
@@ -821,7 +893,7 @@ pub fn query_profiling_index(
     } else {
         0.0
     };
-    let (tool_succ, tool_unk, tool_known, tool_outcome_cov_pct, tool_err_rate_opt) =
+    let (tool_succ, tool_err, tool_unk, tool_known, tool_outcome_cov_pct, tool_err_rate_opt) =
         normalize_tool_outcomes(cur_sums.tool_calls, cur_sums.tool_succeeded, cur_sums.tool_errors);
     let avg_tools_per_prompt = if cur_sums.prompts > 0 {
         cur_sums.tool_calls as f64 / cur_sums.prompts as f64
@@ -872,17 +944,24 @@ pub fn query_profiling_index(
     } else if !has_tokens {
         AnnotatedMetric::unsupported("该平台日志未包含 Token 用量")
     } else if covered_tokens == 0 && cur_sums.unpriced_tokens > 0 {
-        AnnotatedMetric::missing(MetricCredibility::Estimated, "当前范围模型暂无参考定价，无法估算缓存差额")
+        AnnotatedMetric::missing(MetricCredibility::Estimated, "当前范围模型暂无参考定价，无法估算缓存读取折扣")
     } else if cur_sums.unpriced_tokens > 0 {
-        AnnotatedMetric::ok_with_note(
-            cur_sums.cache_savings_usd,
-            MetricCredibility::Estimated,
-            format!("仅含已计价部分（覆盖 {:.1}% 用量）", pricing_coverage_pct),
-        )
-    } else if cur_sums.cache_savings_usd == 0.0 {
-        AnnotatedMetric::zero(0.0, MetricCredibility::Estimated)
+        let note = format!(
+            "缓存读取折扣估算（仅含已计价部分，覆盖 {:.1}% 用量；未计入 5m 缓存写入附加费）",
+            pricing_coverage_pct
+        );
+        if cur_sums.cache_savings_usd == 0.0 {
+            AnnotatedMetric::zero_with_note(0.0, MetricCredibility::Estimated, note)
+        } else {
+            AnnotatedMetric::ok_with_note(cur_sums.cache_savings_usd, MetricCredibility::Estimated, note)
+        }
     } else {
-        AnnotatedMetric::ok(cur_sums.cache_savings_usd, MetricCredibility::Estimated)
+        let note = "缓存读取折扣估算（不含 5m 缓存写入附加费；写入默认按 1.25x 假设）";
+        if cur_sums.cache_savings_usd == 0.0 {
+            AnnotatedMetric::zero_with_note(0.0, MetricCredibility::Estimated, note)
+        } else {
+            AnnotatedMetric::ok_with_note(cur_sums.cache_savings_usd, MetricCredibility::Estimated, note)
+        }
     };
 
     let tool_err_rate_metric = if !has_data {
@@ -915,6 +994,8 @@ pub fn query_profiling_index(
     let current = WindowAggregates {
         active_days: m_u64(cur_sums.active_days, MetricCredibility::Measured, has_data, true),
         sessions: m_u64(cur_sums.sessions, MetricCredibility::Measured, has_data, true),
+        main_sessions: m_u64(cur_sums.main_sessions, MetricCredibility::Measured, has_data, true),
+        child_sessions: m_u64(cur_sums.child_sessions, MetricCredibility::Measured, has_data, true),
         prompts: m_u64(cur_sums.prompts, MetricCredibility::Measured, has_data, true),
         turns: m_u64(cur_sums.turns, MetricCredibility::Measured, has_data, true),
         total_tokens: m_u64(total_tokens, MetricCredibility::Measured, has_data, has_tokens),
@@ -934,8 +1015,9 @@ pub fn query_profiling_index(
         unpriced_models,
         tool_calls: m_u64(cur_sums.tool_calls, MetricCredibility::Measured, has_data, has_behavior || !has_data),
         tool_succeeded: m_u64(tool_succ, MetricCredibility::Measured, has_data, has_behavior || !has_data),
-        tool_errors: m_u64(cur_sums.tool_errors, MetricCredibility::Measured, has_data, has_behavior || !has_data),
+        tool_errors: m_u64(tool_err, MetricCredibility::Measured, has_data, has_behavior || !has_data),
         tool_unknown: m_u64(tool_unk, MetricCredibility::Measured, has_data, has_behavior || !has_data),
+        orphan_tool_results: cur_sums.orphan_tool_results,
         tool_outcome_coverage_pct: m_f64(tool_outcome_cov_pct, MetricCredibility::Computed, has_data, cur_sums.tool_calls > 0),
         tool_error_rate_pct: tool_err_rate_metric,
         avg_tool_calls_per_prompt: m_f64(avg_tools_per_prompt, MetricCredibility::Computed, has_data, cur_sums.prompts > 0),
@@ -1031,7 +1113,7 @@ pub fn query_profiling_index(
                 } else if earliest_ms > prev_start_ms_bound {
                     let gap = (earliest_date - prev_start_date).num_days().max(1) as u32;
                     let prev_miss = gap.min(range_days);
-                    let cur_lead = (earliest_date - start_date).num_days().max(0).min(i64::from(range_days)) as u32;
+                    let cur_lead = (earliest_date - outer_start_date).num_days().max(0).min(i64::from(range_days)) as u32;
                     let msg = if cur_lead > 0 {
                         format!(
                             "最早记录为 {}。上一周期（{} 至 {}）共 {} 天无可见记录，当前周期前 {} 天也无可见记录，暂不输出确定性增长结论。",
@@ -1065,12 +1147,25 @@ pub fn query_profiling_index(
             }
         };
 
+    let g_total_tokens = g_cur
+        .input_tokens
+        .saturating_add(g_cur.output_tokens)
+        .saturating_add(g_cur.thinking_tokens)
+        .saturating_add(g_cur.cache_read_tokens)
+        .saturating_add(g_cur.cache_write_tokens);
+    let g_avg_tools = if g_cur.prompts > 0 {
+        g_cur.tool_calls as f64 / g_cur.prompts as f64
+    } else {
+        0.0
+    };
+    let (_, _, _, g_known_tools, _, g_err_rate_opt) =
+        normalize_tool_outcomes(g_cur.tool_calls, g_cur.tool_succeeded, g_cur.tool_errors);
     let prev_avg_tools = if prev_sums.prompts > 0 {
         prev_sums.tool_calls as f64 / prev_sums.prompts as f64
     } else {
         0.0
     };
-    let (_, _, prev_known_tools, _, prev_err_rate_opt) =
+    let (_, _, _, prev_known_tools, _, prev_err_rate_opt) =
         normalize_tool_outcomes(prev_sums.tool_calls, prev_sums.tool_succeeded, prev_sums.tool_errors);
     let growth = GrowthComparison {
         previous_window_days: range_days,
@@ -1082,20 +1177,20 @@ pub fn query_profiling_index(
         current_leading_empty_days: cur_leading_empty_days,
         has_pause_gap_in_previous,
         previous_coverage_note: prev_note,
-        active_days: compute_delta(Some(cur_sums.active_days as f64), Some(prev_sums.active_days as f64), prev_covered),
-        sessions: compute_delta(Some(cur_sums.sessions as f64), Some(prev_sums.sessions as f64), prev_covered),
-        total_tokens: compute_delta(Some(total_tokens as f64), Some(prev_total_tokens as f64), prev_covered && has_tokens),
-        avg_tool_calls_per_prompt: compute_delta(Some(avg_tools_per_prompt), Some(prev_avg_tools), prev_covered && cur_sums.prompts > 0),
+        active_days: compute_delta(Some(g_cur.active_days as f64), Some(prev_sums.active_days as f64), prev_covered),
+        sessions: compute_delta(Some(g_cur.sessions as f64), Some(prev_sums.sessions as f64), prev_covered),
+        total_tokens: compute_delta(Some(g_total_tokens as f64), Some(prev_total_tokens as f64), prev_covered && g_total_tokens > 0),
+        avg_tool_calls_per_prompt: compute_delta(Some(g_avg_tools), Some(prev_avg_tools), prev_covered && g_cur.prompts > 0),
         tool_error_rate_pct: compute_delta(
-            tool_err_rate_opt,
+            g_err_rate_opt,
             prev_err_rate_opt,
-            prev_covered && tool_known > 0 && prev_known_tools > 0,
+            prev_covered && g_known_tools > 0 && prev_known_tools > 0,
         ),
-        subagent_calls: compute_delta(Some(cur_sums.subagent_calls as f64), Some(prev_sums.subagent_calls as f64), prev_covered),
-        distinct_projects: compute_delta(Some(cur_sums.distinct_projects as f64), Some(prev_sums.distinct_projects as f64), prev_covered),
+        subagent_calls: compute_delta(Some(g_cur.subagent_calls as f64), Some(prev_sums.subagent_calls as f64), prev_covered),
+        distinct_projects: compute_delta(Some(g_cur.distinct_projects as f64), Some(prev_sums.distinct_projects as f64), prev_covered),
     };
 
-    // Daily series (for range_days) & 90-day calendar
+    // Daily series (for outer range_days) & 90-day calendar
     let cal_start = today - ChronoDuration::days(89);
     let cal_start_day = local_day_str(cal_start);
     let mut daily_map: BTreeMap<String, DailyPoint> = BTreeMap::new();
@@ -1117,12 +1212,12 @@ pub fn query_profiling_index(
         } else {
             prev_start_day.clone()
         };
-        let earliest_needed = if earliest_needed < start_day {
+        let earliest_needed = if earliest_needed < outer_start_day {
             earliest_needed
         } else {
-            start_day.clone()
+            outer_start_day.clone()
         };
-        let mut dp: Vec<rusqlite::types::Value> = vec![earliest_needed.into(), end_day.clone().into()];
+        let mut dp: Vec<rusqlite::types::Value> = vec![earliest_needed.into(), outer_end_day.clone().into()];
         if let Some(ref a) = agent_filter {
             dp.push(a.clone().into());
             dsql.push_str(&format!(" AND agent_id = ?{}", dp.len()));
@@ -1183,7 +1278,7 @@ pub fn query_profiling_index(
 
     let daily_series: Vec<DailyPoint> = (0..range_days)
         .map(|i| {
-            let d = local_day_str(start_date + ChronoDuration::days(i64::from(i)));
+            let d = local_day_str(outer_start_date + ChronoDuration::days(i64::from(i)));
             daily_map.get(&d).cloned().unwrap_or_else(|| zero_day(d))
         })
         .collect();
@@ -1522,7 +1617,7 @@ pub fn query_profiling_index(
         let tot_sess: u64 = raw.iter().map(|x| x.1).sum();
         for (aid, sessions, prompts, turns, tc, ts, te, aborts, tok, pr_t, un_t, fr_t, usd, dur) in raw {
             let (sub_c, mcp_c, plan_c) = agent_tool_cats.get(&aid).copied().unwrap_or((0, 0, 0));
-            let (succ, unk, _, out_cov, err_rate) = normalize_tool_outcomes(tc, ts, te);
+            let (succ, eff_err, unk, _, out_cov, err_rate) = normalize_tool_outcomes(tc, ts, te);
             let p_cov = if tok > 0 {
                 (pr_t.saturating_add(fr_t) as f64 / tok as f64) * 100.0
             } else {
@@ -1547,7 +1642,7 @@ pub fn query_profiling_index(
                 turns,
                 tool_calls: tc,
                 tool_succeeded: succ,
-                tool_errors: te,
+                tool_errors: eff_err,
                 tool_unknown: unk,
                 tool_outcome_coverage_pct: out_cov,
                 tool_error_rate_pct: err_rate,
@@ -1602,13 +1697,13 @@ pub fn query_profiling_index(
         let tot_calls: u64 = raw.iter().map(|x| x.1).sum::<u64>().max(1);
         raw.into_iter()
             .map(|(tool_category, calls, succ_raw, errors, _unk_raw)| {
-                let (succ, unk, _, out_cov, known_err_opt) =
+                let (succ, eff_err, unk, _, out_cov, known_err_opt) =
                     normalize_tool_outcomes(calls, succ_raw, errors);
                 ToolCategorySlice {
                     tool_category,
                     calls,
                     succeeded: succ,
-                    errors,
+                    errors: eff_err,
                     unknown_outcomes: unk,
                     outcome_coverage_pct: out_cov,
                     error_rate_pct: known_err_opt.unwrap_or(0.0),
@@ -1620,7 +1715,8 @@ pub fn query_profiling_index(
     };
 
     // Top Sessions: strictly aggregated IN-WINDOW from `file_activity_buckets`,
-    // enriched with `lifetime_total_tokens` / `lifetime_turns` from `profile_sessions`.
+    // enriched with `matched_project`/`matched_model` (current filtered slice),
+    // `is_filtered_subset` (project/model filter), and time-only `is_cross_window`.
     let mut top_sessions = Vec::new();
     {
         let mut sql = String::from(
@@ -1647,7 +1743,8 @@ pub fn query_profiling_index(
                     COALESCE(SUM(b.estimated_usd), 0.0) AS w_usd,
                     COALESCE(ps.input_tokens + ps.output_tokens + ps.thinking_tokens + ps.cache_read_tokens + ps.cache_write_tokens, 0) AS l_tok,
                     COALESCE(ps.turns, 0) AS l_turns,
-                    COALESCE(ps.data_fidelity, 'empty')
+                    COALESCE(ps.data_fidelity, 'empty'),
+                    CASE WHEN COALESCE(ps.parent_session_id, '') != '' THEN 1 ELSE 0 END AS is_child
              FROM file_activity_buckets b
              LEFT JOIN profile_sessions ps ON ps.file_key = b.file_key
              WHERE b.day >= ?1 AND b.day <= ?2",
@@ -1671,16 +1768,20 @@ pub fn query_profiling_index(
                 let l_tok = (row.get::<_, i64>(21)? as u64).max(w_tok);
                 let l_turns = (row.get::<_, i64>(22)? as u64).max(w_turns);
                 let prompt_tok = w_in + w_cr + w_cw;
+                let started_at_ms: Option<i64> = row.get(7)?;
+                let ended_at_ms: Option<i64> = row.get(8)?;
                 Ok(SessionSummaryRow {
                     file_key: row.get(0)?,
                     agent_id: row.get(1)?,
                     session_id: row.get(2)?,
                     title_redacted: row.get(3)?,
                     primary_project: row.get(4)?,
+                    matched_project: None,
                     project_trust: ProjectTrust::from_db(&row.get::<_, String>(5)?),
                     primary_model: row.get(6)?,
-                    started_at_ms: row.get(7)?,
-                    ended_at_ms: row.get(8)?,
+                    matched_model: None,
+                    started_at_ms,
+                    ended_at_ms,
                     active_duration_ms: row.get::<_, i64>(9)? as u64,
                     turns: w_turns,
                     user_prompts: row.get::<_, i64>(11)? as u64,
@@ -1691,7 +1792,10 @@ pub fn query_profiling_index(
                     total_tokens: w_tok,
                     lifetime_total_tokens: l_tok,
                     lifetime_turns: l_turns,
-                    is_cross_window: l_tok > w_tok || l_turns > w_turns,
+                    is_cross_window: started_at_ms.is_some_and(|s| s < start_ms)
+                        || ended_at_ms.is_some_and(|e| e > end_ms),
+                    is_filtered_subset: false,
+                    is_child_thread: row.get::<_, i64>(24)? > 0,
                     cache_hit_pct: if prompt_tok > 0 {
                         (w_cr as f64 / prompt_tok as f64) * 100.0
                     } else {
@@ -1705,13 +1809,104 @@ pub fn query_profiling_index(
         {
             top_sessions.push(r.map_err(|e| e.to_string())?);
         }
+
+        if !top_sessions.is_empty() {
+            let keys: Vec<String> = top_sessions.iter().map(|s| s.file_key.clone()).collect();
+
+            // 1. Dominant (project, model, project_trust) within the CURRENT filtered slice.
+            let mut msql = String::from(
+                "SELECT file_key, project, model, MAX(project_trust),
+                        COALESCE(SUM(input_tokens + output_tokens + thinking_tokens + cache_read_tokens + cache_write_tokens), 0) AS tok,
+                        COALESCE(SUM(turns), 0) AS turns
+                 FROM file_activity_buckets
+                 WHERE day >= ?1 AND day <= ?2",
+            );
+            let mut mp: Vec<rusqlite::types::Value> = vec![start_day.clone().into(), end_day.clone().into()];
+            push_in_file_keys_sql(&mut msql, &mut mp, &keys, "file_key");
+            push_project_filter_sql(&mut msql, &mut mp, project_filter.as_deref(), "project");
+            push_model_filter_sql(&mut msql, &mut mp, model_filter.as_deref(), "model");
+            msql.push_str(" GROUP BY file_key, project, model ORDER BY file_key, tok DESC, turns DESC");
+            let mut best_match: HashMap<String, (Option<String>, Option<String>, ProjectTrust)> =
+                HashMap::new();
+            let mut mstmt = conn.prepare(&msql).map_err(|e| e.to_string())?;
+            for r in mstmt
+                .query_map(rusqlite::params_from_iter(mp.iter()), |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?
+            {
+                let (fk, proj, mdl, trust_str) = r.map_err(|e| e.to_string())?;
+                best_match.entry(fk).or_insert_with(|| {
+                    (
+                        if proj.is_empty() { None } else { Some(proj) },
+                        if mdl.is_empty() || mdl == "unknown" { None } else { Some(mdl) },
+                        ProjectTrust::from_db(&trust_str),
+                    )
+                });
+            }
+
+            // 2. Unfiltered in-window totals to cleanly separate project/model filter subsets from time-window splits.
+            let mut usql = String::from(
+                "SELECT file_key,
+                        COALESCE(SUM(input_tokens + output_tokens + thinking_tokens + cache_read_tokens + cache_write_tokens), 0),
+                        COALESCE(SUM(turns), 0)
+                 FROM file_activity_buckets
+                 WHERE day >= ?1 AND day <= ?2",
+            );
+            let mut up: Vec<rusqlite::types::Value> = vec![start_day.clone().into(), end_day.clone().into()];
+            push_in_file_keys_sql(&mut usql, &mut up, &keys, "file_key");
+            usql.push_str(" GROUP BY file_key");
+            let mut unfiltered_win: HashMap<String, (u64, u64)> = HashMap::new();
+            let mut ustmt = conn.prepare(&usql).map_err(|e| e.to_string())?;
+            for r in ustmt
+                .query_map(rusqlite::params_from_iter(up.iter()), |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)? as u64,
+                        row.get::<_, i64>(2)? as u64,
+                    ))
+                })
+                .map_err(|e| e.to_string())?
+            {
+                let (fk, tok, turns) = r.map_err(|e| e.to_string())?;
+                unfiltered_win.insert(fk, (tok, turns));
+            }
+
+            let has_pm_filter = project_filter.is_some() || model_filter.is_some();
+            for s in &mut top_sessions {
+                if let Some((mp_opt, mm_opt, mtrust)) = best_match.get(&s.file_key) {
+                    s.matched_project = mp_opt.clone();
+                    s.matched_model = mm_opt.clone();
+                    if mp_opt.is_some() {
+                        s.project_trust = *mtrust;
+                    } else if has_pm_filter {
+                        s.project_trust = ProjectTrust::Unassigned;
+                    }
+                }
+                let (u_tok, u_turns) = unfiltered_win
+                    .get(&s.file_key)
+                    .copied()
+                    .unwrap_or((s.total_tokens, s.turns));
+                s.is_filtered_subset =
+                    has_pm_filter && (s.total_tokens < u_tok || s.turns < u_turns);
+                s.is_cross_window = s.started_at_ms.is_some_and(|st| st < start_ms)
+                    || s.ended_at_ms.is_some_and(|en| en > end_ms)
+                    || u_tok < s.lifetime_total_tokens
+                    || u_turns < s.lifetime_turns;
+            }
+        }
     }
 
     // Diagnostics (strictly filtered by time, agent, project, AND model + true total/session counts!)
     let mut diagnostics = Vec::new();
     let (total_diagnostics_count, diagnostic_session_count): (u64, u64) = {
         let mut where_sql = String::from("WHERE detected_at_ms >= ?1 AND detected_at_ms <= ?2");
-        let mut p: Vec<rusqlite::types::Value> = vec![day_start_ms(start_date).into(), day_end_ms(today).into()];
+        let mut p: Vec<rusqlite::types::Value> = vec![start_ms.into(), end_ms.into()];
         if let Some(ref a) = agent_filter {
             p.push(a.clone().into());
             where_sql.push_str(&format!(" AND agent_id = ?{}", p.len()));
@@ -1731,7 +1926,7 @@ pub fn query_profiling_index(
         let list_sql = format!(
             "SELECT id, file_key, agent_id, session_id, project, model, kind, severity, detected_at_ms, count, evidence_json
              FROM file_diagnostics {where_sql}
-             ORDER BY detected_at_ms DESC LIMIT 50"
+             ORDER BY CASE severity WHEN 'err' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END, detected_at_ms DESC LIMIT 500"
         );
         let mut stmt = conn.prepare(&list_sql).map_err(|e| e.to_string())?;
         for r in stmt

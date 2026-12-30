@@ -70,6 +70,7 @@ interface GeminiAccountState extends GeminiDisplayCache {
   fetchCurrentAccountId: () => Promise<void>;
   fetchClientInfo: () => Promise<void>;
   accountsChanged: (reason: string) => Promise<void>;
+  refreshQuota: (id: string) => Promise<void>;
   switchAccount: (id: string) => Promise<Awaited<ReturnType<typeof service.switchGeminiDesktopAccount>>>;
 }
 
@@ -164,6 +165,14 @@ export const useGeminiAccountStore = create<GeminiAccountState>((set, get) => ({
       });
     }
     return pendingClient;
+  },
+
+  refreshQuota: async (id) => {
+    try {
+      await service.refreshGeminiDesktopAccount(id);
+    } finally {
+      await get().accountsChanged('refresh');
+    }
   },
 
   accountsChanged: async (reason) => {

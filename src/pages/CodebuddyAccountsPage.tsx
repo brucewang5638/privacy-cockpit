@@ -44,7 +44,6 @@ import { getUsage as getCodebuddyUsage } from '../utils/codebuddy-suite/quota-mo
 import { QuickSettingsPopover } from '../components/QuickSettingsPopover';
 import { useProviderAccountsPage } from '../hooks/useProviderAccountsPage';
 import { PlatformOverviewTabsHeader, PlatformOverviewTab } from '../components/platform/PlatformOverviewTabsHeader';
-import { CodebuddyInstancesContent } from './CodebuddyInstancesPage';
 import { DosageNotifyUsageStatus } from '../components/platform/DosageNotifyUsageStatus';
 import { MultiSelectFilterDropdown, type MultiSelectFilterOption } from '../components/MultiSelectFilterDropdown';
 import { compareCurrentAccountFirst } from '../utils/currentAccountSort';
@@ -610,9 +609,7 @@ export function CodebuddyAccountsPage() {
         active={activeTab}
         onTabChange={setActiveTab}
       />
-      {activeTab === 'instances' ? (
-        <CodebuddyInstancesContent accountsForSelect={sortedAccounts} />
-      ) : activeTab === 'sessions' ? (
+      {activeTab === 'sessions' ? (
         <CodebuddySessionManager platform="intl" accounts={store.accounts as any} />
       ) : (
         <>

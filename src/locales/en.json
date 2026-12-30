@@ -204,9 +204,9 @@
     "desktopQuotaCapsule": "Quota capsule",
     "desktopQuotaCapsuleRecommended": "Suggested",
     "desktopQuotaCapsuleTooltip": "Automatically refreshes quota inside Cockpit by reading status from the active Antigravity app without relying on Cockpit's auto-refresh. Also works when Quota Auto Refresh is disabled.",
-    "desktopQuotaCapsuleEnabledTooltip": "Only works when Antigravity is launched using Cockpit Tools.",
+    "desktopQuotaCapsuleEnabledTooltip": "Only works when Antigravity is launched using Privacy Cockpit.",
     "restoreDesktopDefaults": "Restore client defaults",
-    "desktopSettingsHint": "Layout and default local permissions are applied when Antigravity is launched from Cockpit Tools.",
+    "desktopSettingsHint": "Layout and default local permissions are applied when Antigravity is launched from Privacy Cockpit.",
     "showCommonSettings": "Show common settings",
     "showCommonSettingsHint": "Show desktop language, layout, permissions, and Quota Capsule on Account Overview.",
     "hideCommonSettings": "Close common settings",
@@ -583,18 +583,18 @@
     "commonSettings": "Common settings",
     "automation": {
       "invalidPlatform": "Unknown account platform. Run cockpit-cli account platforms to see the supported IDs.",
-      "hostUnavailable": "Start the Cockpit Tools desktop app for this data directory and try again.",
-      "responseTimeout": "Cockpit Tools did not return a result in time. Check the current state before repeating a change.",
+      "hostUnavailable": "Start the Privacy Cockpit desktop app for this data directory and try again.",
+      "responseTimeout": "Privacy Cockpit did not return a result in time. Check the current state before repeating a change.",
       "versionMismatch": "The CLI and desktop app use different account automation versions. Update them together.",
-      "hostFeatureUnavailable": "Update the Cockpit Tools desktop app to use this feature.",
+      "hostFeatureUnavailable": "Update the Privacy Cockpit desktop app to use this feature.",
       "unauthorized": "The local account automation request could not be authenticated.",
       "invalidAccountId": "Pass an account ID from the selected platform or API service member list.",
       "accountNotFound": "The account was not found on the selected platform.",
       "invalidTag": "Tags must be non-empty and at most 20 characters.",
       "groupNotFound": "The requested Codex account group was not found.",
       "groupNameAmbiguous": "More than one Codex account group has that name. Use the group ID instead.",
-      "operationFailed": "Cockpit Tools could not complete the operation. See the app logs for details.",
-      "appPathMissing": "Configure the client path in Cockpit Tools and retry the switch.",
+      "operationFailed": "Privacy Cockpit could not complete the operation. See the app logs for details.",
+      "appPathMissing": "Configure the client path in Privacy Cockpit and retry the switch.",
       "appPathMissingAfterSwitch": "The account was switched. Configure the client path before launching it.",
       "switchBusy": "An account switch is already in progress for this client. Try again when it finishes.",
       "quotaUnsupported": "This account type has no live quota refresh through this command. Query the last saved quota without --refresh.",
@@ -626,7 +626,7 @@
     "apiBudget": {
       "sharedPool": "Shared pool",
       "keyScope": "This key",
-      "upgradeRequired": "Update Cockpit Tools on the gateway computer to view statistics and request history.",
+      "upgradeRequired": "Update Privacy Cockpit on the gateway computer to view statistics and request history.",
       "gatewayName": "Cockpit Gateway",
       "accountingNote": "Recorded charges stay fixed when prices are recalculated; estimates may differ. Budgets reset in UTC.",
       "preparing": "Preparing historical statistics in the background. Please retry shortly.",
@@ -721,7 +721,7 @@
       "quotaReadFailed": "Couldn’t load the latest quotas. Try again.",
       "quotaReadAfterRefreshFailed": "Account quotas refreshed, but the latest totals couldn’t be loaded.",
       "refreshPartial": "Some account quotas could not be refreshed. Available results are retained.",
-      "hostUnavailable": "Cockpit Tools is disconnected. Refresh is paused.",
+      "hostUnavailable": "Privacy Cockpit is disconnected. Refresh is paused.",
       "refreshing": "Refreshing…",
       "recent": "Recent records",
       "recentAccount": "Last used account",
@@ -1254,7 +1254,7 @@
         "launchFailed": "Could not open the browser. Try again."
       }
     },
-    "appName": "Songsong Desk",
+    "appName": "Privacy Cockpit",
     "collapse": "Collapse",
     "confirmDelete": "Confirm Delete",
     "confirmDeleteTag": "Confirm Tag Deletion",
@@ -1346,7 +1346,7 @@
       "backToCurrent": "Back",
       "switchToThisAccount": "Switch",
       "openDetails": "Open details",
-      "openCockpitTools": "Open Cockpit Tools"
+      "openCockpitTools": "Open Privacy Cockpit"
     },
     "empty": {
       "title": "No accounts",
@@ -1433,7 +1433,7 @@
     "flowNoticePermission": "Local read/write & crypto: macOS reads and writes official account_config and Keychain-encrypted credentials; Windows saves and atomically swaps %APPDATA%\\Gemini session profiles, decrypting auth cookies via local DPAPI upon login completion to identify the account without modifying other apps.",
     "flowNoticeNetwork": "Network & upload scope: OAuth sign-in, account identity lookup, and official usage queries connect directly to official Google / Gemini endpoints only; local keys, cookies, and chats are never uploaded to third-party services.",
     "sessionLoginRequired": "Switched to an isolated session slot and opened Gemini. Sign in once in the window; future switches will restore automatically.",
-    "windowsLoginDesc": "Click below to open the Gemini desktop sign-in page. Once you sign in with Google, Cockpit Tools automatically saves the local session profile for one-click switching.",
+    "windowsLoginDesc": "Click below to open the Gemini desktop sign-in page. Once you sign in with Google, Privacy Cockpit automatically saves the local session profile for one-click switching.",
     "windowsLoginStart": "Sign in with Gemini",
     "windowsLoginWaiting": "Waiting for sign-in in Gemini window...",
     "windowsLoginHint": "The session will be saved automatically once Gemini finishes loading. Keep the window open.",
@@ -1510,17 +1510,17 @@
   },
   "sponsors": {
     "pageTitle": "Sponsors",
-    "pageDesc": "Thanks to these sponsors for supporting Cockpit Tools.",
+    "pageDesc": "Thanks to these sponsors for supporting Privacy Cockpit.",
     "loading": "Loading sponsors...",
     "emptyTitle": "No sponsors yet",
     "emptyDesc": "The remote sponsor module is currently disabled.",
     "listAriaLabel": "Sponsor list",
-    "defaultDescription": "Thanks for supporting Cockpit Tools.",
+    "defaultDescription": "Thanks for supporting Privacy Cockpit.",
     "openSponsor": "Open"
   },
   "relay": {
     "pageTitle": "Exclusive Relay",
-    "pageDesc": "A partnered API service for Cockpit Tools users that can be used with Codex API Key accounts.",
+    "pageDesc": "A partnered API service for Privacy Cockpit users that can be used with Codex API Key accounts.",
     "loading": "Loading relay...",
     "emptyTitle": "Relay disabled",
     "emptyDesc": "The remote configuration has not enabled the exclusive relay.",
@@ -1710,7 +1710,7 @@
       "title": "Use API key",
       "family": "Group",
       "platform": "Current system",
-      "unsupportedGroup": "Cockpit Tools does not yet have a client configuration template for APIKEY.FUN’s {{family}} endpoint. You can configure it manually in a client that supports this endpoint."
+      "unsupportedGroup": "Privacy Cockpit does not yet have a client configuration template for APIKEY.FUN’s {{family}} endpoint. You can configure it manually in a client that supports this endpoint."
     },
     "campaign": {
       "badge": "11.11",
@@ -1982,12 +1982,12 @@
         "summary": "Unprefixed models use the current subscription; prefixed models such as cpa/gpt-5.6-sol are forwarded to a third-party API. Both depend on the local routing service.",
         "rowSummary": "Unprefixed models use the current subscription; prefixed models such as cpa/gpt-5.6-sol are forwarded to a third-party API. Both depend on the local routing service.",
         "confirmEnableTitle": "Enable third-party API routing?",
-        "confirmEnableMessage": "Codex model requests will be routed through the local Cockpit Tools service. If the service is not running, both subscription and third-party models may be unavailable.\n\nEnable routing?",
+        "confirmEnableMessage": "Codex model requests will be routed through the local Privacy Cockpit service. If the service is not running, both subscription and third-party models may be unavailable.\n\nEnable routing?",
         "confirmEnableAction": "Enable",
         "confirmDisableTitle": "Disable third-party API routing?",
         "confirmDisableMessage": "After this change takes effect, the local gateway will stop, native subscription access will be restored, and third-party models will be unavailable.\n\nDisable routing?",
         "confirmDisableAction": "Disable",
-        "modalTip": "Subscription and third-party models both pass through the local routing service. Keep Cockpit Tools running in the background. The service recovers automatically and falls back to the official configuration after repeated failures.",
+        "modalTip": "Subscription and third-party models both pass through the local routing service. Keep Privacy Cockpit running in the background. The service recovers automatically and falls back to the official configuration after repeated failures.",
         "modelRequired": "Each enabled API route must include at least one model.",
         "runningSaveTitle": "When should routing take effect?",
         "runningSaveMessage": "This Codex instance is running. Replacing the local service now will interrupt the current conversation.\n\nChoose Save and restart Codex to apply now, or Save for later to keep the current session unchanged.",
@@ -2145,7 +2145,7 @@
       "available": "Free disk space {{size}}",
       "updated": "Scanned {{date}}",
       "partial": "The scan was incomplete. Sizes shown are the amounts measured so far.",
-      "host": "Cockpit Tools data",
+      "host": "Privacy Cockpit data",
       "worktrees": "Worktrees",
       "sessions": "Sessions",
       "runtimes": "Runtimes",
@@ -2187,7 +2187,7 @@
       "platform": "Platform"
     },
     "title": "Settings",
-    "subtitle": "Customize your Cockpit Tools experience.",
+    "subtitle": "Customize your Privacy Cockpit experience.",
     "general": {
       "accountLevelRefreshSummary": "Show settings",
       "accountLevelRefreshSummaryActive": "Accounts configured: {{count}}",
@@ -2270,7 +2270,7 @@
       "floatingCardStartupDesc": "Display the floating account card automatically after app launch",
       "floatingCardAlwaysOnTop": "Keep floating card on top by default",
       "floatingCardAlwaysOnTopDesc": "New floating card windows stay on top when opened",
-      "appAutoLaunch": "Launch Cockpit Tools at login",
+      "appAutoLaunch": "Launch Privacy Cockpit at login",
       "appAutoLaunchDesc": "Start the app after sign-in. If Windows shows a PowerShell error at boot, turn this off.",
       "startupWakeupDisabled": "Disabled",
       "startupWakeupImmediate": "Wake up immediately",
@@ -2280,8 +2280,8 @@
       "floatingCardShowNowAction": "Show floating card",
       "dataDir": "Data Directory",
       "dataDirDesc": "Storage location for accounts and configuration files.",
-      "dataDirPending": "After restarting, Cockpit Tools will read data from {{path}}.",
-      "dataDirPendingDefault": "After restarting, Cockpit Tools will use the default directory.",
+      "dataDirPending": "After restarting, Privacy Cockpit will read data from {{path}}.",
+      "dataDirPendingDefault": "After restarting, Privacy Cockpit will use the default directory.",
       "dataDirEnvironment": "The current launch uses the directory specified by COCKPIT_TOOLS_DATA_DIR.",
       "topRightAdVisible": "Show top promo",
       "topRightAdVisibleDesc": "Hide the top promo slot in the app. The Sponsors page is not affected.",
@@ -2498,7 +2498,7 @@
       "tokenKeeper": "Auth keep-alive",
       "tokenKeeperDesc": "Refresh account tokens in small batches only when authorization is close to expiry, reducing background request pressure for large account sets.",
       "autoImportFromLocal": "Auto-import local accounts",
-      "autoImportFromLocalDesc": "When enabled, Cockpit Tools immediately scans local client logins and imports them, then keeps importing when the official client switches accounts. The system keychain may prompt once; choose Always Allow.",
+      "autoImportFromLocalDesc": "When enabled, Privacy Cockpit immediately scans local client logins and imports them, then keeps importing when the official client switches accounts. The system keychain may prompt once; choose Always Allow.",
       "reducedMotion": "Reduce motion",
       "reducedMotionDesc": "Cut page fades, modal transitions, shadows, blur, and smooth scrolling; keep essential loading feedback",
       "autoImportFromLocalScanning": "Scanning local accounts… you can turn this off anytime",
@@ -2572,7 +2572,7 @@
           "off": "Turn on native Tab predictions first."
         },
         "nativePredictions": "Native next-step predictions (Tab)",
-        "nativePredictionsDesc": "On by default. Suggestions use your current conversation’s API provider and model and incur additional API usage. After changing this setting, restart the affected Codex instances and keep Cockpit Tools running."
+        "nativePredictionsDesc": "On by default. Suggestions use your current conversation’s API provider and model and incur additional API usage. After changing this setting, restart the affected Codex instances and keep Privacy Cockpit running."
       },
       "menuBarQuotaLayout": "Quota layout",
       "menuBarQuotaLayoutDesc": "Horizontal single line uses larger text. Compact two-line shows the remaining quotas for both windows while taking up less menu bar space. With only one window, it falls back to horizontal single line.",
@@ -2865,7 +2865,7 @@
       "proxyUrlRequired": "Proxy URL cannot be empty when global proxy is enabled."
     },
     "about": {
-      "appName": "Songsong Desk",
+      "appName": "Privacy Cockpit",
       "slogan": "Professional Account Solution",
       "author": "Author",
       "wechat": "WeChat",
@@ -2953,7 +2953,7 @@
       "title": "Command-line tools",
       "updateAvailable": "Update available",
       "setupDesc": "Copy a prompt to have your AI client install the local skill and configure MCP.",
-      "mcpDesc": "Copy the configuration or use a prompt to add the Cockpit Tools service to your AI client.",
+      "mcpDesc": "Copy the configuration or use a prompt to add the Privacy Cockpit service to your AI client.",
       "skillDesc": "Export the skill file or copy the installation prompt for your AI client.",
       "description": "Use cockpit-cli to query accounts and quotas and switch accounts.",
       "notInstalled": "Command not installed",
@@ -3846,7 +3846,7 @@
     "stoppingApiService": "Stopping API service...",
     "stopApiServiceFailed": "Couldn't stop the API service. Disable it first and try again.",
     "stopApiServiceFailedContinue": "The API service did not stop cleanly. Restarting anyway...",
-    "installFailedTranslocated": "The app is running from a read-only location (macOS App Translocation), so the update cannot be installed. Quit Cockpit Tools, move it to the Applications folder in Finder, open it again, then retry the update."
+    "installFailedTranslocated": "The app is running from a read-only location (macOS App Translocation), so the update cannot be installed. Quit Privacy Cockpit, move it to the Applications folder in Finder, open it again, then retry the update."
   },
   "closeDialog": {
     "minimizeWindow": "Minimize",
@@ -4522,7 +4522,7 @@
       "authJson": "auth.json",
       "sub2api": "sub2api",
       "cpa": "cpa",
-      "agentIdentityCpaUnsupported": "Agent Identity accounts cannot be exported as cpa. Choose Cockpit Tools or sub2api.",
+      "agentIdentityCpaUnsupported": "Agent Identity accounts cannot be exported as cpa. Choose Privacy Cockpit or sub2api.",
       "agentIdentityPrivateKeyNotice": "This export contains an Agent Identity private key that can restore the account on another device. Protect it like a password.",
       "buildFailed": "Unable to create the export: the selected accounts include an unsupported type or incomplete credentials.",
       "downloadAll": "Download All",
@@ -4701,8 +4701,8 @@
       "testAuthFailed": "Service is reachable, but authentication failed: {{detail}}. Check the API service key or account sign-in state.",
       "testServiceUnavailable": "Service is reachable, but currently unavailable: {{detail}}. Check whether the service is enabled, the account collection is empty, or accounts are usable.",
       "gatewayErrors": {
-        "authUnavailable": "No account is currently schedulable; the account may be cooling down, unauthorized, or quota-limited. Check account status in the Cockpit Tools API Service page.",
-        "authNotFound": "No usable account is configured in the account pool. Add or enable an account in the Cockpit Tools API Service page.",
+        "authUnavailable": "No account is currently schedulable; the account may be cooling down, unauthorized, or quota-limited. Check account status in the Privacy Cockpit API Service page.",
+        "authNotFound": "No usable account is configured in the account pool. Add or enable an account in the Privacy Cockpit API Service page.",
         "accountConcurrencyExceeded": "Account concurrency limit reached. Try again later.",
         "providerRetryAfter": "The provider requested a pause. Try again in {{seconds}} seconds.",
         "audioInvalidRequest": "Invalid audio request: {{detail}}",
@@ -8170,7 +8170,7 @@
       "legacyReasonManual": "Manual reset",
       "legacyReasonCheck": "Background check"
     },
-    "standaloneSwitchRequiresDesktop": "Open the Cockpit Tools desktop app to apply this account’s instance settings.",
+    "standaloneSwitchRequiresDesktop": "Open the Privacy Cockpit desktop app to apply this account’s instance settings.",
     "standaloneProfileMismatch": "The terminal and desktop app use different default Codex folders. Switch accounts in the intended instance."
   },
   "codebuddy": {
@@ -9360,7 +9360,7 @@
       "statusOn": "On",
       "statusOff": "Off",
       "connection": "Phones can still pair and communicate with the computer in real time when telemetry is off.",
-      "launchScope": "Telemetry settings apply to the default instance launched from Cockpit Tools.",
+      "launchScope": "Telemetry settings apply to the default instance launched from Privacy Cockpit.",
       "restartPending": "Settings saved. Restart T3 Code to apply the telemetry changes.",
       "environmentBlocked": "Disabled by {{variable}}.",
       "policyBlocked": "Disabled by system policy.",
@@ -9546,7 +9546,7 @@
     },
     "planUnlinked": "Unlinked",
     "usagePending": "Awaiting sync",
-    "syncUnavailable": "Could not sync tunnel quota. Launch T3 Code from Cockpit Tools and sign in to this account.",
+    "syncUnavailable": "Could not sync tunnel quota. Launch T3 Code from Privacy Cockpit and sign in to this account.",
     "pendingSyncIdentity": "Launch T3 Code to sync",
     "overview": {
       "setDefaultAccount": "Set as default",
@@ -10868,8 +10868,8 @@
     "desc": "Manage OpenCode Go/Zen API keys and filter by tier. Keys stay in local app data."
   },
   "chatgptPlan": {
-    "callbackReceived": "Authorization callback received. Return to Cockpit Tools to view the result.",
-    "callbackFailed": "The callback is invalid or authorization is incomplete. Return to Cockpit Tools and try again.",
+    "callbackReceived": "Authorization callback received. Return to Privacy Cockpit to view the result.",
+    "callbackFailed": "The callback is invalid or authorization is incomplete. Return to Privacy Cockpit and try again.",
     "title": "ChatGPT plan",
     "description": "Authorize your ChatGPT plan separately to power API Service requests.",
     "localStatsHint": "Request and token counts cover only calls through this API Service. Check plan usage in ChatGPT.",
@@ -10878,7 +10878,7 @@
     "manage": "Manage",
     "manageTitle": "Manage plan access",
     "connectTitle": "Official OpenAI authorization",
-    "consent": "Allow Cockpit Tools to use your ChatGPT plan for model requests. Manage usage and limits in ChatGPT settings.",
+    "consent": "Allow Privacy Cockpit to use your ChatGPT plan for model requests. Manage usage and limits in ChatGPT settings.",
     "credentialsHint": "Plan credentials are saved separately on this device and renewed by API Service. Existing Codex sign-in and account switching stay unchanged.",
     "waiting": "Waiting for authorization in your browser…",
     "reopen": "Reopen",
@@ -11410,7 +11410,7 @@
       },
       "empty": {
         "title": "No quota observation history recorded yet",
-        "desc": "Refresh your Antigravity accounts in Cockpit Tools while using the IDE so quota drops can be correlated against local token consumption."
+        "desc": "Refresh your Antigravity accounts in Privacy Cockpit while using the IDE so quota drops can be correlated against local token consumption."
       },
       "attribution": {
         "attributed": "Token spend is attributed per account using desktop session ownership spans.",
@@ -11594,7 +11594,7 @@
     },
     "powertoolsSync": {
       "title": "Auto two-way sync with agy-powertools",
-      "description": "Automatically sync eligible Antigravity accounts and the active sign-in between Cockpit Tools and agy-powertools on desktop switches and background checks.",
+      "description": "Automatically sync eligible Antigravity accounts and the active sign-in between Privacy Cockpit and agy-powertools on desktop switches and background checks.",
       "syncNow": "Sync now",
       "pendingSwitch": "Skipped sync because Powertools has a switch in progress.",
       "syncedSummary": "Sync finished: {{imported}} imported/updated in Cockpit, {{exported}} synced to Powertools.",

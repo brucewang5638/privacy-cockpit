@@ -363,7 +363,7 @@ test('ExtensionsHubPage stays native, uses plain Chinese labels, and has origin 
   assert.ok(src.includes('我的'));
   assert.ok(src.includes('从其他工具添加'));
   assert.ok(src.includes('看用法'));
-  assert.ok(src.includes('ex-checkbox'));
+  assert.ok(src.includes('dt-checkbox'));
   assert.ok(!src.includes('分配给 AI'));
   assert.ok(!src.includes('多工具共用'));
   assert.ok(!src.includes('也用于：'));

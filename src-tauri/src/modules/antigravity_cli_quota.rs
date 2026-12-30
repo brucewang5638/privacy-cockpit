@@ -197,6 +197,8 @@ fn command_data<T: DeserializeOwned>(
                 } else if message.contains("authentication required")
                     || message.contains("not authenticated")
                     || message.contains("you are not logged into antigravity")
+                    || message.contains("please sign in")
+                    || message.contains("launch the cli without arguments to sign in")
                 {
                     QuotaError::AuthRequired
                 } else if !success
@@ -547,11 +549,19 @@ pub(super) async fn run(
     .map_err(|_| QuotaError::Io)
 }
 
+fn apply_token_login_mode(cmd: &mut Command, token: &TokenData) {
+    cmd.env(
+        "AGY_UNIFIED_LOGIN",
+        if token.is_unified_oauth() { "1" } else { "0" },
+    );
+}
+
 pub(super) async fn profile_command(
     account: Account,
 ) -> Result<(tempfile::TempDir, Command), String> {
     let binary = super::antigravity_unified_oauth::resolve_unified_cli().await?;
     let proxy = super::antigravity_proxy::launch_proxy(&account.id).await?;
+    let token = account.token.clone();
     let home = tokio::task::spawn_blocking(move || {
         let home = create_profile_home().map_err(|_| QuotaError::Io.code())?;
         let data = super::account::get_data_dir()?;
@@ -561,6 +571,7 @@ pub(super) async fn profile_command(
     .await
     .map_err(|e| e.to_string())??;
     let mut cmd = command(&binary, home.path()).map_err(|e| e.code())?;
+    apply_token_login_mode(&mut cmd, &token);
     cmd.envs(antigravity_cli_proxy_pairs(&proxy).into_iter().flatten());
     Ok((home, cmd))
 }
@@ -737,6 +748,7 @@ async fn fetch_with_cli(
         .flatten()
         .find_map(|(name, value)| (name == "https_proxy").then_some(value.as_str()));
     let mut usage = command(binary, home.path())?;
+    apply_token_login_mode(&mut usage, &account.token);
     usage
         .args(["usage", "--json"])
         .envs(proxy.iter().flatten().cloned());
@@ -764,6 +776,7 @@ async fn fetch_with_cli(
 
     let balance = async {
         let mut credits = command(binary, home.path())?;
+        apply_token_login_mode(&mut credits, &account.token);
         credits.args(CREDITS_ARGS).envs(proxy.into_iter().flatten());
         let (status, stdout, stderr) = run(credits, Duration::from_secs(12)).await?;
         let balance = command_data::<CreditsData>(&stdout, &stderr, status.success(), "credits")?;
@@ -1211,6 +1224,40 @@ echo 1.5.29
         assert_eq!(
             normalize_usage(b"", stderr, false).unwrap_err(),
             QuotaError::QuotaUnsupported
+        );
+    }
+
+    #[test]
+    fn please_sign_in_maps_to_auth_required_and_login_mode_env_matches_token() {
+        let stderr = b"Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.";
+        assert_eq!(
+            normalize_usage(b"", stderr, false).unwrap_err(),
+            QuotaError::AuthRequired
+        );
+
+        let mut legacy_cmd = command(Path::new("agy"), Path::new("quota-profile")).unwrap();
+        let legacy_token = TokenData::new("a".into(), "r".into(), 3600, None, None, None);
+        apply_token_login_mode(&mut legacy_cmd, &legacy_token);
+        assert_eq!(
+            legacy_cmd
+                .as_std()
+                .get_envs()
+                .find(|(k, _)| *k == "AGY_UNIFIED_LOGIN")
+                .and_then(|(_, v)| v.and_then(|v| v.to_str())),
+            Some("0")
+        );
+
+        let mut unified_cmd = command(Path::new("agy"), Path::new("quota-profile")).unwrap();
+        let mut unified_token = TokenData::new("a".into(), "r".into(), 3600, None, None, None);
+        unified_token.oauth_client_key = Some(crate::modules::oauth::UNIFIED_OAUTH_CLIENT_KEY.into());
+        apply_token_login_mode(&mut unified_cmd, &unified_token);
+        assert_eq!(
+            unified_cmd
+                .as_std()
+                .get_envs()
+                .find(|(k, _)| *k == "AGY_UNIFIED_LOGIN")
+                .and_then(|(_, v)| v.and_then(|v| v.to_str())),
+            Some("1")
         );
     }
 }

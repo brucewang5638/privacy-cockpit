@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { DialogFrame, DialogSurface } from './DialogFrame';
 import { useDialogFieldValidation } from '../hooks/useDialogFieldValidation';
 import { useEscCloseTopmost } from '../hooks/useEscClose';
@@ -762,7 +763,7 @@ export function PlatformLayoutModal({
     setPinSaveError('');
     void saveDurableUiSetting(WORKSPACE_PINS_KEY, JSON.stringify(next), true).catch((error) => {
       if (pinSaveSequence.current === sequence) {
-        setPinSaveError(t('settings.network.saveFailed', { error: String(error) }));
+        setPinSaveError(t('settings.network.saveFailed', { error: displayError(error) }));
       }
     });
   };

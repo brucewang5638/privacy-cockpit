@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { guideAdded, guideUsed } from '../components/account-guide/model';
 import type { AddDialogAttempt } from '../utils/addDialogSession';
 import { resolveOpenAIUsageConfig, resolveAccountUsageBaseUrl, isOpenAIOfficialUsageAccount } from '../utils/openaiOfficialUsage';
@@ -432,7 +433,7 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
         if (raw === "CODEX_STALE_ACCOUNT") {
           return t(
             "codex.authError.staleAccount",
-            "该账号已不在本地账号库中，账号列表已刷新。请重新导入或重新登录该 Codex 账号。",
+            "该账号已不在本地账号中心中，账号列表已刷新。请重新导入或重新登录该 Codex 账号。",
           );
         }
         if (
@@ -712,7 +713,7 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
         try {
           await switchRemoteAccount(target, accountId);
         } catch (err) {
-          setMessage({ text: t("messages.switchFailed", { error: String(err) }), tone: "error" });
+          setMessage({ text: t("messages.switchFailed", { error: displayError(err) }), tone: "error" });
         }
         return;
       }

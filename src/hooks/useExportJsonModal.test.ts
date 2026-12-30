@@ -185,3 +185,18 @@ test('Antigravity retry preserves anonymous records, note choice and the origina
     assert.equal(ui.state().jsonContent, '');
   }
 });
+
+test('完整备份首次导出和失败重试都使用点击时的平台', async () => {
+  const ui = renderExport();
+  const requests: string[][] = [];
+  await ui.state().startExport(['a', 'b'], 'selected', async (ids) => {
+    requests.push(ids);
+    const first = ids.length === 2;
+    return { json: JSON.stringify([{ id: ids[0] }]), requestedIds: ids,
+      exported: 1, failedIds: first ? ['b'] : [], excludedIds: [] };
+  });
+  await ui.state().batch!.retry();
+  assert.deepEqual(requests, [['a','b'], ['b']]);
+  assert.equal(ui.requests.size, 0);
+  assert.equal(ui.state().batch?.exported, 2);
+});

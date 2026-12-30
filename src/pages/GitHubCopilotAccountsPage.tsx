@@ -53,7 +53,6 @@ import { usePlatformAccountGroups } from '../hooks/usePlatformAccountGroups';
 import { buildGitHubCopilotAccountPresentation } from '../presentation/platformAccountPresentation';
 
 import { GitHubCopilotOverviewTabsHeader, GitHubCopilotTab } from '../components/GitHubCopilotOverviewTabsHeader';
-import { GitHubCopilotInstancesContent } from './GitHubCopilotInstancesPage';
 import { QuickSettingsPopover } from '../components/QuickSettingsPopover';
 import { useProviderAccountsPage } from '../hooks/useProviderAccountsPage';
 import { MultiSelectFilterDropdown, type MultiSelectFilterOption } from '../components/MultiSelectFilterDropdown';
@@ -317,11 +316,6 @@ export function GitHubCopilotAccountsPage() {
     const diff = bValue - aValue;
     return sortDirection === 'desc' ? diff : -diff;
   }, [currentAccountId, parseResetAt, resolveUsageMetric, sortBy, sortDirection]);
-
-  const sortedAccountsForInstances = useMemo(
-    () => [...accounts].sort(compareAccountsBySort),
-    [accounts, compareAccountsBySort],
-  );
 
   const filteredAccounts = useMemo(() => {
     let result = [...accounts];
@@ -1395,9 +1389,6 @@ export function GitHubCopilotAccountsPage() {
         </>
       )}
 
-      {activeTab === 'instances' && (
-        <GitHubCopilotInstancesContent accountsForSelect={sortedAccountsForInstances} />
-      )}
     </div>
   );
 }

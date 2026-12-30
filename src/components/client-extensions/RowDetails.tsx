@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BookOpen, ChevronDown, Copy, FileText, FolderInput, Pencil, Send, Trash2 } from 'lucide-react';
@@ -30,7 +31,7 @@ function SkillDocument({ id, source, builtin }: { id: string; source: string; bu
         if (live) setDetail(next);
       })
       .catch((err) => {
-        if (live) setError(String(err));
+        if (live) setError(displayError(err));
       })
       .finally(() => clearTimeout(timeout));
     return () => {
@@ -63,7 +64,7 @@ function SkillDocument({ id, source, builtin }: { id: string; source: string; bu
           onClick={() =>
             void writeText(detail.skillMdContent)
               .then(() => setCopied(true))
-              .catch((e) => setError(String(e)))
+              .catch((e) => setError(displayError(e)))
           }
         >
           <Copy size={14} />

@@ -118,8 +118,8 @@ function detailView(h: ReturnType<ReturnType<typeof sessionUsageHarness>>) {
 
 const costCases = [
   { name: 'priced usage', modelCosts: [0.125, 0.25], total: 0.375, expected: '$0.3750', expectedTitle: 'codex.sessionUsage.analysis.costHelp' },
-  { name: 'mixed pricing', modelCosts: [0.125, undefined], total: 0.125, expected: '—', expectedTitle: 'codex.sessionUsage.analysis.unpriced' },
-  { name: 'unpriced usage', modelCosts: [undefined], total: 0, expected: '—', expectedTitle: 'codex.sessionUsage.analysis.noModelPricing' },
+  { name: 'mixed pricing', modelCosts: [0.125, undefined], total: 0.125, expected: '未知', expectedTitle: 'codex.sessionUsage.analysis.unpriced' },
+  { name: 'unpriced usage', modelCosts: [undefined], total: 0, expected: '未知', expectedTitle: 'codex.sessionUsage.analysis.noModelPricing' },
   { name: 'known zero cost', modelCosts: [0], total: 0, expected: '$0.0000', expectedTitle: 'codex.sessionUsage.analysis.costHelp' },
 ];
 
@@ -249,7 +249,7 @@ test('today in the usage summary follows local midnight and ignores the previous
   assert.equal(summaryTokens(summary), '72');
 
   t.mock.timers.tick(2_000);
-  assert.equal(summaryTokens(summary), '—');
+  assert.equal(summaryTokens(summary), '未知');
   newRead.resolve(usageReport(4));
   await settlePromises();
   assert.equal(summaryTokens(summary), '4');
@@ -501,7 +501,7 @@ test('request pages keep the cursor and show unknown prices without a zero charg
   const find = (predicate: (node: any) => boolean) => nodes(panel.flush()).find(predicate);
   const click = (label: string) => find((node) => node.type === 'button' && node.props.children === label).props.onClick();
   assert.equal(find((node) => node.type === 'td'
-    && node.props.className === 'codex-session-usage__col-cost').props.children, '—');
+    && node.props.className === 'codex-session-usage__col-cost').props.children, '未知');
   assert.equal(find((node) => node.type === 'td'
     && node.props.className === 'codex-session-usage__col-firstResponse').props.children, '520 ms');
   assert.equal(find((node) => node.type === 'td'

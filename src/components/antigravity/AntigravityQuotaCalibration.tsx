@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -262,7 +263,7 @@ export function AntigravityQuotaCalibration({
       }
     } catch (err) {
       if (seq === reqSeqRef.current) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(displayError(err));
       }
     } finally {
       if (seq === reqSeqRef.current) {
@@ -410,7 +411,7 @@ export function AntigravityQuotaCalibration({
           <p>
             {t(
               'antigravityTokenUsage.calibration.empty.desc',
-              'Refresh your Antigravity accounts in Cockpit Tools while using the IDE so quota drops can be correlated against local token consumption.',
+              'Refresh your Antigravity accounts in Privacy Cockpit while using the IDE so quota drops can be correlated against local token consumption.',
             )}
           </p>
         </div>

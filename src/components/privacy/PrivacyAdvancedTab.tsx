@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { RotateCcw, Trash2 } from 'lucide-react';
 import { CAPABILITY_STATUS_META } from '../../services/privacyStatusModel';
 import {
@@ -50,7 +51,7 @@ export function PrivacyAdvancedTab({
       });
       onNotice(`已撤销并恢复：${targetPath}`);
     } catch (err) {
-      onNotice(String(err), true);
+      onNotice(displayError(err), true);
     }
   };
 

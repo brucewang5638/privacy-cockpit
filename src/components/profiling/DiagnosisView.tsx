@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2 } from 'lucide-react';
-import type { ProfilingQueryResponse } from '../../services/profilingIndexService';
+import { AlertTriangle, CheckCircle2, EyeOff, RotateCcw } from 'lucide-react';
+import type { DiagnosticRow, ProfilingQueryResponse } from '../../services/profilingIndexService';
 import {
   DIAGNOSTIC_KIND_META,
   TOOL_CATEGORY_LABELS,
@@ -8,12 +8,47 @@ import {
   formatDurationMsSafe,
   formatExactInt,
   formatPctSafe,
+  formatProjectLabel,
   formatShortDate,
   formatTokensSafe,
   formatUsdSafe,
 } from '../../utils/profilingFormat';
 import { DataFidelityBadge } from './shared/MetricBadge';
 import { ViewLeadBanner } from './shared/ViewLeadBanner';
+
+const IGNORED_STORAGE_KEY = 'cockpit_profiling_ignored_diag_ids';
+const SESSIONS_PER_PAGE = 20;
+
+type PriorityTier = 'priority' | 'optimize' | 'observe';
+
+const TIER_META: Record<PriorityTier, { label: string; rank: number; tone: 'err' | 'warn' | 'info' }> = {
+  priority: { label: '优先复盘', rank: 0, tone: 'err' },
+  optimize: { label: '值得优化', rank: 1, tone: 'warn' },
+  observe: { label: '使用观察', rank: 2, tone: 'info' },
+};
+
+function classifyTier(kind: string): PriorityTier {
+  if (kind === 'repeated_failure' || kind === 'high_abort_rate') return 'priority';
+  if (kind === 'repeated_file_read' || kind === 'high_cost_low_interaction') return 'optimize';
+  return 'observe';
+}
+
+function loadIgnoredIds(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(IGNORED_STORAGE_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.filter((x) => typeof x === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveIgnoredIds(ids: Set<string>): void {
+  try {
+    window.localStorage.setItem(IGNORED_STORAGE_KEY, JSON.stringify([...ids]));
+  } catch {}
+}
 
 interface DiagnosisViewProps {
   data: ProfilingQueryResponse;
@@ -23,31 +58,31 @@ interface DiagnosisViewProps {
 
 const DIAG_EXPLAIN: Record<string, { cause: string; suggestion: string }> = {
   bloated_context: {
-    cause: '同一会话经过较多轮次或持续累积大段输出，后期每轮重复携带大量上下文，缓存命中率可能开始波动。',
-    suggestion: '任务进入新阶段时适时开启新会话，或先总结关键决策再继续。',
+    cause: '对话太长，AI 每轮都要重读很多内容，可能更费额度。',
+    suggestion: '换任务时开新会话，或先让 AI 总结要点。',
   },
   repeated_failure: {
-    cause: '相似工具调用连续多次报错，可能存在环境缺失、权限问题或指令描述过于宽泛。',
-    suggestion: '检查失败原因并补充明确约束，必要时拆分成更小的可验证步骤。',
+    cause: '工具连续报错，可能缺少权限、软件或必要信息。',
+    suggestion: '查看报错提示，把任务拆成小步骤再试。',
   },
   repeated_file_read: {
-    cause: '短时间内重复读取同一文件，可能说明上下文被截断或修改后反复核对。',
-    suggestion: '在提示中明确目标位置或直接给出相关摘要，减少无意义的重复读取。',
+    cause: 'AI 反复读同一个文件，可能在核对改动。',
+    suggestion: '告诉 AI 要看哪个文件的哪一段。',
   },
   high_abort_rate: {
-    cause: '用户多次主动中止生成，常见于执行方向偏离预期或范围失控。',
-    suggestion: '首条指令提前说明验收标准与不希望修改的范围，或先进入计划模式对齐。',
+    cause: '你多次叫停了 AI。可以看看它是否理解了任务。',
+    suggestion: '先说明要做什么、哪些地方不能改。',
   },
   compaction_heavy: {
-    cause: '上下文触发多次压缩，早期细节可能被摘要省略导致反复返工。',
+    cause: '对话多次被压缩，AI 可能漏掉早先的细节。',
     suggestion: '按独立子任务拆分会话，保持单场上下文聚焦。',
   },
   frequent_compaction: {
-    cause: '上下文触发多次压缩，早期细节可能被摘要省略导致反复返工。',
+    cause: '对话多次被压缩，AI 可能漏掉早先的细节。',
     suggestion: '按独立子任务拆分会话，保持单场上下文聚焦。',
   },
   high_cost_low_interaction: {
-    cause: '仅 1–2 条指令却消耗了较大规模 Token，常见于一次性读取大段文件或开启长自主任务。',
+    cause: '只发了 1–2 条指令却用了很多 Token，可能读了大文件或运行了长任务。',
     suggestion: '确认是否确有需要；如非必要，可缩小检索范围或分步执行。',
   },
 };
@@ -77,7 +112,7 @@ function formatEvidencePairs(evidence: Record<string, unknown>): Array<{ label: 
     windowSec: '时间窗口',
   };
   return Object.entries(evidence)
-    .filter(([, v]) => v !== null && v !== undefined && v !== '')
+    .filter(([k, v]) => k !== 'scope' && v !== null && v !== undefined && v !== '')
     .slice(0, 6)
     .map(([k, v]) => {
       let val = String(v);
@@ -96,7 +131,14 @@ export function DiagnosisView({
   resolveAgentLabel,
   onSelectProject,
 }: DiagnosisViewProps) {
-  const [kindFilter, setKindFilter] = useState<string>('all');
+  const [tierFilter, setTierFilter] = useState<'all' | PriorityTier>('all');
+  const [showIgnored, setShowIgnored] = useState(false);
+  const [page, setPage] = useState(0);
+  const [ignoredIds, setIgnoredIds] = useState<Set<string>>(loadIgnoredIds);
+
+  const totalCount = data.totalDiagnosticsCount ?? data.diagnostics.length;
+  const sessionCount =
+    data.diagnosticSessionCount ?? new Set(data.diagnostics.map((d) => d.fileKey)).size;
 
   const sessionMap = useMemo(() => {
     const map = new Map<string, (typeof data.topSessions)[number]>();
@@ -104,20 +146,93 @@ export function DiagnosisView({
     return map;
   }, [data.topSessions]);
 
-  const availableKinds = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const d of data.diagnostics) {
-      counts.set(d.kind, (counts.get(d.kind) ?? 0) + 1);
-    }
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  }, [data.diagnostics]);
+  const toggleIgnoreSession = (items: DiagnosticRow[], ignore: boolean) => {
+    setIgnoredIds((prev) => {
+      const next = new Set(prev);
+      for (const d of items) {
+        if (ignore) next.add(d.id);
+        else next.delete(d.id);
+      }
+      saveIgnoredIds(next);
+      return next;
+    });
+  };
 
-  const filtered = useMemo(
-    () =>
-      kindFilter === 'all'
-        ? data.diagnostics
-        : data.diagnostics.filter((d) => d.kind === kindFilter),
-    [data.diagnostics, kindFilter],
+  const toggleIgnoreOne = (id: string, ignore: boolean) => {
+    setIgnoredIds((prev) => {
+      const next = new Set(prev);
+      if (ignore) next.add(id);
+      else next.delete(id);
+      saveIgnoredIds(next);
+      return next;
+    });
+  };
+
+  const restoreAllIgnored = () => {
+    const next = new Set<string>();
+    saveIgnoredIds(next);
+    setIgnoredIds(next);
+  };
+
+  const groupedSessions = useMemo(() => {
+    const byKey = new Map<string, DiagnosticRow[]>();
+    for (const d of data.diagnostics) {
+      const isIgn = ignoredIds.has(d.id);
+      if (showIgnored ? !isIgn : isIgn) continue;
+      if (tierFilter !== 'all' && classifyTier(d.kind) !== tierFilter) continue;
+      let arr = byKey.get(d.fileKey);
+      if (!arr) {
+        arr = [];
+        byKey.set(d.fileKey, arr);
+      }
+      arr.push(d);
+    }
+    return [...byKey.entries()]
+      .map(([fileKey, items]) => {
+        const bestTier = items.reduce<PriorityTier>(
+          (best, d) => {
+            const t = classifyTier(d.kind);
+            return TIER_META[t].rank < TIER_META[best].rank ? t : best;
+          },
+          'observe',
+        );
+        const latestMs = Math.max(...items.map((d) => d.detectedAtMs));
+        return {
+          fileKey,
+          items: [...items].sort(
+            (a, b) => TIER_META[classifyTier(a.kind)].rank - TIER_META[classifyTier(b.kind)].rank,
+          ),
+          bestTier,
+          latestMs,
+          agentId: items[0].agentId,
+          sessionId: items[0].sessionId,
+          project: items[0].project || sessionMap.get(fileKey)?.matchedProject || sessionMap.get(fileKey)?.primaryProject || '',
+          model: items[0].model || sessionMap.get(fileKey)?.matchedModel || sessionMap.get(fileKey)?.primaryModel || '',
+        };
+      })
+      .sort(
+        (a, b) =>
+          TIER_META[a.bestTier].rank - TIER_META[b.bestTier].rank || b.latestMs - a.latestMs,
+      );
+  }, [data.diagnostics, ignoredIds, sessionMap, showIgnored, tierFilter]);
+
+  const tierCounts = useMemo(() => {
+    const counts = { priority: 0, optimize: 0, observe: 0, ignored: 0 };
+    for (const d of data.diagnostics) {
+      if (ignoredIds.has(d.id)) {
+        counts.ignored += 1;
+      } else {
+        counts[classifyTier(d.kind)] += 1;
+      }
+    }
+    return counts;
+  }, [data.diagnostics, ignoredIds]);
+
+  const pageCount = Math.max(1, Math.ceil(groupedSessions.length / SESSIONS_PER_PAGE));
+  const safePage = Math.min(page, pageCount - 1);
+  const visibleGroups = groupedSessions.slice(
+    safePage * SESSIONS_PER_PAGE,
+    (safePage + 1) * SESSIONS_PER_PAGE,
   );
 
   const errorTools = useMemo(
@@ -128,38 +243,74 @@ export function DiagnosisView({
   return (
     <div className="oc-tab-stack">
       <ViewLeadBanner
-        eyebrow={`${data.windowStartDay} 至 ${data.windowEndDay} · 异常诊断`}
+        eyebrow={`${data.windowStartDay} 至 ${data.windowEndDay} · 值得复盘`}
         headline={
-          data.diagnostics.length > 0
-            ? `检测到 ${formatExactInt(data.diagnostics.length)} 条值得留意的疑似异常，均附原始统计证据`
-            : `当前筛选范围内未检测到明显异常模式`
+          totalCount > 0
+            ? `发现 ${formatExactInt(totalCount)} 条值得关注的线索，涉及 ${formatExactInt(sessionCount)} 场会话`
+            : `当前筛选范围内未检测到明显需要复盘的线索`
         }
-        note="每一条诊断都遵循「发现问题 → 统计证据 → 可能原因 → 参考建议 → 关联会话核验」流程，由你自行判断是否真的存在浪费。"
+        note={
+          totalCount > data.diagnostics.length
+            ? `按严重程度列出前 ${formatExactInt(data.diagnostics.length)} 条线索。复杂任务也可能耗时较长、用量较高。`
+            : '同一次会话的问题放在一起，不关心的可以忽略。'
+        }
+        tags={
+          totalCount > 0
+            ? [
+                { label: '优先复盘', basis: `${tierCounts.priority} 条`, tone: tierCounts.priority > 0 ? 'warn' : 'muted' },
+                { label: '值得优化', basis: `${tierCounts.optimize} 条`, tone: 'accent' },
+                { label: '使用观察', basis: `${tierCounts.observe} 条`, tone: 'muted' },
+              ]
+            : undefined
+        }
         aside={<DataFidelityBadge fidelity={data.dataFidelity} />}
       />
 
       {data.diagnostics.length > 0 && (
-        <div className="oc-filter-chips" role="tablist" aria-label="异常类型筛选">
+        <div className="oc-filter-chips" role="tablist" aria-label="复盘优先级筛选">
           <button
             type="button"
-            className={`oc-scope-chip${kindFilter === 'all' ? ' is-active' : ''}`}
-            onClick={() => setKindFilter('all')}
+            className={`oc-scope-chip${!showIgnored && tierFilter === 'all' ? ' is-active' : ''}`}
+            onClick={() => {
+              setShowIgnored(false);
+              setTierFilter('all');
+              setPage(0);
+            }}
           >
-            全部（{data.diagnostics.length}）
+            全部活跃（{data.diagnostics.length - tierCounts.ignored}）
           </button>
-          {availableKinds.map(([kind, cnt]) => {
-            const meta = DIAGNOSTIC_KIND_META[kind] ?? { label: kind, tone: 'info' as const };
-            return (
-              <button
-                key={kind}
-                type="button"
-                className={`oc-scope-chip${kindFilter === kind ? ' is-active' : ''}`}
-                onClick={() => setKindFilter(kind)}
-              >
-                {meta.label}（{cnt}）
-              </button>
-            );
-          })}
+          {(['priority', 'optimize', 'observe'] as const).map((tier) => (
+            <button
+              key={tier}
+              type="button"
+              className={`oc-scope-chip${!showIgnored && tierFilter === tier ? ' is-active' : ''}`}
+              onClick={() => {
+                setShowIgnored(false);
+                setTierFilter(tier);
+                setPage(0);
+              }}
+            >
+              {TIER_META[tier].label}（{tierCounts[tier]}）
+            </button>
+          ))}
+          {tierCounts.ignored > 0 && (
+            <button
+              type="button"
+              className={`oc-scope-chip${showIgnored ? ' is-active' : ''}`}
+              onClick={() => {
+                setShowIgnored((v) => !v);
+                setPage(0);
+              }}
+            >
+              已忽略（{tierCounts.ignored}）
+            </button>
+          )}
+          {showIgnored && tierCounts.ignored > 0 && (
+            <button type="button" className="dt-btn-ghost" onClick={restoreAllIgnored}>
+              <RotateCcw size={12} />
+              <span>全部恢复</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -167,87 +318,153 @@ export function DiagnosisView({
         <div className="dt-group oc-card">
           <div className="oc-card-head">
             <div className="oc-card-head-left">
-              {data.diagnostics.length > 0 ? (
+              {groupedSessions.length > 0 ? (
                 <AlertTriangle size={14} style={{ color: 'var(--dt-warn)' }} />
               ) : (
                 <CheckCircle2 size={14} style={{ color: 'var(--dt-ok)' }} />
               )}
               <span className="oc-card-title">
-                可追溯诊断明细（{filtered.length}）
+                按会话归并（{groupedSessions.length} 场 · 第 {safePage + 1}/{pageCount} 页）
               </span>
             </div>
             <span className="oc-card-meta">不含对话正文与敏感命令内容</span>
           </div>
 
-          {filtered.length === 0 ? (
-            <div className="oc-empty-inline">当前筛选条件下没有需要关注的异常记录。</div>
+          {visibleGroups.length === 0 ? (
+            <div className="oc-empty-inline">
+              {showIgnored ? '当前没有已忽略的线索。' : '当前筛选条件下没有需要关注的复盘会话。'}
+            </div>
           ) : (
             <div className="oc-diag-trace-list">
-              {filtered.slice(0, 30).map((d) => {
-                const meta = DIAGNOSTIC_KIND_META[d.kind] ?? { label: d.kind, tone: 'info' as const };
-                const exp = DIAG_EXPLAIN[d.kind] ?? {
-                  cause: '检测到与常规交互相比偏离明显的行为指标。',
-                  suggestion: '结合关联会话的轮次、消耗与时间判断是否需要优化。',
-                };
-                const evPairs = formatEvidencePairs(d.evidenceJson ?? {});
-                const sess = sessionMap.get(d.fileKey);
+              {visibleGroups.map((group) => {
+                const sess = sessionMap.get(group.fileKey);
+                const tMeta = TIER_META[group.bestTier];
                 return (
-                  <article key={d.id} className="oc-diag-trace-card">
+                  <article key={group.fileKey} className="oc-diag-trace-card">
                     <div className="oc-diag-action-head">
-                      <span className={`oc-pill is-${meta.tone}`}>{meta.label}</span>
+                      <span className={`oc-pill is-${tMeta.tone}`}>{tMeta.label}</span>
+                      <span className="oc-pill is-muted">{resolveAgentLabel(group.agentId)}</span>
                       <span className="oc-diag-action-title">
-                        {resolveAgentLabel(d.agentId)} · {formatDiagnosticHeadline(d.kind, d.count)}
+                        {group.project ? (
+                          <button
+                            type="button"
+                            className="oc-link-btn"
+                            onClick={() => onSelectProject(group.project)}
+                          >
+                            {formatProjectLabel(group.project)}
+                          </button>
+                        ) : (
+                          '未归属项目'
+                        )}
+                        {group.model ? ` · ${group.model}` : ''}
+                        {sess ? ` · ${formatTokensSafe(sess.totalTokens)} Token` : ''}
                       </span>
-                      <span className="oc-card-meta">{formatShortDate(d.detectedAtMs)}</span>
+                      <span className="oc-card-meta">{formatShortDate(group.latestMs)}</span>
+                      <button
+                        type="button"
+                        className="dt-btn-ghost"
+                        onClick={() => toggleIgnoreSession(group.items, !showIgnored)}
+                        title={showIgnored ? '恢复该会话的所有线索' : '忽略该会话的所有线索'}
+                      >
+                        {showIgnored ? <RotateCcw size={12} /> : <EyeOff size={12} />}
+                        <span>{showIgnored ? '恢复' : '忽略会话'}</span>
+                      </button>
                     </div>
 
-                    {evPairs.length > 0 && (
-                      <div className="oc-ev-grid">
-                        {evPairs.map((ev) => (
-                          <span key={ev.label} className="oc-ev-chip">
-                            <span className="oc-ev-k">{ev.label}</span>
-                            <span className="oc-ev-v">{ev.value}</span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    {group.items.map((d) => {
+                      const meta = DIAGNOSTIC_KIND_META[d.kind] ?? { label: d.kind, tone: 'info' as const };
+                      const exp = DIAG_EXPLAIN[d.kind] ?? {
+                        cause: '检测到与常规交互相比偏离明显的行为指标。',
+                        suggestion: '结合关联会话的轮次、消耗与时间判断是否需要优化。',
+                      };
+                      const scopeRaw = d.evidenceJson?.scope;
+                      const scopeLabel =
+                        scopeRaw === 'event'
+                          ? '本次事件归属'
+                          : scopeRaw === 'session_lifetime'
+                            ? '全会话累计参考'
+                            : null;
+                      const evPairs = formatEvidencePairs(d.evidenceJson ?? {});
+                      return (
+                        <div key={d.id} className="oc-diag-subitem">
+                          <div className="oc-diag-action-head">
+                            <span className={`oc-pill is-${meta.tone}`}>{meta.label}</span>
+                            <span className="oc-cell-strong" style={{ fontSize: 12 }}>
+                              {formatDiagnosticHeadline(d.kind, d.count)}
+                            </span>
+                            {scopeLabel && <span className="oc-pill is-muted">{scopeLabel}</span>}
+                            <button
+                              type="button"
+                              className="dt-btn-ghost"
+                              style={{ marginLeft: 'auto', fontSize: 11 }}
+                              onClick={() => toggleIgnoreOne(d.id, !showIgnored)}
+                            >
+                              {showIgnored ? '恢复' : '忽略'}
+                            </button>
+                          </div>
+
+                          {evPairs.length > 0 && (
+                            <div className="oc-ev-grid">
+                              {evPairs.map((ev) => (
+                                <span key={ev.label} className="oc-ev-chip">
+                                  <span className="oc-ev-k">{ev.label}</span>
+                                  <span className="oc-ev-v">{ev.value}</span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="oc-diag-step-row">
+                            <span className="oc-diag-step-k">可能原因</span>
+                            <span className="oc-diag-step-v">{exp.cause}</span>
+                          </div>
+                          <div className="oc-diag-step-row">
+                            <span className="oc-diag-step-k">参考建议</span>
+                            <span className="oc-diag-step-v">{exp.suggestion}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
 
                     <div className="oc-diag-step-row">
-                      <span className="oc-diag-step-k">可能原因</span>
-                      <span className="oc-diag-step-v">{exp.cause}</span>
-                    </div>
-                    <div className="oc-diag-step-row">
-                      <span className="oc-diag-step-k">参考建议</span>
-                      <span className="oc-diag-step-v">{exp.suggestion}</span>
-                    </div>
-                    <div className="oc-diag-step-row">
-                      <span className="oc-diag-step-k">关联会话</span>
+                      <span className="oc-diag-step-k">会话标识</span>
                       <span className="oc-diag-step-v oc-mono-sm">
                         {sess ? (
                           <>
-                            {sess.primaryProject ? (
-                              <button
-                                type="button"
-                                className="oc-link-btn"
-                                onClick={() => onSelectProject(sess.primaryProject!)}
-                              >
-                                {sess.primaryProject}
-                              </button>
-                            ) : (
-                              '未识别项目'
-                            )}
-                            {' · '}
-                            {formatTokensSafe(sess.totalTokens)} Token · {formatExactInt(sess.turns)} 轮 ·{' '}
-                            {formatDurationMsSafe(sess.activeDurationMs)} · ID {d.sessionId.slice(0, 8)}
+                            {formatExactInt(sess.turns)} 轮 · {formatDurationMsSafe(sess.activeDurationMs)} · ID {group.sessionId.slice(0, 12)}
                           </>
                         ) : (
-                          <>会话 ID {d.sessionId.slice(0, 12)}</>
+                          <>ID {group.sessionId.slice(0, 16)}</>
                         )}
                       </span>
                     </div>
                   </article>
                 );
               })}
+            </div>
+          )}
+
+          {pageCount > 1 && (
+            <div className="oc-pagination-bar">
+              <button
+                type="button"
+                className="dt-btn"
+                disabled={safePage === 0}
+                onClick={() => setPage((p) => Math.max(0, p - 1))}
+              >
+                上一页
+              </button>
+              <span className="oc-card-meta">
+                第 {safePage + 1} / {pageCount} 页（共 {groupedSessions.length} 场会话）
+              </span>
+              <button
+                type="button"
+                className="dt-btn"
+                disabled={safePage + 1 >= pageCount}
+                onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
+              >
+                下一页
+              </button>
             </div>
           )}
         </div>
@@ -266,7 +483,7 @@ export function DiagnosisView({
                     <tr>
                       <th>类别</th>
                       <th className="is-num">报错</th>
-                      <th className="is-num">报错率</th>
+                      <th className="is-num">报错率（已知结果）</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -274,7 +491,11 @@ export function DiagnosisView({
                       <tr key={tc.toolCategory}>
                         <td>{TOOL_CATEGORY_LABELS[tc.toolCategory] ?? tc.toolCategory}</td>
                         <td className="is-num is-err-txt">{formatExactInt(tc.errors)}</td>
-                        <td className="is-num">{formatPctSafe(tc.errorRatePct, 1)}</td>
+                        <td className="is-num">
+                          {tc.knownErrorRatePct != null
+                            ? formatPctSafe(tc.knownErrorRatePct, 1)
+                            : '未记录'}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -294,7 +515,9 @@ export function DiagnosisView({
                 {data.topSessions.slice(0, 6).map((s) => (
                   <div key={s.fileKey} className="oc-drilldown-row">
                     <span className="oc-pill is-muted">{resolveAgentLabel(s.agentId)}</span>
-                    <span className="oc-drilldown-proj">{s.primaryProject || '未识别项目'}</span>
+                    <span className="oc-drilldown-proj">
+                      {formatProjectLabel(s.matchedProject ?? s.primaryProject)}
+                    </span>
                     <span className="oc-card-meta">{formatExactInt(s.turns)} 轮</span>
                     <span className="oc-drilldown-tok">{formatTokensSafe(s.totalTokens)}</span>
                   </div>

@@ -7,6 +7,7 @@ import {
   defaultSelectedAccountKeys,
   defaultSelectedCandidateIds,
   filterMergedByTab,
+  filterPendingMergedAccounts,
   getCandidateDedupKey,
   groupAndOrderCandidates,
   groupMergedByAgent,
@@ -497,4 +498,61 @@ test('filterMergedByTab preserves sibling source badges and resolveCandidateForS
     Array.from(selectNewAccountKeysForScope(merged, 'migration_tool', 'cc_switch')),
     ['provider::codex::relayone'],
   );
+});
+
+test('filterPendingMergedAccounts hides already-imported duplicates including multi-source entries', () => {
+  const mixed: ExtractedAccountCandidate[] = [
+    ...SAMPLE_ITEMS,
+    {
+      id: 'cli-dup-peer',
+      sourceId: 'codex_cli',
+      sourceName: 'Codex CLI (~/.codex)',
+      category: 'cli',
+      kind: 'account',
+      platformId: 'codex',
+      label: 'shared-imported@example.com',
+      detail: 'Codex CLI',
+      status: 'new',
+      reason: '可导入',
+      importAction: 'local_import',
+      hasApiKey: false,
+    },
+    {
+      id: 'cc-dup-peer',
+      sourceId: 'cc_switch',
+      sourceName: 'CC Switch',
+      category: 'migration_tool',
+      kind: 'account',
+      platformId: 'codex',
+      label: 'shared-imported@example.com',
+      detail: 'CC Switch',
+      status: 'duplicate',
+      reason: '已存在',
+      importAction: 'cc_switch_account',
+      hasApiKey: false,
+    },
+    {
+      id: 'needs-auth-keep',
+      sourceId: 'cc_switch',
+      sourceName: 'CC Switch',
+      category: 'migration_tool',
+      kind: 'account',
+      platformId: 'codex',
+      label: 'reauth@example.com',
+      detail: '官方账号提示',
+      status: 'needs_auth',
+      reason: '需授权',
+      importAction: 'cc_switch_account',
+      hasApiKey: false,
+    },
+  ];
+
+  const merged = mergeCandidatesByAccount(mixed);
+  const { pending, hiddenImportedCount } = filterPendingMergedAccounts(merged);
+
+  assert.equal(hiddenImportedCount, 2); // cx-ext@example.com + shared-imported@example.com
+  assert.ok(!pending.some((e) => e.label === 'cx-ext@example.com'));
+  assert.ok(!pending.some((e) => e.label === 'shared-imported@example.com'));
+  assert.ok(pending.some((e) => e.label === 'reauth@example.com'));
+  assert.ok(pending.some((e) => e.label === 'cx@example.com'));
 });

@@ -65,7 +65,7 @@ export function AntigravityPowertoolsSyncControl({
         <div className="row-desc">
           {t(
             'antigravity.powertoolsSync.description',
-            '启用后在 Antigravity 桌面切号及后台轮询时双向同步 Cockpit Tools 与 agy-powertools 的可用账号及当前登录状态。',
+            '启用后在 Antigravity 桌面切号及后台轮询时双向同步 Privacy Cockpit 与 agy-powertools 的可用账号及当前登录状态。',
           )}
         </div>
         {statusMessage && (

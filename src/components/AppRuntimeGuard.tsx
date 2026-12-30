@@ -51,7 +51,7 @@ function isLikelyChunkLoadFailure(value: string): boolean {
 }
 
 function createFallbackMessage(rawMessage: string): string {
-  const action = i18n.t('common.appName', '松松工作台');
+  const action = i18n.t('common.appName', 'Privacy Cockpit');
   return i18n.t('messages.actionFailed', {
     action,
     error: rawMessage || 'error',

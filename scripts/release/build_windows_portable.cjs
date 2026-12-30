@@ -39,10 +39,6 @@ function findExecutable(releaseDir, explicitPath) {
         path.join(releaseDir, 'privacy-cockpit.exe'),
         path.join(releaseDir, 'Privacy Cockpit.exe'),
         path.join(releaseDir, 'Privacy.Cockpit.exe'),
-        path.join(releaseDir, 'cockpit_tools.exe'),
-        path.join(releaseDir, 'cockpit-tools.exe'),
-        path.join(releaseDir, 'Cockpit.Tools.exe'),
-        path.join(releaseDir, 'Cockpit Tools.exe'),
       ];
   const executable = candidates.find((candidate) => fs.existsSync(candidate));
   if (!executable) {
@@ -219,7 +215,7 @@ function buildWindowsPortableArchive({ releaseDir, outputDir, version, executabl
       `Extract this folder and run ${path.basename(executablePath)}.\r\n` +
         'To update, download the new portable ZIP and extract all files together.\r\n' +
         'Windows 10/11 with Microsoft Edge WebView2 Runtime is required.\r\n' +
-        '账号和配置独立保存在当前用户目录 ~/.privacy_cockpit 下，与原版 Cockpit Tools 完全隔离，不会随 ZIP 文件夹自动迁移。\r\n',
+        '账号和配置独立保存在当前用户目录 ~/.privacy_cockpit 下，不会随 ZIP 文件夹自动迁移。\r\n',
       'utf8',
     ),
   });

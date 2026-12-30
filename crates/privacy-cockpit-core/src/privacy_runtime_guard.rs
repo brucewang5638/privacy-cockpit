@@ -65,7 +65,7 @@ pub struct TunBypassConfig {
 impl Default for TunBypassConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             interface_name: None,
             updated_at: Utc::now().timestamp(),
         }
@@ -755,12 +755,12 @@ mod tests {
     }
 
     #[test]
-    fn tun_bypass_config_roundtrip_defaults_enabled() {
+    fn tun_bypass_config_roundtrip_defaults_disabled() {
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join(TUN_BYPASS_FILE);
 
         let initial = read_tun_bypass_config_at(&path);
-        assert!(initial.enabled);
+        assert!(!initial.enabled);
         assert!(initial.interface_name.is_none());
 
         let saved = save_tun_bypass_config_at(&path, true, Some("WLAN".to_string())).expect("save");

@@ -343,6 +343,28 @@ fn extract_email_from_unified_entry(data: &[u8]) -> Option<String> {
     extract_string_field(&payload, 3)
 }
 
+/// 从旧版 jetskiStateSync.agentManagerInitState 中提取 refresh_token。
+/// 结构: outer.Field 6 (oauthTokenInfo) -> Field 3 (refresh_token)。
+pub fn extract_refresh_token_from_legacy_agent_init_state(data: &[u8]) -> Option<String> {
+    let mut offset = 0;
+    while offset < data.len() {
+        let (tag, new_offset) = read_varint(data, offset).ok()?;
+        let wire_type = (tag & 7) as u8;
+        let field_num = (tag >> 3) as u32;
+
+        if field_num == 6 && wire_type == 2 {
+            let (length, content_offset) = read_varint(data, new_offset).ok()?;
+            let end = content_offset.checked_add(usize::try_from(length).ok()?)?;
+            let oauth_info = data.get(content_offset..end)?;
+            return extract_string_field(oauth_info, 3);
+        }
+
+        offset = skip_field(data, new_offset, wire_type).ok()?;
+    }
+
+    None
+}
+
 fn extract_string_field(data: &[u8], target_field: u32) -> Option<String> {
     let mut offset = 0;
     while offset < data.len() {
@@ -401,6 +423,30 @@ mod tests {
         );
         let removed = remove_unified_topic_entry(&entry, "oauthTokenInfoSentinelKey").unwrap();
         assert!(removed.is_empty());
+    }
+
+    #[test]
+    fn extract_refresh_token_from_legacy_agent_init_state_handles_valid_missing_and_truncated() {
+        let oauth = create_oauth_info("legacy-at", "legacy-rt-456", 1_700_000_000);
+        let init_state = encode_len_delim_field(6, &oauth);
+        assert_eq!(
+            extract_refresh_token_from_legacy_agent_init_state(&init_state).as_deref(),
+            Some("legacy-rt-456")
+        );
+
+        let missing_field = encode_string_field(1, "not-oauth");
+        assert_eq!(
+            extract_refresh_token_from_legacy_agent_init_state(&missing_field),
+            None
+        );
+
+        let mut truncated = encode_varint((6 << 3) | 2);
+        truncated.extend(encode_varint(128));
+        truncated.extend_from_slice(b"short");
+        assert_eq!(
+            extract_refresh_token_from_legacy_agent_init_state(&truncated),
+            None
+        );
     }
 }
 

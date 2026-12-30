@@ -63,11 +63,22 @@ pub fn resolve_model_pricing_at(model_id: &str, ts_ms: Option<i64>) -> ModelPric
     if lower.starts_with("claude-opus-5-5") {
         // Claude Opus 5.5 reference API rate ($4 / $20, 5% cache read, 1.25x 5m cache write)
         ModelPricingRate::new(4.00, 20.00, 0.20, 5.00)
+    } else if lower.starts_with("claude-opus-5") {
+        // Claude Opus 5 reference API rate ($5 / $25, 10% cache read, 1.25x 5m cache write)
+        ModelPricingRate::new(5.00, 25.00, 0.50, 6.25)
+    } else if lower.starts_with("claude-fable-5-2") {
+        // Claude Fable 5.2 reference API rate ($8 / $40, 2.5% cache read, 1.25x 5m cache write)
+        ModelPricingRate::new(8.00, 40.00, 0.20, 10.00)
     } else if lower.starts_with("claude-opus-4-5") || lower.starts_with("claude-opus-4-6") {
         // Claude Opus 4.5 / 4.6 reference API rate
         ModelPricingRate::new(5.00, 25.00, 0.50, 6.25)
-    } else if lower.starts_with("claude-opus-4") {
-        // Claude Opus 4 / 4.1 reference API rate
+    } else if lower == "claude-opus-4"
+        || lower.starts_with("claude-opus-4-0")
+        || lower.starts_with("claude-opus-4-1")
+        || lower.starts_with("claude-opus-4@")
+        || lower.starts_with("claude-opus-4-2025")
+    {
+        // Claude Opus 4 / 4.1 reference API rate (avoid catching unverified 4.7/4.8)
         ModelPricingRate::new(15.00, 75.00, 1.50, 18.75)
     } else if lower.starts_with("claude-opus-") {
         ModelPricingRate::new(4.00, 20.00, 0.20, 5.00)

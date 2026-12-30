@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -170,7 +171,7 @@ export function RemoteEnvironmentManageModal() {
     void fetchEnvironments();
     let active = true;
     void fetchSshConfigHosts().catch((err) => {
-      if (active) setNotice({ kind: 'error', text: String(err) });
+      if (active) setNotice({ kind: 'error', text: displayError(err) });
     });
     return () => { active = false; };
   }, [open, fetchEnvironments, fetchSshConfigHosts]);
@@ -194,7 +195,7 @@ export function RemoteEnvironmentManageModal() {
       setForm(current => current === form ? emptyForm : current);
       setNotice({ kind: 'success', text: t('remoteEnv.saved', 'SSH 服务器配置已保存') });
     } catch (err) {
-      setNotice({ kind: 'error', text: String(err) });
+      setNotice({ kind: 'error', text: displayError(err) });
     } finally {
       setSaving(false);
     }
@@ -210,7 +211,7 @@ export function RemoteEnvironmentManageModal() {
         text: `${t('remoteEnv.connectionOk', '连接成功')}: ${result.message}`,
       });
     } catch (err) {
-      setNotice({ kind: 'error', text: String(err) });
+      setNotice({ kind: 'error', text: displayError(err) });
     } finally {
       setTestingIds(previous => {
         const next = new Set(previous);
@@ -233,7 +234,7 @@ export function RemoteEnvironmentManageModal() {
         text: t('remoteEnv.deleted', '已删除 SSH 服务器'),
       });
     } catch (err) {
-      setNotice({ kind: 'error', text: String(err) });
+      setNotice({ kind: 'error', text: displayError(err) });
     } finally {
       setDeletingId(null);
     }
@@ -261,7 +262,7 @@ export function RemoteEnvironmentManageModal() {
         });
       }
     } catch (err) {
-      setNotice({ kind: 'error', text: String(err) });
+      setNotice({ kind: 'error', text: displayError(err) });
     } finally {
       setScanningHosts(false);
     }

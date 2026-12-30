@@ -1,13 +1,13 @@
 [package]
-name = "cockpit-tools"
+name = "privacy-cockpit"
 version = "0.1.0"
-description = "Cockpit Tools"
-authors = ["jlcodes"]
+description = "Privacy Cockpit"
+authors = ["brucewang5638"]
 license = "CC-BY-NC-SA-4.0"
 edition = "2021"
 
 [lib]
-name = "antigravity_cockpit_tools_lib"
+name = "privacy_cockpit_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]

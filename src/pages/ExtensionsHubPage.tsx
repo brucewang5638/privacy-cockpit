@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -64,6 +65,7 @@ import {
   type McpEditorState,
 } from '../components/extensions/ExtensionModals';
 import { Eli5Tip } from '../components/common/Eli5Tip';
+import { SearchInput } from '../components/ui/SearchInput';
 import './ExtensionsHubPage.css';
 
 type ActiveModal =
@@ -536,7 +538,7 @@ export function ExtensionsHubPage({
           </h1>
           {inTauri && !scanFailedWithoutData && (
             <span className="dt-tag">
-              已有 {scopeCounts.all} 项 · {scopeCounts.skills} 技能 {scopeCounts.mcp} MCP
+              {scopeCounts.skills} 个技能 · {scopeCounts.mcp} 个 MCP 工具
             </span>
           )}
           {inTauri && !scanFailedWithoutData && attentionCount > 0 && (
@@ -552,7 +554,7 @@ export function ExtensionsHubPage({
               <span>待处理 {attentionCount}</span>
             </button>
           )}
-          <Eli5Tip text="技能教 AI 怎么做一件事，MCP 让 AI 连接并操作外部服务。输入中文用途就能一起找到，点条目即可看怎么用和复制示例。" />
+          <Eli5Tip text="技能教 AI 怎么做，MCP 让 AI 用外部工具。搜用途或名称，点开就能看示例。" />
         </div>
 
         <div className="dt-toolbar-right">
@@ -648,12 +650,12 @@ export function ExtensionsHubPage({
             className={`dt-notice${notice?.error || scanError ? ' is-error' : ''}`}
             role="status"
           >
-            <span>{notice?.text || scanError}</span>
+            <span>{notice ? (notice.error ? displayError(notice.text) : notice.text) : displayError(scanError)}</span>
             <div className="ex-inline-actions">
               {scanError && inTauri && (
                 <button
                   type="button"
-                  className="dt-btn ex-mini-btn"
+                  className="dt-btn"
                   onClick={() => {
                     clearErrors();
                     void refreshBoth();
@@ -678,14 +680,14 @@ export function ExtensionsHubPage({
           <div className={`dt-notice${reloadFailed ? ' is-error' : ''}`} role="status">
             <span>
               {reloadFailed
-                ? '配置已保存，但部分工具自动刷新失败，请手动重载或重启对应客户端。'
-                : '配置已保存，已通知相关 AI 工具刷新（不支持热刷新的工具重启后生效）。'}
+                ? '设置已保存。部分软件刷新失败，请重启这些软件。'
+                : '设置已保存。若没看到变化，请重启对应软件。'}
             </span>
             <div className="ex-inline-actions">
               {reloadFailed && (
                 <button
                   type="button"
-                  className="dt-btn ex-mini-btn"
+                  className="dt-btn"
                   onClick={() => {
                     reloadQueues.mcp.retry();
                     reloadQueues.skills.retry();
@@ -715,7 +717,7 @@ export function ExtensionsHubPage({
               <Puzzle size={22} className="ex-empty-icon" aria-hidden="true" />
               <div>
                 <strong>当前环境无法访问本机配置</strong>
-                <p>请在松松工作台桌面端打开本页，查看真实的本机技能与 MCP 服务。</p>
+                <p>请在桌面应用中查看本机技能和工具。</p>
               </div>
             </div>
           </div>
@@ -725,7 +727,7 @@ export function ExtensionsHubPage({
               <AlertTriangle size={22} className="ex-empty-icon" />
               <div>
                 <strong>读取本机配置失败</strong>
-                <p>未展示空数量以免误导。请检查配置文件权限或点击重新扫描。</p>
+                <p>无法读取数量。请检查文件权限，再重新扫描。</p>
               </div>
               <button
                 type="button"
@@ -744,14 +746,11 @@ export function ExtensionsHubPage({
             {/* Single-Row Unified Search & Filter Bar */}
             <div className="ex-filter-bar ex-filter-single-row">
               <div className="ex-search-wrap">
-                <Search size={13} className="ex-search-icon" aria-hidden="true" />
-                <input
-                  type="search"
-                  className="ex-search-input"
+                <SearchInput
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索用途、名称或命令，如：审代码、查 PR、Blender…"
-                  aria-label="搜索技能或 MCP 服务"
+                  onChange={setQuery}
+                  placeholder="搜索技能或工具，如审代码"
+                  ariaLabel="搜索技能或 MCP 服务"
                 />
               </div>
 
@@ -811,7 +810,7 @@ export function ExtensionsHubPage({
                     <label className="ex-field">
                       <span>用途分类</span>
                       <select
-                        className="ex-select"
+                        className="dt-select"
                         value={categoryFilter}
                         onChange={(e) => setCategoryFilter(e.target.value as CapabilityCategoryId | 'all')}
                       >
@@ -826,7 +825,7 @@ export function ExtensionsHubPage({
                     <label className="ex-field">
                       <span>状态</span>
                       <select
-                        className="ex-select"
+                        className="dt-select"
                         value={statusFilter}
                         onChange={(e) => setStatusFilter(e.target.value as CapabilityStatusFilter)}
                       >
@@ -841,7 +840,7 @@ export function ExtensionsHubPage({
                     {activeFilterCount > 0 && (
                       <button
                         type="button"
-                        className="dt-btn-ghost ex-mini-btn"
+                        className="dt-btn-ghost"
                         style={{ alignSelf: 'flex-end' }}
                         onClick={() => {
                           setOriginTab('user');
@@ -857,7 +856,7 @@ export function ExtensionsHubPage({
               </div>
 
               <select
-                className="ex-select ex-no-shrink"
+                className="dt-select ex-no-shrink"
                 aria-label="排序方式"
                 value={sortOrder}
                 onChange={(e) => setSortOrder(e.target.value as CapabilitySortOrder)}
@@ -870,7 +869,7 @@ export function ExtensionsHubPage({
 
             {originTab === 'builtin' && (
               <div className="ex-origin-note">
-                这里集中存放 AI 工具内置、插件缓存或工作台自带的只读内容，不混入「我的」列表。如需在其他工具中使用，点击右侧「添加到其他工具」即可。
+                这里的内容只能查看。点「同步到其他工具」可在别处使用。
               </div>
             )}
 
@@ -885,7 +884,7 @@ export function ExtensionsHubPage({
                 <div className="ex-inline-actions">
                   <button
                     type="button"
-                    className="dt-btn-primary ex-mini-btn"
+                    className="dt-btn-primary"
                     disabled={busy}
                     onClick={() => {
                       clearDialogErrors();
@@ -893,11 +892,11 @@ export function ExtensionsHubPage({
                     }}
                   >
                     <Send size={12} />
-                    <span>添加到其他工具</span>
+                    <span>同步到其他工具</span>
                   </button>
                   <button
                     type="button"
-                    className="dt-btn-ghost ex-mini-btn"
+                    className="dt-btn-ghost"
                     onClick={() => setCheckedUids([])}
                   >
                     清空选择
@@ -927,7 +926,7 @@ export function ExtensionsHubPage({
                 >
                   <Blocks size={20} />
                   <strong>导入技能</strong>
-                  <span>教 AI 按固定方法做事，例如「按检查清单审查本地代码改动」。</span>
+                  <span>教 AI 按步骤做事，比如逐项检查代码。</span>
                 </button>
                 <button
                   type="button"
@@ -939,7 +938,7 @@ export function ExtensionsHubPage({
                 >
                   <PlugZap size={20} />
                   <strong>连接 MCP 服务</strong>
-                  <span>让 AI 读取或操作外部工具，例如「读取指定 GitHub PR 的改动」。</span>
+                  <span>让 AI 用外部工具，比如查看 GitHub 上的代码改动。</span>
                 </button>
               </div>
             ) : isScopedAgent &&
@@ -1000,7 +999,7 @@ export function ExtensionsHubPage({
                         : '当前筛选条件下没有条目'}
                     </strong>
                     <p>
-                      你可以清除筛选、查看全部工具、从文件导入，或手动去外部市场搜索（发送关键词前会再次提示）。
+                      试试清除筛选或导入文件。去外部市场搜索前会先请你确认。
                     </p>
                     {suggestions.length > 0 && (
                       <div className="ex-suggest-row">
@@ -1076,7 +1075,7 @@ export function ExtensionsHubPage({
                         <label className="ex-select-all">
                           <input
                             type="checkbox"
-                            className="ex-checkbox"
+                            className="dt-checkbox"
                             checked={
                               displayedItems.length > 0 &&
                               displayedItems.every((i) => checkedUids.includes(i.uid))
@@ -1121,17 +1120,8 @@ export function ExtensionsHubPage({
                                   ? 'is-err'
                                   : 'is-muted';
 
-                        const globalCoverageLine = !isScopedAgent
-                          ? item.coveredClients.length > 0
-                            ? `${item.coveredClients.map((c) => c.displayName).slice(0, 3).join('、')}${
-                                item.coveredClients.length > 3
-                                  ? ` 等 ${item.coveredClients.length} 个客户端`
-                                  : ''
-                              }${item.isSharedInScope ? ' · 共用一份' : ''}`
-                            : item.row.entry.inLibrary
-                              ? '仅本机库 · 尚未添加到任何 AI'
-                              : ''
-                          : '';
+                        // 一个客户端只显示一次，重名图标可悬停查看工具名。
+                        const clients = item.coveredAgents;
 
                         const isGlobalSearchInstalled =
                           !isScopedAgent && query.trim().length > 0 && item.row.activeCount > 0;
@@ -1154,7 +1144,7 @@ export function ExtensionsHubPage({
                                 : '看用法'
                               : item.status.kind === 'library_only'
                                 ? '选择工具'
-                                : '添加到其他工具';
+                                : '同步到其他工具';
 
                         const isPrimaryAccent =
                           item.status.needsAttention ||
@@ -1172,7 +1162,7 @@ export function ExtensionsHubPage({
                           >
                             <input
                               type="checkbox"
-                              className="ex-checkbox"
+                              className="dt-checkbox"
                               checked={checked}
                               aria-label={`选择 ${item.displayTitle}`}
                               onChange={() => toggleChecked(item.uid)}
@@ -1208,13 +1198,18 @@ export function ExtensionsHubPage({
                                   )}
                                 </div>
 
-                                {/* Line 2: One-sentence purpose + concise coverage */}
-                                <span className="ex-item-sub" title={item.summary}>
-                                  {item.summary}
-                                  {globalCoverageLine && (
-                                    <span className="ex-sub-meta"> · {globalCoverageLine}</span>
-                                  )}
-                                </span>
+                                <span className="ex-item-sub" title={item.summary}>{item.summary}</span>
+                                {!isScopedAgent && (
+                                  clients.length > 0 ? (
+                                    <span className="ex-installed-clients" aria-label="已安装到">
+                                      {clients.map((client) => (
+                                        <span role="img" key={client.platformId} title={client.displayName} aria-label={client.displayName}>
+                                          {renderPlatformIcon(client.platformId as PlatformId, 14) || client.displayName.slice(0, 1)}
+                                        </span>
+                                      ))}
+                                    </span>
+                                  ) : item.row.entry.inLibrary && <span className="ex-sub-meta">仅保存在本机</span>
+                                )}
                               </div>
                             </button>
 
@@ -1224,8 +1219,8 @@ export function ExtensionsHubPage({
                                 type="button"
                                 className={
                                   isPrimaryAccent
-                                    ? 'dt-btn-primary ex-mini-btn'
-                                    : 'dt-btn ex-mini-btn'
+                                    ? 'dt-btn-primary'
+                                    : 'dt-btn'
                                 }
                                 disabled={busy}
                                 onClick={() => handlePrimaryAction(item)}
@@ -1250,7 +1245,7 @@ export function ExtensionsHubPage({
                     <div className="ex-inline-actions">
                       <button
                         type="button"
-                        className="dt-btn ex-mini-btn"
+                        className="dt-btn"
                         disabled={safePage === 0}
                         onClick={() => setPage((p) => Math.max(0, p - 1))}
                       >
@@ -1262,7 +1257,7 @@ export function ExtensionsHubPage({
                       </span>
                       <button
                         type="button"
-                        className="dt-btn ex-mini-btn"
+                        className="dt-btn"
                         disabled={safePage + 1 >= totalPages}
                         onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
                       >

@@ -39,7 +39,7 @@ export interface WorkspaceNavProps {
   onOpenLogViewer: () => void;
 }
 
-const appName = import.meta.env.VITE_COCKPIT_TOOLS_PROFILE === 'dev' ? 'Cockpit Tools Dev' : 'Cockpit Tools';
+const appName = import.meta.env.VITE_COCKPIT_TOOLS_PROFILE === 'dev' ? 'Privacy Cockpit Dev' : 'Privacy Cockpit';
 
 function WorkspaceUpdate({ updateAction, updateRemindersEnabled, onUpdateActionClick }: WorkspaceNavProps) {
   const { t } = useTranslation();
@@ -117,7 +117,7 @@ export function WorkspaceNav(props: WorkspaceNavProps) {
       open: () => { setView('home'); setPage('dashboard'); },
     },
     {
-      id: 'accounts', label: t('nav.accountLibrary', '账号库'), icon: <UsersRound size={17} />, group: appName,
+      id: 'accounts', label: t('nav.accountLibrary', '账号中心'), icon: <UsersRound size={17} />, group: appName,
       active: page === 'dashboard' && view === 'accounts',
       open: () => { setView('accounts'); setPage('dashboard'); },
     },

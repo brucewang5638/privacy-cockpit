@@ -305,7 +305,7 @@ export function UsageResourceTab({ profile, palette }: UsageResourceTabProps) {
         <div className="dt-kpi-cell">
           <span className="dt-kpi-label">历史限额中断</span>
           <span className="dt-kpi-value">{deep.byTool.length > 0 ? usageResource.interruptCount : '—'}</span>
-          <span className="dt-kpi-sub">如需看实时剩余额度请去账号库</span>
+          <span className="dt-kpi-sub">如需看实时剩余额度请去账号中心</span>
         </div>
       </section>
 
@@ -371,7 +371,7 @@ export function UsageResourceTab({ profile, palette }: UsageResourceTabProps) {
       <section className="dt-group">
         <div className="oc-card-head oc-pad-head">
           <span className="oc-card-title">高耗会话证据表（Top 6）</span>
-          <div className="dt-seg" role="tablist" aria-label="会话排序">
+          <div className="dt-segmented" role="tablist" aria-label="会话排序">
             <button type="button" className={`dt-seg-btn${sortKey === 'tokens' ? ' is-active' : ''}`} onClick={() => setSortKey('tokens')}>最烧 Token</button>
             <button type="button" className={`dt-seg-btn${sortKey === 'turns' ? ' is-active' : ''}`} onClick={() => setSortKey('turns')}>轮次最长</button>
             <button type="button" className={`dt-seg-btn${sortKey === 'lowCache' ? ' is-active' : ''}`} onClick={() => setSortKey('lowCache')}>低缓存预警</button>

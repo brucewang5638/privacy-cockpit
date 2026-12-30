@@ -13,6 +13,7 @@ import {
   aggregateWeeklySeries,
   buildFactualOverviewSummary,
   buildKeyChangeInsights,
+  buildOverviewDiscoveries,
   buildProfilingCacheKey,
   clearProfilingQueryCache,
   getCachedProfilingQuery,
@@ -307,4 +308,49 @@ test('aggregates daily series into 7-day weekly buckets accurately', () => {
   assert.equal(weekly.length, 2);
   assert.equal(weekly[0].totalTokens, 7000);
   assert.equal(weekly[1].sessions, 7);
+});
+
+test('never falls back from prompts to turns in human schedule summary and builds max 3 discoveries', () => {
+  const aiNightOnly = makeSampleResponse('codex', 30, 5_000_000, false);
+  aiNightOnly.hourWeekdayMatrix = [
+    { weekday: 0, hour: 14, tokens: 1000, prompts: 10, turns: 10, activeDurationMs: 60_000 },
+    { weekday: 0, hour: 23, tokens: 9000, prompts: 0, turns: 90, activeDurationMs: 300_000 },
+  ];
+  const sum = buildFactualOverviewSummary(aiNightOnly, () => 'Codex');
+  // User prompts were 100% daytime (14:00), so summary MUST NOT claim user works at night!
+  assert.ok(sum.title.includes('日间'), `expected daytime title, got: ${sum.title}`);
+  assert.ok(sum.bullets.some((b) => b.text.includes('0%') && b.text.includes('90%')));
+
+  const discs = buildOverviewDiscoveries(aiNightOnly, () => 'Codex');
+  assert.ok(discs.length <= 3);
+  assert.ok(discs.some((d) => d.id === 'ai-night-bg'));
+});
+
+test('zero-prompt response does not fabricate a night schedule title', () => {
+  const zeroPrompt = makeSampleResponse('claude_manager', 30, 5_000_000, false);
+  zeroPrompt.hourWeekdayMatrix = [
+    { weekday: 1, hour: 22, tokens: 5000, prompts: 0, turns: 40, activeDurationMs: 120_000 },
+  ];
+  const sum = buildFactualOverviewSummary(zeroPrompt, () => 'Claude Code');
+  assert.ok(sum.title.includes('AI 在夜间持续运行轮次较多'));
+  assert.ok(!sum.title.includes('· 并习惯'));
+});
+
+test('drilldown startDay/endDay queries bypass outer cache', async () => {
+  clearProfilingQueryCache();
+  const base = makeSampleResponse('codex', 30, 1000);
+  await queryProfilingIndex({ agentId: 'codex', rangeDays: 30 }, async () => base);
+  const drill = makeSampleResponse('codex', 30, 200);
+  drill.windowStartDay = '2026-12-01';
+  drill.windowEndDay = '2026-12-01';
+  await queryProfilingIndex(
+    { agentId: 'codex', rangeDays: 30, startDay: '2026-12-01', endDay: '2026-12-01' },
+    async () => drill,
+  );
+  // Outer cache MUST still hold 1000, NOT be overwritten by the drilldown 200!
+  assert.equal(getCachedProfilingQuery({ agentId: 'codex', rangeDays: 30 })?.current.totalTokens.value, 1000);
+  assert.equal(
+    getCachedProfilingQuery({ agentId: 'codex', rangeDays: 30, startDay: '2026-12-01', endDay: '2026-12-01' }),
+    null,
+  );
 });

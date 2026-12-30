@@ -42,8 +42,12 @@ pub(super) async fn finish(
         Ok(snapshot) => snapshot,
         Err(error) => {
             modules::logger::log_warn(&format!(
-                "Antigravity quota refresh failed: account_id={}, direct={}, reason={}",
-                account.id, account.direct_quota, error.reason
+                "Antigravity quota refresh failed: account_id={}, direct={}, reason={}, exit_code={:?}, detail={:?}",
+                account.id,
+                account.direct_quota,
+                error.reason,
+                error.exit_code,
+                error.detail.as_deref().unwrap_or(""),
             ));
             if error.reason == "ANTIGRAVITY_QUOTA_UNSUPPORTED" {
                 account.quota_error = None;

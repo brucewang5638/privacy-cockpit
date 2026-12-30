@@ -128,7 +128,9 @@ test('Antigravity adapter preserves Gemini/Claude/Carbon groups, weekly block, c
     last_used: Math.floor(nowMs / 1000),
   };
 
-  const adapted = adaptAntigravityAccount(raw, 'antigravity', null, nowMs);
+  const adapted = adaptAntigravityAccount({ ...raw, name: 'Bruce Wang' }, 'antigravity', null, nowMs);
+  assert.equal(adapted.label, 'ag@example.com');
+  assert.equal(adapted.subLabel, 'Bruce Wang');
   assert.equal(adapted.authStatus, 'verification_required');
   assert.equal(adapted.syncStatus, 'ok');
   assert.equal(adapted.resourceStatus, 'exhausted');
@@ -203,7 +205,9 @@ test('Cursor preserves >4 metrics & banned alert; Kiro preserves extras; Zed fla
       overage_credits: { credits_remaining: 42, use_overage_ai_credits: false },
     },
   };
-  const gem = adaptGeminiDesktopAccount(gemRaw, 'gem-1');
+  const gem = adaptGeminiDesktopAccount({ ...gemRaw, display_name: 'Bruce Wang' }, 'gem-1');
+  assert.equal(gem.label, 'gem@example.com');
+  assert.equal(gem.subLabel, 'Bruce Wang');
   assert.equal(gem.authStatus, 'reauth_required');
   assert.equal(gem.quotaMetrics.length, 3);
   assert.equal(gem.quotaMetrics[0].percentage, 80);

@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { parseFileCorruptedError } from './FileCorruptedModal';
@@ -11,7 +12,7 @@ export function AccountListError({ error, retry }: {
   const file = parseFileCorruptedError(error);
   const detail = file
     ? t('error.fileCorrupted.description', { fileName: file.file_name })
-    : error.replace(/^Error:\s*/, '').trim();
+    : displayError(error);
   return (
     <div className="action-message error account-list-error" role="alert">
       <div className="account-list-error-detail">

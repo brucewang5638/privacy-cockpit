@@ -41,8 +41,8 @@ const progress = handlers('../components/CodexInstanceLaunchProgressModal.tsx', 
 const switchOnly = handlers('../components/CodexSwitchProgressModal.tsx', ['handleReauthorize', 'retrySwitch']);
 const base = handlers('./useCodexAccountsBaseController.tsx', ['openFromRequest', 'openCodexAddModal']);
 const oauth = handlers('./useCodexAccountsOAuthController.ts', ['completeOauthSuccess', 'prepareOauthUrl']);
-const manager = handlers('../components/InstancesManager.tsx', ['handleTransferredLaunch']);
-const instancesPage = handlers('./CodexInstancesPage.tsx', ['handleInstanceStarted']);
+const manager = handlers('../../bak/isolated-instances/src/components/InstancesManager.tsx', ['handleTransferredLaunch']);
+const instancesPage = handlers('../../bak/isolated-instances/src/pages/CodexInstancesPage.tsx', ['handleInstanceStarted']);
 
 test('an unresolved browser capability cannot start a direct Codex reauthorization', async () => {
   const noop = () => {};

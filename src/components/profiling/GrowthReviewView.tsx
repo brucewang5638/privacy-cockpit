@@ -42,6 +42,74 @@ export function GrowthReviewView({ data, palette, resolveAgentLabel }: GrowthRev
   const hasSessions = (data.current.sessions.value ?? 0) > 0;
   const effectiveGranularity = data.rangeDays === 90 ? granularity : 'day';
 
+  // Explicit short-window comparison inside `data.dailySeries` when the full equal-length previous window is not covered.
+  const localComparison = useMemo(() => {
+    if (covered || g.hasPauseGapInPrevious || data.dailySeries.length < 28) return null;
+    const recent = data.dailySeries.slice(-14);
+    const prior = data.dailySeries.slice(-28, -14);
+    const sum = (arr: typeof recent, fn: (p: (typeof recent)[number]) => number) =>
+      arr.reduce((s, p) => s + fn(p), 0);
+    const priorSess = sum(prior, (p) => p.sessions);
+    const recentSess = sum(recent, (p) => p.sessions);
+    if (priorSess === 0 && recentSess === 0) return null;
+    const pct = (c: number, p: number) => (p > 0 ? ((c - p) / p) * 100 : null);
+    return {
+      recentStart: recent[0].day,
+      recentEnd: recent[recent.length - 1].day,
+      priorStart: prior[0].day,
+      priorEnd: prior[prior.length - 1].day,
+      rows: [
+        {
+          id: 'activeDays',
+          label: '活跃天数',
+          prev: prior.filter((p) => p.sessions > 0).length,
+          cur: recent.filter((p) => p.sessions > 0).length,
+          fmt: (v: number) => `${v} 天`,
+          deltaPct: pct(
+            recent.filter((p) => p.sessions > 0).length,
+            prior.filter((p) => p.sessions > 0).length,
+          ),
+        },
+        {
+          id: 'sessions',
+          label: '协作会话',
+          prev: priorSess,
+          cur: recentSess,
+          fmt: (v: number) => formatExactInt(v),
+          deltaPct: pct(recentSess, priorSess),
+        },
+        {
+          id: 'tokens',
+          label: '总处理 Token',
+          prev: sum(prior, (p) => p.totalTokens),
+          cur: sum(recent, (p) => p.totalTokens),
+          fmt: (v: number) => formatTokensSafe(v),
+          deltaPct: pct(
+            sum(recent, (p) => p.totalTokens),
+            sum(prior, (p) => p.totalTokens),
+          ),
+        },
+        {
+          id: 'prompts',
+          label: '用户指令',
+          prev: sum(prior, (p) => p.prompts),
+          cur: sum(recent, (p) => p.prompts),
+          fmt: (v: number) => formatExactInt(v),
+          deltaPct: pct(
+            sum(recent, (p) => p.prompts),
+            sum(prior, (p) => p.prompts),
+          ),
+        },
+      ],
+    };
+  }, [covered, data.dailySeries, g.hasPauseGapInPrevious]);
+
+  const trailingPartialWeekDays = useMemo(() => {
+    if (effectiveGranularity !== 'week' || data.dailySeries.length === 0) return null;
+    const rem = data.dailySeries.length % 7;
+    return rem > 0 ? rem : null;
+  }, [data.dailySeries.length, effectiveGranularity]);
+
   const comparisonRows: Array<{
     id: string;
     label: string;
@@ -227,30 +295,83 @@ export function GrowthReviewView({ data, palette, resolveAgentLabel }: GrowthRev
   return (
     <div className="oc-tab-stack">
       <ViewLeadBanner
-        eyebrow={`${data.windowStartDay} 至 ${data.windowEndDay} · 成长与回顾`}
+        eyebrow={`${data.windowStartDay} 至 ${data.windowEndDay} · 变化与回顾`}
         headline={
-          covered
-            ? `已完整覆盖上一等长周期（${g.previousWindowStartDay} 至 ${g.previousWindowEndDay}），可对照近期行为变化`
-            : `上一等长周期（${g.previousWindowStartDay} 至 ${g.previousWindowEndDay}）尚未完整覆盖`
+          !hasSessions
+            ? `近 ${data.rangeDays} 天内暂无变化与回顾记录`
+            : covered
+              ? `近 ${data.rangeDays} 天用了 ${formatExactInt(data.current.activeDays.value)} 天，可与上期（${g.previousWindowStartDay} 至 ${g.previousWindowEndDay}）比较`
+              : `近 ${data.rangeDays} 天共活跃 ${formatExactInt(data.current.activeDays.value)} 天，完成 ${formatExactInt(data.current.sessions.value)} 场会话`
         }
         note={
           covered
-            ? '使用量增长仅反映投入或任务复杂度变化，不等同于「能力提升」。'
-            : g.previousCoverageNote || '在历史记录未完全覆盖前，暂不输出确定性增减结论。'
+            ? '用量变多可能是任务更复杂，不能说明能力有变化。'
+            : g.previousCoverageNote || '上期记录不全，下面只比较本期内的数据。'
         }
         tags={[
           {
-            label: covered ? '环比已校验' : '上周期未完整覆盖',
-            basis: covered ? `${g.previousWindowDays} 天等长对比` : g.previousCoverageGapDays > 0 ? `缺 ${g.previousCoverageGapDays} 天` : undefined,
+            label: covered ? '等长环比已校验' : '上周期未完整覆盖',
+            basis: covered
+              ? `${g.previousWindowDays} 天等长对比`
+              : (g.previousMissingDays ?? g.previousCoverageGapDays) > 0
+                ? `上期缺 ${g.previousMissingDays ?? g.previousCoverageGapDays} 天`
+                : undefined,
             tone: covered ? 'ok' : 'warn',
           },
+          ...(trailingPartialWeekDays
+            ? [
+                {
+                  label: '末周未满 7 天',
+                  basis: `仅含 ${trailingPartialWeekDays} 天`,
+                  tone: 'muted' as const,
+                },
+              ]
+            : []),
         ]}
         aside={<DataFidelityBadge fidelity={data.dataFidelity} />}
       />
 
+      {!covered && localComparison && (
+        <section className="dt-group oc-card" aria-label="局部短期对比">
+          <div className="oc-card-head">
+            <div className="oc-card-head-left">
+              <span className="oc-card-title">局部对比：最近 14 天 vs 前 14 天</span>
+              <span className="oc-pill is-accent">顶部 {data.rangeDays} 天筛选不变</span>
+            </div>
+            <span className="oc-card-meta">
+              {localComparison.priorStart}~{localComparison.priorEnd} vs {localComparison.recentStart}~{localComparison.recentEnd}
+            </span>
+          </div>
+          <div className="oc-table-wrap">
+            <table className="oc-table">
+              <thead>
+                <tr>
+                  <th>指标</th>
+                  <th className="is-num">前 14 天</th>
+                  <th className="is-num">近 14 天</th>
+                  <th className="is-num">变化</th>
+                </tr>
+              </thead>
+              <tbody>
+                {localComparison.rows.map((r) => (
+                  <tr key={r.id}>
+                    <td className="oc-cell-strong">{r.label}</td>
+                    <td className="is-num oc-card-meta">{r.fmt(r.prev)}</td>
+                    <td className="is-num">{r.fmt(r.cur)}</td>
+                    <td className="is-num">
+                      {r.deltaPct !== null ? formatDeltaPct(r.deltaPct, r.cur - r.prev) : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       <section className="dt-group oc-card">
         <div className="oc-card-head">
-          <span className="oc-card-title">动态等长环比明细</span>
+          <span className="oc-card-title">与上个 {data.rangeDays} 天对比</span>
           <span className="oc-card-meta">
             {covered
               ? `${g.previousWindowStartDay}~${g.previousWindowEndDay} vs ${data.windowStartDay}~${data.windowEndDay}`
@@ -309,7 +430,7 @@ export function GrowthReviewView({ data, palette, resolveAgentLabel }: GrowthRev
           <span className="oc-card-title">本期趋势{covered ? '与上一周期对比' : ''}</span>
           <div className="oc-chart-controls">
             {data.rangeDays === 90 && (
-              <div className="dt-seg" role="tablist" aria-label="聚合粒度">
+              <div className="dt-segmented" role="tablist" aria-label="聚合粒度">
                 <button
                   type="button"
                   className={`dt-seg-btn${effectiveGranularity === 'day' ? ' is-active' : ''}`}
@@ -326,7 +447,7 @@ export function GrowthReviewView({ data, palette, resolveAgentLabel }: GrowthRev
                 </button>
               </div>
             )}
-            <div className="dt-seg" role="tablist" aria-label="趋势指标">
+            <div className="dt-segmented" role="tablist" aria-label="趋势指标">
               {(
                 [
                   { id: 'tokens', label: 'Token' },

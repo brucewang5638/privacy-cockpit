@@ -81,13 +81,20 @@ fn is_portable_directory(dir: &std::path::Path) -> bool {
     if dir.join("cockpit-portable").is_file() {
         return true;
     }
-    // Old portable archives only shipped this distinctive README next to the exe.
-    const HEADER: &[u8] = b"Cockpit Tools portable edition\r\n";
-    let mut bytes = [0; HEADER.len()];
-    std::fs::File::open(dir.join("README.txt"))
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .is_ok()
-        && bytes == HEADER
+    // Current and legacy portable archives shipped this distinctive README next to the exe.
+    const HEADERS: &[&[u8]] = &[
+        b"Privacy Cockpit portable edition\r\n",
+        b"Privacy Cockpit (\xe9\x9a\x90\xe7\xa7\x81\xe5\xb7\xa5\xe4\xbd\x9c\xe5\x8f\xb0) portable edition\r\n",
+        b"Cockpit Tools portable edition\r\n",
+    ];
+    let mut buf = [0u8; 64];
+    let Ok(mut file) = std::fs::File::open(dir.join("README.txt")) else {
+        return false;
+    };
+    let Ok(n) = file.read(&mut buf) else {
+        return false;
+    };
+    HEADERS.iter().any(|header| n >= header.len() && &buf[..header.len()] == *header)
 }
 
 #[test]

@@ -4,7 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#121c28" />
-    <title>松松工作台 · Agent 隐私与账号客户端</title>
+    <title>Privacy Cockpit</title>
+    <link rel="icon" type="image/png" href="/app-icon.png" />
     <link rel="preload" href="/fonts/songshu-rounded.woff2" as="font" type="font/woff2" crossorigin />
     <style>
       @font-face {
@@ -29,6 +30,15 @@
       html[data-theme="light"] body {
         background: #f2f6fa;
         color: #16202a;
+      }
+
+      html[data-mascot-perch="1"],
+      html[data-mascot-perch="1"] body {
+        background: transparent !important;
+      }
+
+      html[data-mascot-perch="1"] #app-boot-splash {
+        display: none !important;
       }
 
       #app-boot-splash {
@@ -116,6 +126,12 @@
     </style>
     <script>
       (function () {
+        if (window.location.search.indexOf('mascotPerch=1') !== -1) {
+          var perchRoot = document.documentElement;
+          perchRoot.setAttribute('data-mascot-perch', '1');
+          perchRoot.style.background = 'transparent';
+          return;
+        }
         var colors = {
           spring: { dawn: '#f7f3f0', morning: '#f2f6ee', noon: '#f5f8f2', afternoon: '#f5f6ee', dusk: '#f6efe5', evening: '#18271e', night: '#121e17', midnight: '#0e1712' },
           summer: { dawn: '#eff6f4', morning: '#edf5f3', noon: '#f1f7f5', afternoon: '#eff5f2', dusk: '#f5f0e6', evening: '#142628', night: '#101e20', midnight: '#0c1719' },
@@ -172,7 +188,7 @@
         var failure = document.getElementById('app-boot-failure');
         if (!splash || !failure || !failure.hidden) return;
         var retry = failure.querySelector('button');
-        failure.querySelector('p').textContent = '松松工作台启动失败。';
+        failure.querySelector('p').textContent = 'Privacy Cockpit 启动失败。';
         retry.textContent = '重新加载';
         splash.querySelector('.app-boot-progress').hidden = true;
         splash.setAttribute('data-failed', '');
@@ -200,13 +216,13 @@
           <path d="M14.6 8.3c-1.8-.3-3.5.7-4.1 2.4-.5 1.4-.1 3 .9 4 .8.8 2 1.1 3.1.8-1-.3-1.7-1.1-1.8-2.1-.1-1.2.6-2.3 1.7-2.6.6-.2 1.2-.1 1.7.2-.2-1.3-.7-2.5-1.5-2.7z" fill="#60a5fa"/>
           <circle cx="9.6" cy="9.2" r="1.2" fill="#60a5fa"/>
         </svg>
-        <span>松松工作台</span>
+        <span>Privacy Cockpit</span>
       </div>
       <div class="app-boot-progress" data-mode="indeterminate">
         <div class="app-boot-bar" id="app-boot-bar"></div>
       </div>
       <div id="app-boot-failure" hidden>
-        <p role="alert">松松工作台启动失败。</p>
+        <p role="alert">Privacy Cockpit 启动失败。</p>
         <button type="button">重新加载</button>
       </div>
     </div>

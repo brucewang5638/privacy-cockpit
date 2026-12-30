@@ -68,6 +68,10 @@ impl ModelPricing {
     }
 
     fn unpriced() -> Self {
+        Self::unpriced_with_reason(None)
+    }
+
+    fn unpriced_with_reason(reason: Option<&'static str>) -> Self {
         Self {
             status: PricingStatus::Unpriced,
             input_per_m: 0.0,
@@ -76,7 +80,7 @@ impl ModelPricing {
             cache_write_per_m: 0.0,
             cache_read_multiplier: None,
             cache_write_multiplier: None,
-            source: None,
+            source: reason,
         }
     }
 }
@@ -103,7 +107,8 @@ pub fn resolve_model_pricing(model: &str, ts_ms: Option<i64>) -> ModelPricing {
         return ModelPricing::explicit_free("明确免费档位 (:free)");
     }
 
-    // Anthropic Claude (exclude unpriced/non-standard names like `claude-fable-*`)
+    // Anthropic Claude — exact per-model matching; never merge Opus 5 into Opus 5.5 or catch 4.7/4.8!
+    // Cache write uses Anthropic's 5-minute TTL assumption (1.25x base input).
     if m.starts_with("claude-opus-5-5") {
         let r = agy_pricing::resolve_model_pricing_at(&m, ts_ms);
         return ModelPricing::priced(
@@ -111,13 +116,44 @@ pub fn resolve_model_pricing(model: &str, ts_ms: Option<i64>) -> ModelPricing {
             r.output_usd_per_million,
             r.cache_read_usd_per_million,
             r.cache_write_usd_per_million,
-            "Anthropic / 工作台参考价 (5% 缓存读 / 1.25x 缓存写)",
+            "Anthropic 官方标准 API 参考价 (Opus 5.5: $4/$20, 5% 缓存读 / 5m 写 1.25x)",
         );
     }
-    if m.starts_with("claude-opus-4-5")
-        || m.starts_with("claude-opus-4-6")
-        || m.starts_with("claude-opus-4")
-        || m.starts_with("claude-opus-5")
+    if m.starts_with("claude-opus-5") {
+        let r = agy_pricing::resolve_model_pricing_at(&m, ts_ms);
+        return ModelPricing::priced(
+            r.input_usd_per_million,
+            r.output_usd_per_million,
+            r.cache_read_usd_per_million,
+            r.cache_write_usd_per_million,
+            "Anthropic 官方标准 API 参考价 (Opus 5: $5/$25, 10% 缓存读 / 5m 写 1.25x)",
+        );
+    }
+    if m.starts_with("claude-fable-5-2") {
+        let r = agy_pricing::resolve_model_pricing_at(&m, ts_ms);
+        return ModelPricing::priced(
+            r.input_usd_per_million,
+            r.output_usd_per_million,
+            r.cache_read_usd_per_million,
+            r.cache_write_usd_per_million,
+            "Anthropic 官方标准 API 参考价 (Fable 5.2: $8/$40, 2.5% 缓存读 / 5m 写 1.25x)",
+        );
+    }
+    if m.starts_with("claude-opus-4-5") || m.starts_with("claude-opus-4-6") {
+        let r = agy_pricing::resolve_model_pricing_at(&m, ts_ms);
+        return ModelPricing::priced(
+            r.input_usd_per_million,
+            r.output_usd_per_million,
+            r.cache_read_usd_per_million,
+            r.cache_write_usd_per_million,
+            "Anthropic 官方标准 API 参考价 (Opus 4.5/4.6: $5/$25, 10% 缓存读 / 5m 写 1.25x)",
+        );
+    }
+    if m == "claude-opus-4"
+        || m.starts_with("claude-opus-4-0")
+        || m.starts_with("claude-opus-4-1")
+        || m.starts_with("claude-opus-4@")
+        || m.starts_with("claude-opus-4-2025")
     {
         let r = agy_pricing::resolve_model_pricing_at(&m, ts_ms);
         return ModelPricing::priced(
@@ -125,7 +161,7 @@ pub fn resolve_model_pricing(model: &str, ts_ms: Option<i64>) -> ModelPricing {
             r.output_usd_per_million,
             r.cache_read_usd_per_million,
             r.cache_write_usd_per_million,
-            "Anthropic 公开 API 参考价 (1.25x 缓存写)",
+            "Anthropic 官方标准 API 参考价 (Opus 4/4.1: $15/$75, 10% 缓存读 / 5m 写 1.25x)",
         );
     }
     if m.starts_with("claude-sonnet-") || m.starts_with("claude-haiku-") {
@@ -135,11 +171,11 @@ pub fn resolve_model_pricing(model: &str, ts_ms: Option<i64>) -> ModelPricing {
             r.output_usd_per_million,
             r.cache_read_usd_per_million,
             r.cache_write_usd_per_million,
-            "Anthropic 公开 API 参考价 (10% 缓存读 / 1.25x 缓存写)",
+            "Anthropic 官方标准 API 参考价 (5m 写 1.25x 假设)",
         );
     }
-    if m.starts_with("claude-fable") {
-        return ModelPricing::unpriced();
+    if m.starts_with("claude-") {
+        return ModelPricing::unpriced_with_reason(Some("未匹配参考价"));
     }
 
     // Google Gemini — reuse documented Antigravity schedule (no fallback for unknown Gemini names).
@@ -224,7 +260,10 @@ pub fn resolve_model_pricing(model: &str, ts_ms: Option<i64>) -> ModelPricing {
         return ModelPricing::priced(0.15, 0.60, 0.075, 0.15, "开源权重托管 API 参考价");
     }
 
-    // DeepSeek public models (`deepseek-v4*` is unpriced until official public schedule exists).
+    // DeepSeek public models (`deepseek-v4*` has peak/off-peak pricing — mark explicitly as unadapted).
+    if m.starts_with("deepseek-v4") {
+        return ModelPricing::unpriced_with_reason(Some("公开存在峰谷分时价，暂未适配分时计费"));
+    }
     if m == "deepseek-chat" || m.starts_with("deepseek-v3.1") || m.starts_with("deepseek-v3.2") {
         return ModelPricing::priced(0.28, 0.42, 0.028, 0.28, "DeepSeek 公开 API 参考价 (10% 缓存读 / 无写加价)");
     }

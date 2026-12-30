@@ -14,6 +14,7 @@ import { ViewLeadBanner, type ViewLeadTag } from './shared/ViewLeadBanner';
 
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 type CalendarMetric = 'tokens' | 'sessions' | 'prompts';
+type RhythmMode = 'human' | 'ai';
 
 interface HabitRhythmViewProps {
   data: ProfilingQueryResponse;
@@ -22,6 +23,7 @@ interface HabitRhythmViewProps {
 
 export function HabitRhythmView({ data, palette }: HabitRhythmViewProps) {
   const [calMetric, setCalMetric] = useState<CalendarMetric>('tokens');
+  const [rhythmMode, setRhythmMode] = useState<RhythmMode>('human');
 
   const hasSessions = (data.current.sessions.value ?? 0) > 0;
   const activeDays = data.current.activeDays.value ?? 0;
@@ -32,25 +34,52 @@ export function HabitRhythmView({ data, palette }: HabitRhythmViewProps) {
   const switches = data.current.projectSwitches.value ?? 0;
   const avgSessionsPerActiveDay = activeDays > 0 ? totalSessions / activeDays : 0;
 
-  const nightSharePct = useMemo(() => {
-    let total = 0;
-    let night = 0;
+  // Strictly separate HUMAN prompt schedule (ONLY `prompts`) from AI background turns (ONLY `turns`).
+  const {
+    totalPrompts,
+    totalTurns,
+    nightPromptSharePct,
+    aiNightTurnSharePct,
+  } = useMemo(() => {
+    let tp = 0;
+    let np = 0;
+    let tt = 0;
+    let nt = 0;
     for (const c of data.hourWeekdayMatrix) {
-      const w = c.prompts > 0 ? c.prompts : c.turns;
-      total += w;
-      if (c.hour >= 19 || c.hour <= 2) night += w;
+      tp += c.prompts;
+      tt += c.turns;
+      if (c.hour >= 19 || c.hour <= 2) {
+        np += c.prompts;
+        nt += c.turns;
+      }
     }
-    return total > 0 ? (night / total) * 100 : null;
+    return {
+      totalPrompts: tp,
+      totalTurns: tt,
+      nightPromptSharePct: tp > 0 ? (np / tp) * 100 : null,
+      aiNightTurnSharePct: tt > 0 ? (nt / tt) * 100 : null,
+    };
   }, [data.hourWeekdayMatrix]);
 
   const descriptiveTags = useMemo<ViewLeadTag[]>(() => {
     if (!hasSessions) return [];
     const tags: ViewLeadTag[] = [];
-    if (nightSharePct !== null && nightSharePct >= 45) {
+    if (nightPromptSharePct !== null && nightPromptSharePct >= 45) {
       tags.push({
-        label: '夜间活跃型',
-        basis: `19:00–03:00 占比 ${nightSharePct.toFixed(0)}%`,
+        label: '夜间发指令型',
+        basis: `19:00–03:00 占比 ${nightPromptSharePct.toFixed(0)}%`,
         tone: 'accent',
+      });
+    }
+    if (
+      nightPromptSharePct !== null &&
+      aiNightTurnSharePct !== null &&
+      aiNightTurnSharePct - nightPromptSharePct >= 15
+    ) {
+      tags.push({
+        label: 'AI 夜间续跑',
+        basis: `AI 夜间 ${aiNightTurnSharePct.toFixed(0)}% vs 指令 ${nightPromptSharePct.toFixed(0)}%`,
+        tone: 'warn',
       });
     }
     if (avgTools >= 10) {
@@ -76,7 +105,7 @@ export function HabitRhythmView({ data, palette }: HabitRhythmViewProps) {
       });
     }
     return tags;
-  }, [avgTools, hasSessions, longSessions, nightSharePct, shortSessions, switches]);
+  }, [aiNightTurnSharePct, avgTools, hasSessions, longSessions, nightPromptSharePct, shortSessions, switches]);
 
   const calendarOption = useMemo(() => {
     const pts = data.calendar90d.map((p) => {
@@ -127,11 +156,13 @@ export function HabitRhythmView({ data, palette }: HabitRhythmViewProps) {
     };
   }, [calMetric, data.calendar90d, palette]);
 
+  const heatmapHasData = rhythmMode === 'human' ? totalPrompts > 0 : totalTurns > 0;
+
   const heatmapOption = useMemo(() => {
     const mat: Array<[number, number, number]> = [];
     let maxVal = 0;
     for (const c of data.hourWeekdayMatrix) {
-      const val = c.prompts > 0 ? c.prompts : c.turns;
+      const val = rhythmMode === 'human' ? c.prompts : c.turns;
       if (val > maxVal) maxVal = val;
       mat.push([c.hour, c.weekday, val]);
     }
@@ -143,7 +174,8 @@ export function HabitRhythmView({ data, palette }: HabitRhythmViewProps) {
         textStyle: { color: palette.fg, fontSize: 12 },
         formatter: (params: { value: [number, number, number] }) => {
           const [h, wd, v] = params.value;
-          return `${WEEKDAYS[wd] ?? wd} ${String(h).padStart(2, '0')}:00<br/><b>${formatExactInt(v)}</b> 次交互`;
+          const unit = rhythmMode === 'human' ? '条用户指令' : '轮 AI 运行';
+          return `${WEEKDAYS[wd] ?? wd} ${String(h).padStart(2, '0')}:00<br/><b>${formatExactInt(v)}</b> ${unit}`;
         },
       },
       grid: { left: 44, right: 16, top: 10, bottom: 26 },
@@ -171,25 +203,30 @@ export function HabitRhythmView({ data, palette }: HabitRhythmViewProps) {
       },
       series: [{ type: 'heatmap', data: mat }],
     };
-  }, [data.hourWeekdayMatrix, palette]);
+  }, [data.hourWeekdayMatrix, palette, rhythmMode]);
 
-  const weekdayTotal = data.weekdaySessions + data.weekendSessions;
-  const weekdayPct = weekdayTotal > 0 ? (data.weekdaySessions / weekdayTotal) * 100 : 0;
+  const weekdayPrompts = data.weekdayPrompts ?? data.weekdaySessions;
+  const weekendPrompts = data.weekendPrompts ?? data.weekendSessions;
+  const weekdayTotal = weekdayPrompts + weekendPrompts;
+  const weekdayPct = weekdayTotal > 0 ? (weekdayPrompts / weekdayTotal) * 100 : 0;
   const lenTotal = shortSessions + longSessions;
   const shortPct = lenTotal > 0 ? (shortSessions / lenTotal) * 100 : 0;
+  const isSub90 = data.rangeDays !== 90;
 
   return (
     <div className="oc-tab-stack">
       <ViewLeadBanner
         eyebrow={`${data.windowStartDay} 至 ${data.windowEndDay} · 行为与习惯`}
         headline={
-          hasSessions
-            ? `当前连续活跃 ${formatExactInt(data.currentStreakDays)} 天（最长 ${formatExactInt(data.longestStreakDays)} 天），${nightSharePct !== null ? `夜间交互约占 ${nightSharePct.toFixed(0)}%` : '已统计工作节奏分布'}`
-            : `近 ${data.rangeDays} 天内暂无作息与行为记录`
+          !hasSessions
+            ? `近 ${data.rangeDays} 天内暂无作息与行为记录`
+            : nightPromptSharePct !== null
+              ? `你的夜间发指令占比 ${nightPromptSharePct.toFixed(0)}%${aiNightTurnSharePct !== null && aiNightTurnSharePct - nightPromptSharePct >= 15 ? `，AI 夜间运行轮次占比 ${aiNightTurnSharePct.toFixed(0)}%` : ''}`
+              : `本期未记录用户发指令时段，AI 夜间运行约占 ${(aiNightTurnSharePct ?? 0).toFixed(0)}% 轮次`
         }
         note={
           hasSessions
-            ? '所有描述性标签均附带计算依据，仅在满足客观阈值时展示，不包含任何心理学人格推断。'
+            ? `严格区分「你的发指令作息」与「AI 后台运行轮次」，避免后台任务污染人类作息结论。${isSub90 ? `注：连续活跃天数与下方活跃日历统一按近 90 天窗口计算。` : ''}`
             : '当前范围无可用记录，可切换其他时间范围或对象查看。'
         }
         tags={descriptiveTags}
@@ -198,22 +235,27 @@ export function HabitRhythmView({ data, palette }: HabitRhythmViewProps) {
 
       <section className="oc-kpi-primary-grid" aria-label="行为与习惯核心指标">
         <MetricKpiCard
-          label="连续活跃天数"
+          label={isSub90 ? '连续活跃天数（近 90 天）' : '连续活跃天数'}
           metric={{
             value: hasSessions ? data.currentStreakDays : null,
             credibility: 'computed',
             state: hasSessions ? 'ok' : 'missing_data',
-            note: hasSessions ? `最长连击 ${formatExactInt(data.longestStreakDays)} 天` : '暂无记录',
+            note: hasSessions
+              ? `近 90 天最长连击 ${formatExactInt(data.longestStreakDays)} 天`
+              : '暂无记录',
           }}
           format="days"
         />
         <MetricKpiCard
-          label="工作日交互占比"
+          label="工作日发指令占比"
           metric={{
             value: weekdayTotal > 0 ? weekdayPct : null,
             credibility: 'computed',
             state: weekdayTotal > 0 ? 'ok' : 'missing_data',
-            note: `工作日 ${formatExactInt(data.weekdaySessions)} 轮 · 周末 ${formatExactInt(data.weekendSessions)} 轮`,
+            note:
+              weekdayTotal > 0
+                ? `工作日 ${formatExactInt(weekdayPrompts)} 条 · 周末 ${formatExactInt(weekendPrompts)} 条`
+                : '当前范围未记录用户指令',
           }}
           format="pct"
         />
@@ -235,10 +277,85 @@ export function HabitRhythmView({ data, palette }: HabitRhythmViewProps) {
         />
       </section>
 
+      <section className="dt-group oc-card">
+        <div className="oc-card-head">
+          <div className="oc-card-head-left">
+            <span className="oc-card-title">90 天活跃日历</span>
+            <Eli5Tip text="固定显示最近 90 天每天的使用量。" />
+          </div>
+          <div className="dt-segmented" role="tablist" aria-label="日历指标">
+            {(
+              [
+                { id: 'tokens', label: 'Token' },
+                { id: 'sessions', label: '会话' },
+                { id: 'prompts', label: '指令' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`dt-seg-btn${calMetric === opt.id ? ' is-active' : ''}`}
+                onClick={() => setCalMetric(opt.id)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {data.calendar90d.length === 0 ? (
+          <div className="oc-empty-inline">暂无 90 天日历记录</div>
+        ) : (
+          <EChartBox option={calendarOption} height={158} ariaLabel="90天活跃日历热力图" />
+        )}
+      </section>
+
+      <section className="dt-group oc-card">
+        <div className="oc-card-head">
+          <div className="oc-card-head-left">
+            <span className="oc-card-title">24 小时 × 星期活跃热力图</span>
+            <Eli5Tip text="默认看你什么时候发指令，切换后可看 AI 什么时候在运行。" />
+          </div>
+          <div className="dt-segmented" role="tablist" aria-label="作息口径切换">
+            <button
+              type="button"
+              className={`dt-seg-btn${rhythmMode === 'human' ? ' is-active' : ''}`}
+              onClick={() => setRhythmMode('human')}
+            >
+              我的发指令作息
+            </button>
+            <button
+              type="button"
+              className={`dt-seg-btn${rhythmMode === 'ai' ? ' is-active' : ''}`}
+              onClick={() => setRhythmMode('ai')}
+            >
+              AI 后台运行分布
+            </button>
+          </div>
+        </div>
+        {!heatmapHasData ? (
+          <div className="oc-empty-inline oc-empty-chart">
+            {rhythmMode === 'human'
+              ? '这段时间没有指令记录，可切换查看 AI 运行时间。'
+              : '当前时段暂无 AI 运行轮次记录'}
+          </div>
+        ) : (
+          <EChartBox option={heatmapOption} height={240} ariaLabel="24小时乘星期热力图" />
+        )}
+        {nightPromptSharePct !== null &&
+          aiNightTurnSharePct !== null &&
+          aiNightTurnSharePct - nightPromptSharePct >= 15 && (
+            <div className="oc-rhythm-callout">
+              夜间（19:00–03:00）发出的指令占{' '}
+              <strong>{nightPromptSharePct.toFixed(1)}%</strong>，AI 夜间运行的轮次占{' '}
+              <strong>{aiNightTurnSharePct.toFixed(1)}%</strong>。
+            </div>
+          )}
+      </section>
+
       <section className="dt-group oc-kpi-secondary-strip" aria-label="节奏细分指标">
         <div className="oc-sec-cell is-static">
           <div className="oc-sec-top">
-            <span className="oc-kpi-label">短会话</span>
+            <span className="oc-kpi-label">短会话（≤14 轮）</span>
             <MetricCredibilityBadge credibility={data.current.shortSessions.credibility} />
           </div>
           <div className={`oc-sec-val${hasSessions ? '' : ' is-muted'}`}>
@@ -250,7 +367,7 @@ export function HabitRhythmView({ data, palette }: HabitRhythmViewProps) {
         </div>
         <div className="oc-sec-cell is-static">
           <div className="oc-sec-top">
-            <span className="oc-kpi-label">长会话</span>
+            <span className="oc-kpi-label">长会话（&gt;14 轮）</span>
             <MetricCredibilityBadge credibility={data.current.longSessions.credibility} />
           </div>
           <div className={`oc-sec-val${hasSessions ? '' : ' is-muted'}`}>
@@ -284,53 +401,6 @@ export function HabitRhythmView({ data, palette }: HabitRhythmViewProps) {
             {hasSessions ? `共 ${formatExactInt(activeDays)} 个活跃日` : '暂无记录'}
           </span>
         </div>
-      </section>
-
-      <section className="dt-group oc-card">
-        <div className="oc-card-head">
-          <div className="oc-card-head-left">
-            <span className="oc-card-title">90 天活跃日历</span>
-            <Eli5Tip text="展示最近 90 天每天的使用强度，不受顶部 7/30 天过滤限制，方便观察长期习惯。" />
-          </div>
-          <div className="dt-seg" role="tablist" aria-label="日历指标">
-            {(
-              [
-                { id: 'tokens', label: 'Token' },
-                { id: 'sessions', label: '会话' },
-                { id: 'prompts', label: '指令' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                className={`dt-seg-btn${calMetric === opt.id ? ' is-active' : ''}`}
-                onClick={() => setCalMetric(opt.id)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        {data.calendar90d.length === 0 ? (
-          <div className="oc-empty-inline">暂无 90 天日历记录</div>
-        ) : (
-          <EChartBox option={calendarOption} height={158} ariaLabel="90天活跃日历热力图" />
-        )}
-      </section>
-
-      <section className="dt-group oc-card">
-        <div className="oc-card-head">
-          <div className="oc-card-head-left">
-            <span className="oc-card-title">24 小时 × 星期活跃热力图</span>
-            <Eli5Tip text="颜色越深代表该时段交互越集中（按本地时区统计）。" />
-          </div>
-          <span className="oc-card-meta">按本地时间统计</span>
-        </div>
-        {data.hourWeekdayMatrix.length === 0 ? (
-          <div className="oc-empty-inline">暂无时段分布记录</div>
-        ) : (
-          <EChartBox option={heatmapOption} height={240} ariaLabel="24小时乘星期热力图" />
-        )}
       </section>
     </div>
   );

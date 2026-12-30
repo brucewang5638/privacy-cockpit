@@ -41,6 +41,7 @@ pub struct BucketAccum {
     pub tool_succeeded: u64,
     pub tool_errors: u64,
     pub tool_unknown: u64,
+    pub orphan_tool_results: u64,
     pub tests_run: u64,
     pub docs_written: u64,
     pub compaction_count: u64,
@@ -98,6 +99,8 @@ pub struct PendingToolCall {
     pub project: String,
     pub model: String,
     pub project_trust: String,
+    #[serde(default)]
+    pub ambiguous_fifo: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -114,6 +117,10 @@ pub struct CodexTokenState {
     pub last_total_output: u64,
     pub has_high_water: bool,
     pub last_signature: Option<String>,
+    #[serde(default)]
+    pub fork_cutoff_ts_ms: Option<i64>,
+    #[serde(default)]
+    pub fork_baseline_uncertain: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,6 +152,8 @@ pub struct SessionParserState {
     pub tool_errors: u64,
     #[serde(default)]
     pub tool_unknown: u64,
+    #[serde(default)]
+    pub orphan_tool_results: u64,
     pub file_reads: u64,
     pub file_edits: u64,
     pub commands_run: u64,
@@ -177,9 +186,23 @@ pub struct SessionParserState {
     pub max_error_streak: u64,
     pub max_error_tool: Option<String>,
     pub max_error_ts_ms: Option<i64>,
+    #[serde(default)]
+    pub max_error_project: Option<String>,
+    #[serde(default)]
+    pub max_error_model: Option<String>,
     pub repeated_read_max: u64,
     pub repeated_read_basename: Option<String>,
     pub repeated_read_ts_ms: Option<i64>,
+    #[serde(default)]
+    pub repeated_read_project: Option<String>,
+    #[serde(default)]
+    pub repeated_read_model: Option<String>,
+    #[serde(default)]
+    pub last_compaction_project: Option<String>,
+    #[serde(default)]
+    pub last_compaction_model: Option<String>,
+    #[serde(default)]
+    pub pending_fifo_batch_remaining: usize,
     pub recent_reads: Vec<RecentReadEntry>,
     pub seen_keys: VecDeque<String>,
     #[serde(default)]
@@ -219,6 +242,7 @@ impl SessionParserState {
             tool_succeeded: 0,
             tool_errors: 0,
             tool_unknown: 0,
+            orphan_tool_results: 0,
             file_reads: 0,
             file_edits: 0,
             commands_run: 0,
@@ -245,9 +269,16 @@ impl SessionParserState {
             max_error_streak: 0,
             max_error_tool: None,
             max_error_ts_ms: None,
+            max_error_project: None,
+            max_error_model: None,
             repeated_read_max: 0,
             repeated_read_basename: None,
             repeated_read_ts_ms: None,
+            repeated_read_project: None,
+            repeated_read_model: None,
+            last_compaction_project: None,
+            last_compaction_model: None,
+            pending_fifo_batch_remaining: 0,
             recent_reads: Vec::new(),
             seen_keys: VecDeque::new(),
             pending_calls_by_id: VecDeque::new(),
@@ -584,31 +615,18 @@ pub fn apply_event(
                 }
             }
         }
-        NormalizedEvent::ModelSwitch { model, timestamp_ms } => {
+        NormalizedEvent::ModelSwitch { model, timestamp_ms: _ } => {
+            // Only update running model metadata; do NOT emit empty active spans so
+            // reordering `ProjectTouch` and `ModelSwitch` at the same timestamp yields identical stats.
             state.touch_primary_model(&model);
-            if let Some(ts) = timestamp_ms {
-                if !is_ts_in_pause_window(ts, pause_windows) {
-                    let added = record_activity_time(state, delta, ts);
-                    if added > 0 {
-                        bucket_mut(state, delta, ts, None).active_duration_ms += added;
-                    }
-                }
-            }
         }
         NormalizedEvent::ProjectTouch {
             project,
             project_trust,
-            timestamp_ms,
+            timestamp_ms: _,
         } => {
+            // Only update running project metadata; spans/switches are created strictly by real activity events.
             state.touch_primary_project(&project, project_trust);
-            if let Some(ts) = timestamp_ms {
-                if !is_ts_in_pause_window(ts, pause_windows) {
-                    let added = record_activity_time(state, delta, ts);
-                    if added > 0 {
-                        bucket_mut(state, delta, ts, None).active_duration_ms += added;
-                    }
-                }
-            }
         }
         NormalizedEvent::UserPrompt {
             timestamp_ms,
@@ -782,6 +800,8 @@ pub fn apply_event(
                                 state.repeated_read_max = len;
                                 state.repeated_read_basename = Some(base);
                                 state.repeated_read_ts_ms = Some(timestamp_ms);
+                                state.repeated_read_project = Some(cur_proj.clone());
+                                state.repeated_read_model = Some(cur_model.clone());
                             }
                         } else {
                             if state.recent_reads.len() >= MAX_RECENT_READS {
@@ -823,6 +843,10 @@ pub fn apply_event(
                 _ => {}
             }
 
+            let ambiguous_fifo = call_id.is_none() && state.pending_fifo_batch_remaining > 0;
+            if call_id.is_none() && state.pending_fifo_batch_remaining > 0 {
+                state.pending_fifo_batch_remaining -= 1;
+            }
             let pending = PendingToolCall {
                 call_id: call_id.clone(),
                 tool_name: clean_name.clone(),
@@ -834,6 +858,7 @@ pub fn apply_event(
                 project: cur_proj.clone(),
                 model: cur_model.clone(),
                 project_trust: cur_trust.clone(),
+                ambiguous_fifo,
             };
             if call_id.is_some() {
                 if state.pending_calls_by_id.len() >= MAX_PENDING_CALLS {
@@ -874,6 +899,9 @@ pub fn apply_event(
             b.docs_written = b.docs_written.saturating_add(inc_doc);
             b.active_duration_ms = b.active_duration_ms.saturating_add(added);
         }
+        NormalizedEvent::ToolBatchMarker { count } => {
+            state.pending_fifo_batch_remaining = if count > 1 { count } else { 0 };
+        }
         NormalizedEvent::ToolResult {
             timestamp_ms,
             call_id,
@@ -892,6 +920,16 @@ pub fn apply_event(
             let added = record_activity_time(state, delta, timestamp_ms);
             let explicit_name = tool_name.filter(|s| !s.trim().is_empty());
             let matched = pop_pending_call(state, call_id.as_deref(), explicit_name.is_some());
+
+            // Orphan/duplicate result with no matching pending ToolCall and no explicit call tool name
+            // is recorded separately so `succeeded + errors` can never exceed `tool_calls`.
+            if matched.is_none() && (call_id.is_some() || explicit_name.is_none()) {
+                state.orphan_tool_results = state.orphan_tool_results.saturating_add(1);
+                let b_cur = bucket_mut(state, delta, timestamp_ms, None);
+                b_cur.orphan_tool_results = b_cur.orphan_tool_results.saturating_add(1);
+                b_cur.active_duration_ms = b_cur.active_duration_ms.saturating_add(added);
+                return;
+            }
 
             let (resolved_name, resolved_cat, target_bk, target_trust) = if let Some(p) = matched {
                 (
@@ -934,6 +972,8 @@ pub fn apply_event(
                 tool_category: resolved_cat,
                 tool_name: resolved_name.clone(),
             };
+            let ev_proj = target_bk.project.clone();
+            let ev_model = target_bk.model.clone();
             {
                 let t_entry = delta.tools.entry(tk).or_default();
                 match outcome {
@@ -970,6 +1010,8 @@ pub fn apply_event(
                         state.max_error_streak = state.error_streak_count;
                         state.max_error_tool = Some(resolved_name);
                         state.max_error_ts_ms = Some(timestamp_ms);
+                        state.max_error_project = Some(ev_proj);
+                        state.max_error_model = Some(ev_model);
                     }
                 }
                 ToolOutcome::Succeeded => {
@@ -1023,6 +1065,8 @@ pub fn apply_event(
                     .last_compaction_ts_ms
                     .map_or(timestamp_ms, |prev| prev.max(timestamp_ms)),
             );
+            state.last_compaction_project = Some(state.current_project.clone());
+            state.last_compaction_model = Some(state.current_model.clone());
             let b = bucket_mut(state, delta, timestamp_ms, None);
             b.compaction_count = b.compaction_count.saturating_add(1);
             b.active_duration_ms = b.active_duration_ms.saturating_add(added);
@@ -1066,6 +1110,7 @@ pub fn build_diagnostics(file_key: &str, state: &SessionParserState) -> Vec<Diag
             detected_at_ms: fallback_ts,
             count: state.turns,
             evidence_json: serde_json::json!({
+                "scope": "session_lifetime",
                 "turns": state.turns,
                 "totalTokens": total_tokens,
                 "cacheHitPct": (cache_hit_pct * 10.0).round() / 10.0,
@@ -1076,39 +1121,45 @@ pub fn build_diagnostics(file_key: &str, state: &SessionParserState) -> Vec<Diag
     }
 
     if state.max_error_streak >= 3 {
+        let ep = state.max_error_project.clone().unwrap_or_else(|| proj.clone());
+        let em = state.max_error_model.clone().unwrap_or_else(|| model.clone());
         out.push(DiagnosticRecord {
             id: format!("{file_key}:repeated_failure"),
-            project: proj.clone(),
-            model: model.clone(),
+            project: ep.clone(),
+            model: em.clone(),
             kind: "repeated_failure".to_string(),
             severity: "err".to_string(),
             detected_at_ms: state.max_error_ts_ms.unwrap_or(fallback_ts),
             count: state.max_error_streak,
             evidence_json: serde_json::json!({
+                "scope": "event",
                 "maxConsecutiveErrors": state.max_error_streak,
                 "toolName": state.max_error_tool,
                 "totalToolErrors": state.tool_errors,
-                "project": state.primary_project,
-                "model": state.primary_model,
+                "project": if ep.is_empty() { None } else { Some(ep) },
+                "model": if em.is_empty() || em == "unknown" { None } else { Some(em) },
             }),
         });
     }
 
     if state.repeated_read_max >= 4 {
+        let rp = state.repeated_read_project.clone().unwrap_or_else(|| proj.clone());
+        let rm = state.repeated_read_model.clone().unwrap_or_else(|| model.clone());
         out.push(DiagnosticRecord {
             id: format!("{file_key}:repeated_file_read"),
-            project: proj.clone(),
-            model: model.clone(),
+            project: rp.clone(),
+            model: rm.clone(),
             kind: "repeated_file_read".to_string(),
             severity: "warn".to_string(),
             detected_at_ms: state.repeated_read_ts_ms.unwrap_or(fallback_ts),
             count: state.repeated_read_max,
             evidence_json: serde_json::json!({
+                "scope": "event",
                 "readsInWindow": state.repeated_read_max,
                 "windowMinutes": REPEAT_READ_WINDOW_MS / 60_000,
                 "fileName": state.repeated_read_basename,
-                "project": state.primary_project,
-                "model": state.primary_model,
+                "project": if rp.is_empty() { None } else { Some(rp) },
+                "model": if rm.is_empty() || rm == "unknown" { None } else { Some(rm) },
             }),
         });
     }
@@ -1123,6 +1174,7 @@ pub fn build_diagnostics(file_key: &str, state: &SessionParserState) -> Vec<Diag
             detected_at_ms: fallback_ts,
             count: state.user_aborts,
             evidence_json: serde_json::json!({
+                "scope": "session_lifetime",
                 "userAborts": state.user_aborts,
                 "userPrompts": state.user_prompts,
                 "project": state.primary_project,
@@ -1132,17 +1184,38 @@ pub fn build_diagnostics(file_key: &str, state: &SessionParserState) -> Vec<Diag
     }
 
     if state.compaction_count >= 2 {
+        let cp = state.last_compaction_project.clone().unwrap_or_else(|| proj.clone());
+        let cm = state.last_compaction_model.clone().unwrap_or_else(|| model.clone());
         out.push(DiagnosticRecord {
             id: format!("{file_key}:compaction_heavy"),
-            project: proj.clone(),
-            model: model.clone(),
+            project: cp.clone(),
+            model: cm.clone(),
             kind: "compaction_heavy".to_string(),
             severity: "info".to_string(),
             detected_at_ms: state.last_compaction_ts_ms.unwrap_or(fallback_ts),
             count: state.compaction_count,
             evidence_json: serde_json::json!({
+                "scope": "event",
                 "compactionCount": state.compaction_count,
                 "turns": state.turns,
+                "project": if cp.is_empty() { None } else { Some(cp) },
+                "model": if cm.is_empty() || cm == "unknown" { None } else { Some(cm) },
+            }),
+        });
+    }
+
+    if state.codex_tokens.fork_baseline_uncertain {
+        out.push(DiagnosticRecord {
+            id: format!("{file_key}:fork_baseline_uncertain"),
+            project: proj.clone(),
+            model: model.clone(),
+            kind: "fork_baseline_uncertain".to_string(),
+            severity: "info".to_string(),
+            detected_at_ms: fallback_ts,
+            count: 1,
+            evidence_json: serde_json::json!({
+                "scope": "session_lifetime",
+                "reason": "分叉首条事件缺少单步增量(last_token_usage)，已将首条累计值作为基线以避免重复计量，首步增量可能未完整计入",
                 "project": state.primary_project,
                 "model": state.primary_model,
             }),
@@ -1164,6 +1237,7 @@ pub fn build_diagnostics(file_key: &str, state: &SessionParserState) -> Vec<Diag
             detected_at_ms: fallback_ts,
             count: total_tokens,
             evidence_json: serde_json::json!({
+                "scope": "session_lifetime",
                 "estimatedUsd": (state.estimated_usd * 100.0).round() / 100.0,
                 "userPrompts": state.user_prompts,
                 "totalTokens": total_tokens,
@@ -1211,11 +1285,11 @@ pub fn commit_chunk_atomic(
             .prepare_cached(
                 "INSERT INTO file_activity_buckets (
                     file_key, agent_id, account_id, hour_bucket, day, weekday, hour, project, project_trust, model,
-                    prompts, turns, tool_calls, tool_succeeded, tool_errors, tool_unknown,
+                    prompts, turns, tool_calls, tool_succeeded, tool_errors, tool_unknown, orphan_tool_results,
                     tests_run, docs_written, compaction_count, user_aborts, active_duration_ms,
                     input_tokens, output_tokens, thinking_tokens, cache_read_tokens, cache_write_tokens,
                     priced_tokens, unpriced_tokens, free_tokens, estimated_usd, cache_savings_usd
-                 ) VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
+                 ) VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)
                  ON CONFLICT(file_key, hour_bucket, project, model) DO UPDATE SET
                     project_trust = CASE WHEN excluded.project_trust != 'unassigned' THEN excluded.project_trust ELSE project_trust END,
                     prompts = prompts + excluded.prompts,
@@ -1224,6 +1298,7 @@ pub fn commit_chunk_atomic(
                     tool_succeeded = tool_succeeded + excluded.tool_succeeded,
                     tool_errors = tool_errors + excluded.tool_errors,
                     tool_unknown = tool_unknown + excluded.tool_unknown,
+                    orphan_tool_results = orphan_tool_results + excluded.orphan_tool_results,
                     tests_run = tests_run + excluded.tests_run,
                     docs_written = docs_written + excluded.docs_written,
                     compaction_count = compaction_count + excluded.compaction_count,
@@ -1262,6 +1337,7 @@ pub fn commit_chunk_atomic(
                 v.tool_succeeded as i64,
                 v.tool_errors as i64,
                 v.tool_unknown as i64,
+                v.orphan_tool_results as i64,
                 v.tests_run as i64,
                 v.docs_written as i64,
                 v.compaction_count as i64,
@@ -1380,12 +1456,12 @@ pub fn commit_chunk_atomic(
         "INSERT INTO profile_sessions (
             file_key, agent_id, account_id, session_id, parent_session_id, title_redacted,
             primary_project, project_trust, git_branch, primary_model, started_at_ms, ended_at_ms,
-            active_duration_ms, turns, user_prompts, tool_calls, tool_succeeded, tool_errors, tool_unknown,
+            active_duration_ms, turns, user_prompts, tool_calls, tool_succeeded, tool_errors, tool_unknown, orphan_tool_results,
             file_reads, file_edits, commands_run, tests_run, docs_written,
             subagent_calls, mcp_calls, plan_mode_uses, user_aborts, compaction_count,
             input_tokens, output_tokens, thinking_tokens, cache_read_tokens, cache_write_tokens,
             priced_tokens, unpriced_tokens, free_tokens, estimated_usd, cache_savings_usd, data_fidelity
-         ) VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39)
+         ) VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40)
          ON CONFLICT(file_key) DO UPDATE SET
             agent_id = excluded.agent_id,
             session_id = excluded.session_id,
@@ -1404,6 +1480,7 @@ pub fn commit_chunk_atomic(
             tool_succeeded = excluded.tool_succeeded,
             tool_errors = excluded.tool_errors,
             tool_unknown = excluded.tool_unknown,
+            orphan_tool_results = excluded.orphan_tool_results,
             file_reads = excluded.file_reads,
             file_edits = excluded.file_edits,
             commands_run = excluded.commands_run,
@@ -1444,6 +1521,7 @@ pub fn commit_chunk_atomic(
             state.tool_succeeded as i64,
             state.tool_errors as i64,
             state.tool_unknown as i64,
+            state.orphan_tool_results as i64,
             state.file_reads as i64,
             state.file_edits as i64,
             state.commands_run as i64,

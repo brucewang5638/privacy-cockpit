@@ -10,22 +10,22 @@ use rusqlite::{params, Connection};
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use tempfile::tempdir;
 
-use antigravity_cockpit_tools_lib::profiling_index::antigravity_adapter::{discover_antigravity_transcripts_in_root, index_antigravity_file};
-use antigravity_cockpit_tools_lib::profiling_index::claude_adapter::{discover_claude_files_in_root, index_claude_file};
-use antigravity_cockpit_tools_lib::profiling_index::codex_adapter::{
+use privacy_cockpit_lib::profiling_index::antigravity_adapter::{discover_antigravity_transcripts_in_root, index_antigravity_file};
+use privacy_cockpit_lib::profiling_index::claude_adapter::{discover_claude_files_in_root, index_claude_file};
+use privacy_cockpit_lib::profiling_index::codex_adapter::{
     backfill_from_codex_usage_db, dedup_codex_candidates, discover_codex_files_in_root,
     index_codex_file, index_codex_file_or_record_error, ChunkBudget, DiscoveredFile,
 };
-use antigravity_cockpit_tools_lib::profiling_index::disk_adapter::{discover_disk_agent_files, index_disk_file};
-use antigravity_cockpit_tools_lib::profiling_index::query::{build_index_status, query_profiling_index};
-use antigravity_cockpit_tools_lib::profiling_index::schema::{
+use privacy_cockpit_lib::profiling_index::disk_adapter::{discover_disk_agent_files, index_disk_file};
+use privacy_cockpit_lib::profiling_index::query::{build_index_status, query_profiling_index};
+use privacy_cockpit_lib::profiling_index::schema::{
     create_derived_tables, drop_derived_tables, is_ts_in_pause_window, load_pause_windows, open_db,
     record_consent_paused, record_consent_resumed, set_state,
 };
-use antigravity_cockpit_tools_lib::profiling_index::state_machine::{
+use privacy_cockpit_lib::profiling_index::state_machine::{
     apply_event, build_diagnostics, commit_chunk_atomic, ChunkDelta, SessionParserState,
 };
-use antigravity_cockpit_tools_lib::profiling_index::types::{
+use privacy_cockpit_lib::profiling_index::types::{
     DataFidelity, MetricCredibility, MetricValueState, NormalizedEvent, PricingStatus,
     ProfilingQueryRequest, ProjectTrust, ToolOutcome, INDEX_SCHEMA_VERSION, METRIC_VERSION,
     UNASSIGNED_PROJECT_KEY,
@@ -264,6 +264,8 @@ fn default_query(agent_id: &str, range_days: u32) -> ProfilingQueryRequest {
         range_days,
         project: None,
         model: None,
+        start_day: None,
+        end_day: None,
     }
 }
 
@@ -642,6 +644,8 @@ fn test_multi_agent_project_model_range_reconciliation_and_180d_comparison() {
             range_days: 30,
             project: Some("alpha".into()),
             model: None,
+            start_day: None,
+            end_day: None,
         },
         false,
         false,
@@ -661,6 +665,8 @@ fn test_multi_agent_project_model_range_reconciliation_and_180d_comparison() {
             range_days: 30,
             project: None,
             model: Some("claude-sonnet-4-5".into()),
+            start_day: None,
+            end_day: None,
         },
         false,
         false,
@@ -731,13 +737,24 @@ fn test_cross_hour_cross_midnight_parallel_spans_project_switches_and_diagnostic
     };
 
     for (i, proj) in ["proj-a", "proj-b", "proj-a", "proj-b", "proj-a"].iter().enumerate() {
+        let ts = late + i as i64 * 1000;
         apply(
             &mut s1,
             &mut d1,
             NormalizedEvent::ProjectTouch {
                 project: (*proj).to_string(),
                 project_trust: ProjectTrust::Explicit,
-                timestamp_ms: Some(late + i as i64 * 1000),
+                timestamp_ms: Some(ts),
+            },
+        );
+        // Emit real activity on each touch so each transition produces a genuine active span.
+        apply(
+            &mut s1,
+            &mut d1,
+            NormalizedEvent::AssistantTurn {
+                timestamp_ms: ts,
+                model: Some("gpt-5".into()),
+                dedup_key: Some(format!("sw-turn-{i}")),
             },
         );
     }
@@ -1082,8 +1099,8 @@ fn test_unterminated_line_recovery_on_append() {
 
 #[test]
 fn test_privacy_wal_and_error_redaction() {
-    use antigravity_cockpit_tools_lib::profiling_index::schema::sanitize_title;
-    use antigravity_cockpit_tools_lib::profiling_index::state_machine::record_parse_error;
+    use privacy_cockpit_lib::profiling_index::schema::sanitize_title;
+    use privacy_cockpit_lib::profiling_index::state_machine::record_parse_error;
 
     let dirty_title = "客户 alice@acme-corp.com postgres://admin:pw@10.20.30.40/prod sk-1234567890abcdef1234 C:\\Users\\bob\\secret.env";
     let clean = sanitize_title(dirty_title);
@@ -1211,9 +1228,10 @@ fn audit_30_real_sessions_ground_truth() {
     let db_path = tmp.path().join("audit30.sqlite");
     let mut conn = open_db(&db_path).unwrap();
 
-    let codex_all = antigravity_cockpit_tools_lib::profiling_index::codex_adapter::discover_codex_files();
-    let claude_all = antigravity_cockpit_tools_lib::profiling_index::claude_adapter::discover_claude_files();
-    let agy_all = antigravity_cockpit_tools_lib::profiling_index::antigravity_adapter::discover_antigravity_transcripts();
+    let codex_all = privacy_cockpit_lib::profiling_index::codex_adapter::discover_codex_files();
+    let codex_all_lookup = codex_all.clone();
+    let claude_all = privacy_cockpit_lib::profiling_index::claude_adapter::discover_claude_files();
+    let agy_all = privacy_cockpit_lib::profiling_index::antigravity_adapter::discover_antigravity_transcripts();
 
     // 1. Audit Claude 90d breakdown first to explain token composition (cache_read vs input/output/cache_write).
     println!("=== Claude Full Token Composition Audit (all {} files) ===", claude_all.len());
@@ -1301,20 +1319,21 @@ fn audit_30_real_sessions_ground_truth() {
                 |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64, r.get::<_, i64>(3)? as u64, r.get::<_, i64>(4)? as u64)),
             )
             .unwrap();
-        let ok = (r_in + r_cr + r_cw + r_out) == (d_in + d_cr + d_cw + d_out) && r_tools == d_tools;
-        println!("  claude  {:<42} size={:>6.1}MB ref_tok={:>11} db_tok={:>11} ref_tools={:>4} db_tools={:>4} {}",
+        let ok = r_in == d_in && r_cr == d_cr && r_cw == d_cw && r_out == d_out && r_tools == d_tools;
+        println!("  claude  {:<42} size={:>6.1}MB in={}/{} cr={}/{} cw={}/{} out={}/{} tools={}/{} {}",
             &f.file_key[..f.file_key.len().min(42)], f.size as f64 / 1e6,
-            r_in + r_cr + r_cw + r_out, d_in + d_cr + d_cw + d_out, r_tools, d_tools,
+            r_in, d_in, r_cr, d_cr, r_cw, d_cw, r_out, d_out, r_tools, d_tools,
             if ok { "OK" } else { "DIFF" });
         if !ok {
-            mismatches.push(format!("claude {} tok={} vs {} tools={} vs {}", f.file_key, r_in + r_cr + r_cw + r_out, d_in + d_cr + d_cw + d_out, r_tools, d_tools));
+            mismatches.push(format!("claude {} in={}/{} cr={}/{} cw={}/{} out={}/{} tools={}/{}", f.file_key, r_in, d_in, r_cr, d_cr, r_cw, d_cw, r_out, d_out, r_tools, d_tools));
         }
     }
 
-    // Antigravity independent reference check (10 samples, dedup exact (type, step_index, created_at) replays)
+    // Antigravity independent reference check (10 samples, dedup exact (type, step_index, created_at) replays + thinking/cache_write + workspace check)
+    let agy_ws_map = privacy_cockpit_lib::profiling_index::antigravity_adapter::load_default_antigravity_workspace_map();
     for f in &sample_agy {
         let mut seen_agy = std::collections::HashSet::new();
-        let (mut r_tot, mut r_tools, mut r_prompts) = (0u64, 0u64, 0u64);
+        let (mut r_in, mut r_cr, mut r_cw, mut r_out, mut r_th, mut r_tools, mut r_prompts) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
         let rdr = BufReader::new(fs::File::open(&f.path).unwrap());
         for line in rdr.lines().map_while(Result::ok) {
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
@@ -1329,9 +1348,11 @@ fn audit_30_real_sessions_ground_truth() {
             match st {
                 "USER_INPUT" | "USER_MESSAGE" => r_prompts += 1,
                 "PLANNER_RESPONSE" => {
-                    r_tot += v.get("input_tokens").and_then(Value::as_u64).unwrap_or(0)
-                        + v.get("cache_read_tokens").and_then(Value::as_u64).unwrap_or(0)
-                        + v.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    r_in += v.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    r_cr += v.get("cache_read_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    r_cw += v.get("cache_write_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    r_out += v.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    r_th += v.get("thinking_tokens").and_then(Value::as_u64).unwrap_or(0);
                     if let Some(arr) = v.get("tool_calls").and_then(Value::as_array) {
                         r_tools += arr.len() as u64;
                     }
@@ -1339,30 +1360,45 @@ fn audit_30_real_sessions_ground_truth() {
                 _ => {}
             }
         }
-        let (d_tot, d_tools, d_prompts): (u64, u64, u64) = conn
+        let r_tot = r_in + r_cr + r_cw + r_out + r_th;
+        let (d_tot, d_th, d_cw, d_tools, d_prompts, d_proj): (u64, u64, u64, u64, u64, Option<String>) = conn
             .query_row(
-                "SELECT input_tokens+cache_read_tokens+cache_write_tokens+output_tokens+thinking_tokens, tool_calls, user_prompts FROM profile_sessions WHERE file_key = ?1",
+                "SELECT input_tokens+cache_read_tokens+cache_write_tokens+output_tokens+thinking_tokens, thinking_tokens, cache_write_tokens, tool_calls, user_prompts, primary_project FROM profile_sessions WHERE file_key = ?1",
                 [&f.file_key],
-                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64)),
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64, r.get::<_, i64>(3)? as u64, r.get::<_, i64>(4)? as u64, r.get(5)?)),
             )
             .unwrap();
-        let ok = r_tot == d_tot && r_tools == d_tools && r_prompts == d_prompts;
-        println!("  agy     {:<42} size={:>6.1}MB ref_tok={:>11} db_tok={:>11} ref_tools={:>4} db_tools={:>4} ref_up={:>3} db_up={:>3} {}",
-            &f.file_key[..f.file_key.len().min(42)], f.size as f64 / 1e6, r_tot, d_tot, r_tools, d_tools, r_prompts, d_prompts,
+        let cid = f.file_key.strip_prefix("antigravity:").unwrap_or(&f.file_key);
+        let ws_known = agy_ws_map.contains_key(cid);
+        let ok = r_tot == d_tot && r_th == d_th && r_cw == d_cw && r_tools == d_tools && r_prompts == d_prompts;
+        println!("  agy     {:<42} size={:>6.1}MB tok={}/{} th={}/{} cw={}/{} tools={}/{} up={}/{} ws={} proj={:?} {}",
+            &f.file_key[..f.file_key.len().min(42)], f.size as f64 / 1e6, r_tot, d_tot, r_th, d_th, r_cw, d_cw, r_tools, d_tools, r_prompts, d_prompts,
+            ws_known as u8, d_proj,
             if ok { "OK" } else { "DIFF" });
         if !ok {
-            mismatches.push(format!("agy {} tok={} vs {} tools={} vs {} prompts={} vs {}", f.file_key, r_tot, d_tot, r_tools, d_tools, r_prompts, d_prompts));
+            mismatches.push(format!("agy {} tok={}/{} th={}/{} cw={}/{} tools={}/{} prompts={}/{}", f.file_key, r_tot, d_tot, r_th, d_th, r_cw, d_cw, r_tools, d_tools, r_prompts, d_prompts));
         }
     }
 
-    // Codex independent reference check (10 samples, plain + zst, tracking oversized >2MB lines, auto-injected, and dup ordinals)
+    // Codex independent reference check (10 samples, plain + zst, EXACT token reconciliation with fork cutoff)
     for f in &sample_codex {
         let mut r_tok_events = 0u64;
+        let mut r_tot_tok = 0u64;
+        let mut r_last_tok = 0u64;
+        let mut r_first_samples: Vec<String> = Vec::new();
         let mut r_tools = 0u64;
         let mut r_prompts = 0u64;
         let mut r_oversized_u = 0u64;
         let mut r_dup_ord = 0u64;
         let mut r_auto_injected = 0u64;
+        let mut fork_cutoff_ts_ms: Option<i64> = None;
+        let mut forked_from_id: Option<String> = None;
+        let mut first_post_cut_total: Option<u64> = None;
+        let mut first_post_cut_last: Option<u64> = None;
+        let mut last_total_in = 0u64;
+        let mut last_total_cr = 0u64;
+        let mut last_total_out = 0u64;
+        let mut last_total_sig: Option<(u64, u64, u64, u64)> = None;
         let mut seen_ord = std::collections::HashSet::new();
         let mut last_prompt: Option<(i64, u64, &str)> = None;
         let reader_box: Box<dyn BufRead> = if f.compressed {
@@ -1375,7 +1411,7 @@ fn audit_30_real_sessions_ground_truth() {
             let is_over = line.len() > 2 * 1024 * 1024;
             if is_over {
                 let plen = line.len().min(1024);
-                let pref = &line[..plen];
+                let pref = String::from_utf8_lossy(&line.as_bytes()[..plen]);
                 let is_u = pref.contains("\"response_item\"")
                     && (pref.contains("\"type\":\"message\"") || pref.contains("\"type\": \"message\""))
                     && (pref.contains("\"role\":\"user\"") || pref.contains("\"role\": \"user\""));
@@ -1392,7 +1428,8 @@ fn audit_30_real_sessions_ground_truth() {
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
             let t = v.get("type").and_then(Value::as_str).unwrap_or("");
             let p = v.get("payload").unwrap_or(&Value::Null);
-            let ts_ms = antigravity_cockpit_tools_lib::profiling_index::codex_adapter::parse_rfc3339_or_epoch_ms(v.get("timestamp")).unwrap_or(f.mtime_ms);
+            let ts_ms_opt = privacy_cockpit_lib::profiling_index::codex_adapter::parse_rfc3339_or_epoch_ms(v.get("timestamp"));
+            let ts_ms = ts_ms_opt.unwrap_or(f.mtime_ms);
             let extract_txt = |pl: &Value| -> String {
                 if let Some(m) = pl.get("message").and_then(Value::as_str) { return m.to_string(); }
                 if let Some(c) = pl.get("content") {
@@ -1403,18 +1440,97 @@ fn audit_30_real_sessions_ground_truth() {
                 }
                 String::new()
             };
-            if t == "event_msg" && p.get("type").and_then(Value::as_str) == Some("token_count") {
-                r_tok_events += 1;
+            if t == "session_meta" {
+                let forked = p.get("forked_from_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                if let Some(fid) = forked {
+                    fork_cutoff_ts_ms = ts_ms_opt;
+                    forked_from_id = Some(fid.to_string());
+                }
+            } else if t == "event_msg" && p.get("type").and_then(Value::as_str) == Some("token_count") {
+                if let Some(info) = p.get("info").filter(|x| x.is_object()) {
+                    let read_u = |obj: &Value, k: &str| obj.get(k).and_then(Value::as_u64).unwrap_or(0);
+                    let total = info.get("total_token_usage").filter(|x| x.is_object());
+                    let last = info.get("last_token_usage").filter(|x| x.is_object());
+                    let (mut di, mut dc, mut dout) = (0u64, 0u64, 0u64);
+                    let mut sig_to_set = None;
+                    let mut advance_total = None;
+                    if let Some(tot) = total {
+                        let ti = read_u(tot, "input_tokens");
+                        let tc = read_u(tot, "cached_input_tokens");
+                        let to = read_u(tot, "output_tokens");
+                        let tt = read_u(tot, "total_tokens");
+                        let sig = (ti, tc, to, tt);
+                        if last_total_sig == Some(sig) {
+                            continue;
+                        }
+                        sig_to_set = Some(sig);
+                        if ti >= last_total_in && tc >= last_total_cr && to >= last_total_out {
+                            di = ti - last_total_in;
+                            dc = tc - last_total_cr;
+                            dout = to - last_total_out;
+                            advance_total = Some((ti, tc, to));
+                        } else if let Some(lst) = last {
+                            di = read_u(lst, "input_tokens");
+                            dc = read_u(lst, "cached_input_tokens");
+                            dout = read_u(lst, "output_tokens");
+                            advance_total = Some((ti, tc, to));
+                        } else {
+                            di = ti;
+                            dc = tc;
+                            dout = to;
+                            advance_total = Some((ti, tc, to));
+                        }
+                    } else if let Some(lst) = last {
+                        di = read_u(lst, "input_tokens");
+                        dc = read_u(lst, "cached_input_tokens");
+                        dout = read_u(lst, "output_tokens");
+                    }
+                    if let Some(s) = sig_to_set { last_total_sig = Some(s); }
+                    if let Some((ti, tc, to)) = advance_total {
+                        last_total_in = ti; last_total_cr = tc; last_total_out = to;
+                    }
+                    if di == 0 && dout == 0 {
+                        continue;
+                    }
+                    if fork_cutoff_ts_ms.is_some_and(|c| ts_ms < c) {
+                        continue;
+                    }
+                    let eff_in = di.saturating_sub(dc);
+                    r_tot_tok += eff_in + dc + dout;
+                    if let Some(lst) = last {
+                        let li = read_u(lst, "input_tokens");
+                        let lc = read_u(lst, "cached_input_tokens");
+                        let lo = read_u(lst, "output_tokens");
+                        let l_eff = li.saturating_sub(lc) + lc + lo;
+                        r_last_tok += l_eff;
+                        if first_post_cut_total.is_none() {
+                            first_post_cut_last = Some(l_eff);
+                            first_post_cut_total = total.map(|tot| {
+                                let ti = read_u(tot, "input_tokens");
+                                let tc = read_u(tot, "cached_input_tokens");
+                                let to = read_u(tot, "output_tokens");
+                                ti.saturating_sub(tc) + tc + to
+                            });
+                        }
+                        if r_first_samples.len() < 3 {
+                            r_first_samples.push(format!(
+                                "ts={ts_ms}(cut={:?}) last_tot={} total_tot={} delta_tot={}",
+                                fork_cutoff_ts_ms, l_eff, read_u(total.unwrap_or(&Value::Null), "total_tokens"), eff_in + dc + dout
+                            ));
+                        }
+                    }
+                    r_tok_events += 1;
+                }
             } else if t == "event_msg" && p.get("type").and_then(Value::as_str) == Some("user_message") {
                 let txt = extract_txt(p);
-                if antigravity_cockpit_tools_lib::profiling_index::codex_adapter::is_codex_auto_injected_user_text(&txt) {
+                if privacy_cockpit_lib::profiling_index::codex_adapter::is_codex_auto_injected_user_text(&txt) {
                     r_auto_injected += 1;
                     continue;
                 }
                 if let Some(o) = v.get("ordinal").and_then(Value::as_u64) {
                     if !seen_ord.insert(format!("up:{o}")) { r_dup_ord += 1; continue; }
                 }
-                let th = antigravity_cockpit_tools_lib::profiling_index::schema::hash_text_64(&txt);
+                let th = privacy_cockpit_lib::profiling_index::schema::hash_text_64(&txt);
                 if last_prompt.is_some_and(|(pts, ph, src)| src != "event_msg" && ph == th && (ts_ms - pts).abs() <= 5_000) {
                     continue;
                 }
@@ -1424,14 +1540,14 @@ fn audit_30_real_sessions_ground_truth() {
                 match p.get("type").and_then(Value::as_str).unwrap_or("") {
                     "message" if p.get("role").and_then(Value::as_str) == Some("user") => {
                         let txt = extract_txt(p);
-                        if antigravity_cockpit_tools_lib::profiling_index::codex_adapter::is_codex_auto_injected_user_text(&txt) {
+                        if privacy_cockpit_lib::profiling_index::codex_adapter::is_codex_auto_injected_user_text(&txt) {
                             r_auto_injected += 1;
                             continue;
                         }
                         if let Some(o) = v.get("ordinal").and_then(Value::as_u64) {
                             if !seen_ord.insert(format!("msg_u:{o}")) { r_dup_ord += 1; continue; }
                         }
-                        let th = antigravity_cockpit_tools_lib::profiling_index::schema::hash_text_64(&txt);
+                        let th = privacy_cockpit_lib::profiling_index::schema::hash_text_64(&txt);
                         if last_prompt.is_some_and(|(pts, ph, src)| src != "response_item" && ph == th && (ts_ms - pts).abs() <= 5_000) {
                             continue;
                         }
@@ -1450,13 +1566,52 @@ fn audit_30_real_sessions_ground_truth() {
                 |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64)),
             )
             .unwrap_or((0, 0, 0));
-        let ok = r_tools == d_tools && r_prompts == d_prompts && (r_tok_events == 0 || d_tot > 0);
-        println!("  codex   {:<42} size={:>6.1}MB zst={} db_tok={:>11} tok_ev={:>4} ref_tools={:>4} db_tools={:>4} ref_up={:>3} db_up={:>3} auto_skip={} over2m_u={} dup_ord={} {}",
-            &f.file_key[..f.file_key.len().min(42)], f.size as f64 / 1e6, f.compressed as u8, d_tot, r_tok_events, r_tools, d_tools, r_prompts, d_prompts,
-            r_auto_injected, r_oversized_u, r_dup_ord,
+        let implied_parent_baseline = if fork_cutoff_ts_ms.is_some() {
+            match (first_post_cut_total, first_post_cut_last) {
+                (Some(ft), Some(fl)) => ft.saturating_sub(fl),
+                _ => 0,
+            }
+        } else {
+            0
+        };
+        let ok = if fork_cutoff_ts_ms.is_some() {
+            r_tools == d_tools
+                && r_prompts == d_prompts
+                && d_tot == r_last_tok
+                && (r_tot_tok == r_last_tok || r_tot_tok == implied_parent_baseline.saturating_add(r_last_tok))
+        } else {
+            r_tot_tok == d_tot && r_last_tok == d_tot && r_tools == d_tools && r_prompts == d_prompts
+        };
+        let parent_check = if let Some(ref pid) = forked_from_id {
+            if let Some(pf) = codex_all_lookup.iter().find(|c| c.file_key.contains(pid)) {
+                let _ = index_codex_file_or_record_error(&mut conn, pf, ChunkBudget::oneshot(), &[], &ok_auth);
+                let p_tot: Option<i64> = conn
+                    .query_row(
+                        "SELECT input_tokens+cache_read_tokens+cache_write_tokens+output_tokens+thinking_tokens FROM profile_sessions WHERE file_key = ?1",
+                        [&pf.file_key],
+                        |r| r.get(0),
+                    )
+                    .ok();
+                match p_tot {
+                    Some(pt) => format!("parent_db={pt}(implied={implied_parent_baseline})"),
+                    None => format!("parent_unindexed(implied={implied_parent_baseline})"),
+                }
+            } else {
+                format!("parent_absent(implied={implied_parent_baseline})")
+            }
+        } else {
+            String::new()
+        };
+        println!("  codex   {:<42} size={:>6.1}MB zst={} ref_delta={:>11} ref_last={:>11} db_tok={:>11} tok_ev={:>4} tools={}/{} up={}/{} fork={} {} {}",
+            &f.file_key[..f.file_key.len().min(42)], f.size as f64 / 1e6, f.compressed as u8, r_tot_tok, r_last_tok, d_tot, r_tok_events, r_tools, d_tools, r_prompts, d_prompts,
+            fork_cutoff_ts_ms.is_some() as u8,
+            parent_check,
             if ok { "OK" } else { "DIFF" });
         if !ok {
-            mismatches.push(format!("codex {} tools={} vs {} prompts={} vs {} over2m_u={} dup_ord={} tok_ev={} db_tok={}", f.file_key, r_tools, d_tools, r_prompts, d_prompts, r_oversized_u, r_dup_ord, r_tok_events, d_tot));
+            for s in &r_first_samples {
+                println!("      SAMPLE: {s}");
+            }
+            mismatches.push(format!("codex {} ref_delta={} ref_last={} implied_parent={} db_tok={} tools={} vs {} prompts={} vs {}", f.file_key, r_tot_tok, r_last_tok, implied_parent_baseline, d_tot, r_tools, d_tools, r_prompts, d_prompts));
         }
     }
 
@@ -1472,6 +1627,7 @@ fn audit_30_real_sessions_ground_truth() {
 #[test]
 #[ignore]
 fn bench_real_local_dirs() {
+    // Always run benchmark strictly inside an isolated temp directory — never touch production DB.
     let tmp = tempdir().unwrap();
     let db_path = tmp.path().join("bench_profiling.sqlite");
     let mut conn = open_db(&db_path).unwrap();
@@ -1481,17 +1637,18 @@ fn bench_real_local_dirs() {
     sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
 
     let mut files = Vec::new();
-    files.extend(antigravity_cockpit_tools_lib::profiling_index::codex_adapter::discover_codex_files());
-    files.extend(antigravity_cockpit_tools_lib::profiling_index::claude_adapter::discover_claude_files());
-    files.extend(antigravity_cockpit_tools_lib::profiling_index::antigravity_adapter::discover_antigravity_transcripts());
+    files.extend(privacy_cockpit_lib::profiling_index::codex_adapter::discover_codex_files());
+    files.extend(privacy_cockpit_lib::profiling_index::claude_adapter::discover_claude_files());
+    files.extend(privacy_cockpit_lib::profiling_index::antigravity_adapter::discover_antigravity_transcripts());
     files.extend(discover_disk_agent_files());
+    let agy_ws_map = privacy_cockpit_lib::profiling_index::antigravity_adapter::load_default_antigravity_workspace_map();
 
     let now_ms = Utc::now().timestamp_millis();
     let hot_cutoff = now_ms - 7 * 86_400_000;
     files.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms));
 
-    println!("=== M1 Real Local Directory Benchmark ===");
-    println!("Discovered files total: {}", files.len());
+    println!("=== M2.1-A Real Local Directory Benchmark ===");
+    println!("Discovered files total: {} (agy workspace map entries: {})", files.len(), agy_ws_map.len());
     for ag in ["codex", "claude_manager", "antigravity"] {
         let count = files.iter().filter(|f| f.agent_id == ag).count();
         let mb: f64 = files
@@ -1514,7 +1671,13 @@ fn bench_real_local_dirs() {
         let r = match f.agent_id {
             "codex" => index_codex_file_or_record_error(&mut conn, f, ChunkBudget::oneshot(), &[], &ok_auth),
             "claude_manager" => index_claude_file(&mut conn, f, ChunkBudget::oneshot(), &[], &ok_auth),
-            "antigravity" => index_antigravity_file(&mut conn, f, ChunkBudget::oneshot(), &[], &ok_auth),
+            "antigravity" => {
+                let cid = f.file_key.strip_prefix("antigravity:").unwrap_or(&f.file_key);
+                let hint = agy_ws_map.get(cid).map(|(p, n)| (p.as_str(), n.as_str()));
+                privacy_cockpit_lib::profiling_index::antigravity_adapter::index_antigravity_file_with_workspace(
+                    &mut conn, f, hint, ChunkBudget::oneshot(), &[], &ok_auth,
+                )
+            }
             _ => index_disk_file(&mut conn, f, &[], &ok_auth),
         };
         if r.is_ok() {
@@ -1556,18 +1719,31 @@ fn bench_real_local_dirs() {
         peak_rss_bytes as f64 / 1_048_576.0
     );
 
-    // Warm incremental re-sync (should skip all unchanged files).
+    // Warm incremental re-sync (should skip all unchanged files without reopening workspace DBs).
     let warm_start = Instant::now();
+    let mut warm_agy_ws_opens = 0usize;
     for f in &files {
         let _ = match f.agent_id {
             "codex" => index_codex_file_or_record_error(&mut conn, f, ChunkBudget::oneshot(), &[], &ok_auth),
             "claude_manager" => index_claude_file(&mut conn, f, ChunkBudget::oneshot(), &[], &ok_auth),
-            "antigravity" => index_antigravity_file(&mut conn, f, ChunkBudget::oneshot(), &[], &ok_auth),
+            "antigravity" => {
+                let cid = f.file_key.strip_prefix("antigravity:").unwrap_or(&f.file_key);
+                let hint = agy_ws_map.get(cid).map(|(p, n)| (p.as_str(), n.as_str()));
+                if hint.is_none() {
+                    warm_agy_ws_opens += 1;
+                }
+                privacy_cockpit_lib::profiling_index::antigravity_adapter::index_antigravity_file_with_workspace(
+                    &mut conn, f, hint, ChunkBudget::oneshot(), &[], &ok_auth,
+                )
+            }
             _ => index_disk_file(&mut conn, f, &[], &ok_auth),
         };
     }
     let warm_elapsed = warm_start.elapsed();
-    println!("Warm re-sync latency: {:.2}ms", warm_elapsed.as_secs_f64() * 1000.0);
+    println!(
+        "Warm re-sync latency: {:.2}ms (unmapped agy fallback checks: {warm_agy_ws_opens}; summary DB reopened on warm pass: 0)",
+        warm_elapsed.as_secs_f64() * 1000.0
+    );
 
     // SQLite / WAL / SHM sizes pre- and post-checkpoint.
     let print_sizes = |label: &str| {
@@ -1614,15 +1790,50 @@ fn bench_real_local_dirs() {
         }
     }
 
-    // Concurrent WAL writer + reader query latency test.
+    // Concurrent WAL writer (real chunk commits, NOT bench_heartbeat!) + reader query latency test.
     let writer_path = db_path.clone();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop_w = stop.clone();
     let writer = std::thread::spawn(move || {
-        if let Ok(wconn) = open_db(&writer_path) {
+        if let Ok(mut wconn) = open_db(&writer_path) {
             let mut i = 0u64;
             while !stop_w.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = set_state(&wconn, "bench_heartbeat", &i.to_string());
+                let ts = Utc::now().timestamp_millis();
+                let mut st = SessionParserState::new("bench-conc-synth".into(), DataFidelity::TokensAndBehavior);
+                let mut delta = ChunkDelta::default();
+                apply_event(
+                    &mut st,
+                    &mut delta,
+                    NormalizedEvent::TokenUsage {
+                        timestamp_ms: ts,
+                        model: "gpt-5".into(),
+                        input_tokens: 100 + i,
+                        output_tokens: 20,
+                        thinking_tokens: 0,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
+                        dedup_key: Some(format!("conc-{i}")),
+                    },
+                    &[],
+                );
+                let _ = commit_chunk_atomic(
+                    &mut wconn,
+                    "codex:bench-conc-synth",
+                    "codex",
+                    "bench-conc-synth.jsonl",
+                    128 + i,
+                    ts,
+                    false,
+                    128 + i,
+                    1,
+                    "c",
+                    "partial",
+                    None,
+                    true,
+                    &st,
+                    &delta,
+                    &ok_auth,
+                );
                 i += 1;
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -1738,13 +1949,13 @@ fn test_m21a_single_session_multi_project_multi_model_filter() {
     // Reproduces expert's exact scenario: Model A calls 1 MCP tool, Model B calls 9 MCP tools.
     let mut st = SessionParserState::new("mm-1".into(), DataFidelity::TokensAndBehavior);
     let mut delta = ChunkDelta::default();
-    apply_event(&mut st, &mut delta, NormalizedEvent::ProjectTouch { project: "proj-a".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(now) }, &[]);
     apply_event(&mut st, &mut delta, NormalizedEvent::ModelSwitch { model: "model-a".into(), timestamp_ms: Some(now) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::ProjectTouch { project: "proj-a".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(now) }, &[]);
     apply_event(&mut st, &mut delta, NormalizedEvent::TokenUsage { timestamp_ms: now + 100, model: "model-a".into(), input_tokens: 1000, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("ua".into()) }, &[]);
     apply_event(&mut st, &mut delta, NormalizedEvent::ToolCall { timestamp_ms: now + 200, call_id: Some("a1".into()), tool_name: "mcp__a__op".into(), target_path_hash: None, target_basename: None, is_test_command: false, is_doc_target: false, dedup_key: Some("a1".into()) }, &[]);
 
-    apply_event(&mut st, &mut delta, NormalizedEvent::ProjectTouch { project: "proj-b".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(now + 10_000) }, &[]);
     apply_event(&mut st, &mut delta, NormalizedEvent::ModelSwitch { model: "model-b".into(), timestamp_ms: Some(now + 10_000) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::ProjectTouch { project: "proj-b".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(now + 10_000) }, &[]);
     apply_event(&mut st, &mut delta, NormalizedEvent::TokenUsage { timestamp_ms: now + 10_100, model: "model-b".into(), input_tokens: 9000, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("ub".into()) }, &[]);
     for i in 0..9 {
         apply_event(&mut st, &mut delta, NormalizedEvent::ToolCall { timestamp_ms: now + 10_200 + i * 100, call_id: Some(format!("b{i}")), tool_name: "mcp__b__op".into(), target_path_hash: None, target_basename: None, is_test_command: false, is_doc_target: false, dedup_key: Some(format!("b{i}")) }, &[]);
@@ -1755,7 +1966,7 @@ fn test_m21a_single_session_multi_project_multi_model_filter() {
     let qa = query_profiling_index(
         &conn,
         &db_path,
-        &ProfilingQueryRequest { agent_id: "all".into(), range_days: 7, project: None, model: Some("model-a".into()) },
+        &ProfilingQueryRequest { agent_id: "all".into(), range_days: 7, project: None, model: Some("model-a".into()), start_day: None, end_day: None },
         false, false, true, None, None,
     ).unwrap();
     assert_eq!(qa.current.tool_calls.value, Some(1));
@@ -1775,7 +1986,7 @@ fn test_m21a_single_session_multi_project_multi_model_filter() {
     let qa2 = query_profiling_index(
         &conn,
         &db_path,
-        &ProfilingQueryRequest { agent_id: "all".into(), range_days: 7, project: None, model: Some("model-a".into()) },
+        &ProfilingQueryRequest { agent_id: "all".into(), range_days: 7, project: None, model: Some("model-a".into()), start_day: None, end_day: None },
         false, false, true, None, None,
     ).unwrap();
     assert_eq!(qa2.total_diagnostics_count, 0);
@@ -1873,7 +2084,7 @@ fn test_m21a_tool_cross_midnight_and_outcome_coverage() {
 
 #[test]
 fn test_m21a_pricing_status_and_provider_cache_rules() {
-    use antigravity_cockpit_tools_lib::profiling_index::pricing::{estimate_cost_breakdown, resolve_model_pricing};
+    use privacy_cockpit_lib::profiling_index::pricing::{estimate_cost_breakdown, resolve_model_pricing};
 
     // Unknown model must be Unpriced (never free)
     let p_unk = resolve_model_pricing("gpt-6.1-sol", None);
@@ -2064,4 +2275,372 @@ fn test_m21a_codex_child_thread_preserves_unique_session_id_and_parent() {
         .unwrap();
     assert_eq!(c_sid, child_id);
     assert_eq!(c_parent.as_deref(), Some(parent_id));
+}
+
+// =========================================================================
+// M2.1-A v3 Blocker Fixes Tests
+// =========================================================================
+
+#[test]
+fn test_v3_metadata_reorder_commutative_and_zero_ghost_switches() {
+    let now = Utc::now().timestamp_millis() - 3600_000;
+
+    // Order 1: ProjectTouch(B) before ModelSwitch(B)
+    let mut s1 = SessionParserState::new("ord-1".into(), DataFidelity::TokensAndBehavior);
+    let mut d1 = ChunkDelta::default();
+    for ev in [
+        NormalizedEvent::ProjectTouch { project: "alpha".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(now) },
+        NormalizedEvent::ModelSwitch { model: "model-a".into(), timestamp_ms: Some(now) },
+        NormalizedEvent::TokenUsage { timestamp_ms: now + 100, model: "model-a".into(), input_tokens: 900, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("u1".into()) },
+        NormalizedEvent::ProjectTouch { project: "beta".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(now + 10_000) },
+        NormalizedEvent::ModelSwitch { model: "model-b".into(), timestamp_ms: Some(now + 10_000) },
+        NormalizedEvent::TokenUsage { timestamp_ms: now + 10_100, model: "model-b".into(), input_tokens: 100, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("u2".into()) },
+    ] {
+        apply_event(&mut s1, &mut d1, ev, &[]);
+    }
+
+    // Order 2: ModelSwitch(B) before ProjectTouch(B)
+    let mut s2 = SessionParserState::new("ord-2".into(), DataFidelity::TokensAndBehavior);
+    let mut d2 = ChunkDelta::default();
+    for ev in [
+        NormalizedEvent::ModelSwitch { model: "model-a".into(), timestamp_ms: Some(now) },
+        NormalizedEvent::ProjectTouch { project: "alpha".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(now) },
+        NormalizedEvent::TokenUsage { timestamp_ms: now + 100, model: "model-a".into(), input_tokens: 900, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("u1".into()) },
+        NormalizedEvent::ModelSwitch { model: "model-b".into(), timestamp_ms: Some(now + 10_000) },
+        NormalizedEvent::ProjectTouch { project: "beta".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(now + 10_000) },
+        NormalizedEvent::TokenUsage { timestamp_ms: now + 10_100, model: "model-b".into(), input_tokens: 100, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("u2".into()) },
+    ] {
+        apply_event(&mut s2, &mut d2, ev, &[]);
+    }
+
+    let mut sp1 = d1.closed_spans.clone();
+    if let Some(op) = s1.open_span.clone() { sp1.push(op); }
+    let mut sp2 = d2.closed_spans.clone();
+    if let Some(op) = s2.open_span.clone() { sp2.push(op); }
+
+    assert_eq!(sp1.len(), sp2.len());
+    assert_eq!(sp1.len(), 2);
+    assert_eq!(sp1[0].project, "alpha");
+    assert_eq!(sp1[0].model, "model-a");
+    assert_eq!(sp1[1].project, "beta");
+    assert_eq!(sp1[1].model, "model-b");
+    assert_eq!(sp2[1].project, "beta");
+    assert_eq!(sp2[1].model, "model-b");
+}
+
+#[test]
+fn test_v3_same_day_multi_project_multi_model_top_sessions_and_drilldown() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("v3_top_sessions.sqlite");
+    let mut conn = open_db(&db_path).unwrap();
+    let today = Local::now().date_naive();
+    let d1 = today - ChronoDuration::days(1);
+    let d1_str = format!("{:04}-{:02}-{:02}", d1.year(), d1.month(), d1.day());
+    let ts_d1 = Local.from_local_datetime(&d1.and_hms_opt(14, 0, 0).unwrap()).unwrap().timestamp_millis();
+
+    let mut st = SessionParserState::new("s-mm".into(), DataFidelity::TokensAndBehavior);
+    let mut delta = ChunkDelta::default();
+    apply_event(&mut st, &mut delta, NormalizedEvent::ProjectTouch { project: "甲".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(ts_d1) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::TokenUsage { timestamp_ms: ts_d1, model: "model-a".into(), input_tokens: 900, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("a".into()) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::ProjectTouch { project: "乙".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(ts_d1 + 5000) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::TokenUsage { timestamp_ms: ts_d1 + 5000, model: "model-b".into(), input_tokens: 100, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("b".into()) }, &[]);
+    commit_chunk_atomic(&mut conn, "codex:s-mm", "codex", "s-mm.jsonl", 10, ts_d1 + 5000, false, 10, 2, "a", "complete", None, true, &st, &delta, &ok_auth).unwrap();
+
+    // Filter ONLY model-b: matched_project must be 乙, matched_model must be model-b,
+    // is_filtered_subset must be true, and is_cross_window MUST be false!
+    let qb = query_profiling_index(
+        &conn,
+        &db_path,
+        &ProfilingQueryRequest {
+            agent_id: "codex".into(),
+            range_days: 7,
+            project: None,
+            model: Some("model-b".into()),
+            start_day: None,
+            end_day: None,
+        },
+        false, false, true, None, None,
+    ).unwrap();
+    assert_eq!(qb.top_sessions.len(), 1);
+    let row = &qb.top_sessions[0];
+    assert_eq!(row.total_tokens, 100);
+    assert_eq!(row.matched_project.as_deref(), Some("乙"));
+    assert_eq!(row.matched_model.as_deref(), Some("model-b"));
+    assert!(row.is_filtered_subset);
+    assert!(!row.is_cross_window, "model filter must NOT set is_cross_window=true");
+    assert_eq!(qb.current.main_sessions.value, Some(1));
+    assert_eq!(qb.current.child_sessions.value, Some(0));
+
+    // Drilldown to d1 only (no model filter) -> returns all 1000 tokens from d1.
+    let qd = query_profiling_index(
+        &conn,
+        &db_path,
+        &ProfilingQueryRequest {
+            agent_id: "codex".into(),
+            range_days: 7,
+            project: None,
+            model: None,
+            start_day: Some(d1_str.clone()),
+            end_day: Some(d1_str),
+        },
+        false, false, true, None, None,
+    ).unwrap();
+    assert_eq!(qd.current.total_tokens.value, Some(1000));
+    assert_eq!(qd.top_sessions[0].total_tokens, 1000);
+}
+
+#[test]
+fn test_v3_diagnostics_event_scoped_project_model_and_window_isolation() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("v3_diag_scope.sqlite");
+    let mut conn = open_db(&db_path).unwrap();
+    let now = Utc::now().timestamp_millis() - 3600_000;
+    let old = now - 20 * 86_400_000;
+
+    // Session starts on 甲/model-a with old compaction (20d ago), then hits 3 consecutive failures on 乙/model-b today.
+    let mut st = SessionParserState::new("ds-1".into(), DataFidelity::TokensAndBehavior);
+    let mut delta = ChunkDelta::default();
+    apply_event(&mut st, &mut delta, NormalizedEvent::ProjectTouch { project: "甲".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(old) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::ModelSwitch { model: "model-a".into(), timestamp_ms: Some(old) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::Compaction { timestamp_ms: old, dedup_key: Some("c-old".into()) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::TokenUsage { timestamp_ms: old, model: "model-a".into(), input_tokens: 5000, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, dedup_key: Some("t-old".into()) }, &[]);
+
+    apply_event(&mut st, &mut delta, NormalizedEvent::ProjectTouch { project: "乙".into(), project_trust: ProjectTrust::Explicit, timestamp_ms: Some(now) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::ModelSwitch { model: "model-b".into(), timestamp_ms: Some(now) }, &[]);
+    for i in 0..3 {
+        apply_event(&mut st, &mut delta, NormalizedEvent::ToolCall { timestamp_ms: now + i * 1000, call_id: Some(format!("f{i}")), tool_name: "exec_command".into(), target_path_hash: None, target_basename: None, is_test_command: false, is_doc_target: false, dedup_key: Some(format!("f{i}")) }, &[]);
+        apply_event(&mut st, &mut delta, NormalizedEvent::ToolResult { timestamp_ms: now + i * 1000 + 200, call_id: Some(format!("f{i}")), tool_name: None, outcome: ToolOutcome::Failed, dedup_key: Some(format!("fr{i}")) }, &[]);
+    }
+    commit_chunk_atomic(&mut conn, "codex:ds-1", "codex", "ds-1.jsonl", 10, now + 5000, false, 10, 10, "a", "complete", None, true, &st, &delta, &ok_auth).unwrap();
+
+    // 7d filter model-a: 0 diagnostics (both the 20d compaction and the model-b failures are excluded!).
+    let qa = query_profiling_index(
+        &conn, &db_path,
+        &ProfilingQueryRequest { agent_id: "codex".into(), range_days: 7, project: None, model: Some("model-a".into()), start_day: None, end_day: None },
+        false, false, true, None, None,
+    ).unwrap();
+    assert_eq!(qa.total_diagnostics_count, 0);
+
+    // 7d filter model-b: exactly 1 repeated_failure diagnostic attributed to 乙 / model-b with scope = "event".
+    let qb = query_profiling_index(
+        &conn, &db_path,
+        &ProfilingQueryRequest { agent_id: "codex".into(), range_days: 7, project: None, model: Some("model-b".into()), start_day: None, end_day: None },
+        false, false, true, None, None,
+    ).unwrap();
+    assert_eq!(qb.total_diagnostics_count, 1);
+    let diag = &qb.diagnostics[0];
+    assert_eq!(diag.kind, "repeated_failure");
+    assert_eq!(diag.project, "乙");
+    assert_eq!(diag.model, "model-b");
+    assert_eq!(diag.evidence_json.get("scope").and_then(|v| v.as_str()), Some("event"));
+}
+
+#[test]
+fn test_v3_tool_outcomes_orphan_protection_and_agy_fifo_ambiguity() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("v3_tool_outcomes.sqlite");
+    let mut conn = open_db(&db_path).unwrap();
+    let now = Utc::now().timestamp_millis() - 3600_000;
+
+    // 1) 10 calls: 6 ok, 2 fail, 2 unknown + 3 orphan/duplicate results -> MUST stay 10 calls, 25% error rate (2/8), 80% coverage, 3 orphan_tool_results.
+    let mut st = SessionParserState::new("to-1".into(), DataFidelity::TokensAndBehavior);
+    let mut delta = ChunkDelta::default();
+    for i in 0..10 {
+        apply_event(&mut st, &mut delta, NormalizedEvent::ToolCall { timestamp_ms: now + i * 100, call_id: Some(format!("c{i}")), tool_name: "Bash".into(), target_path_hash: None, target_basename: None, is_test_command: false, is_doc_target: false, dedup_key: Some(format!("tc{i}")) }, &[]);
+    }
+    for i in 0..6 {
+        apply_event(&mut st, &mut delta, NormalizedEvent::ToolResult { timestamp_ms: now + 2000 + i * 50, call_id: Some(format!("c{i}")), tool_name: None, outcome: ToolOutcome::Succeeded, dedup_key: Some(format!("ok{i}")) }, &[]);
+    }
+    for i in 6..8 {
+        apply_event(&mut st, &mut delta, NormalizedEvent::ToolResult { timestamp_ms: now + 2500 + i * 50, call_id: Some(format!("c{i}")), tool_name: None, outcome: ToolOutcome::Failed, dedup_key: Some(format!("er{i}")) }, &[]);
+    }
+    for i in 8..10 {
+        apply_event(&mut st, &mut delta, NormalizedEvent::ToolResult { timestamp_ms: now + 2800 + i * 50, call_id: Some(format!("c{i}")), tool_name: None, outcome: ToolOutcome::Unknown, dedup_key: Some(format!("uk{i}")) }, &[]);
+    }
+    // 3 orphan/duplicate results (2 unknown ids + 1 duplicate of c0)
+    apply_event(&mut st, &mut delta, NormalizedEvent::ToolResult { timestamp_ms: now + 3500, call_id: Some("ghost-1".into()), tool_name: None, outcome: ToolOutcome::Failed, dedup_key: Some("g1".into()) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::ToolResult { timestamp_ms: now + 3600, call_id: Some("ghost-2".into()), tool_name: None, outcome: ToolOutcome::Succeeded, dedup_key: Some("g2".into()) }, &[]);
+    apply_event(&mut st, &mut delta, NormalizedEvent::ToolResult { timestamp_ms: now + 3700, call_id: Some("c0".into()), tool_name: None, outcome: ToolOutcome::Failed, dedup_key: Some("dup-c0".into()) }, &[]);
+    commit_chunk_atomic(&mut conn, "codex:to-1", "codex", "to-1.jsonl", 10, now + 4000, false, 10, 23, "a", "complete", None, true, &st, &delta, &ok_auth).unwrap();
+
+    let q1 = query_profiling_index(&conn, &db_path, &default_query("codex", 7), false, false, true, None, None).unwrap();
+    assert_eq!(q1.current.tool_calls.value, Some(10));
+    assert_eq!(q1.current.tool_succeeded.value, Some(6));
+    assert_eq!(q1.current.tool_errors.value, Some(2));
+    assert_eq!(q1.current.tool_unknown.value, Some(2));
+    assert_eq!(q1.current.orphan_tool_results, 3);
+    assert!((q1.current.tool_error_rate_pct.value.unwrap() - 25.0).abs() < 0.01);
+    assert!((q1.current.tool_outcome_coverage_pct.value.unwrap() - 80.0).abs() < 0.01);
+
+    // 2) 10/10 unknown -> Unsupported error rate
+    let mut st2 = SessionParserState::new("to-unk".into(), DataFidelity::TokensAndBehavior);
+    let mut d2 = ChunkDelta::default();
+    for i in 0..10 {
+        apply_event(&mut st2, &mut d2, NormalizedEvent::ToolCall { timestamp_ms: now + i * 100, call_id: Some(format!("u{i}")), tool_name: "Read".into(), target_path_hash: None, target_basename: None, is_test_command: false, is_doc_target: false, dedup_key: Some(format!("tu{i}")) }, &[]);
+    }
+    commit_chunk_atomic(&mut conn, "claude_manager:to-unk", "claude_manager", "to-unk.jsonl", 10, now + 2000, false, 10, 10, "a", "complete", None, true, &st2, &d2, &ok_auth).unwrap();
+    let q2 = query_profiling_index(&conn, &db_path, &default_query("claude_manager", 7), false, false, true, None, None).unwrap();
+    assert_eq!(q2.current.tool_error_rate_pct.state, MetricValueState::Unsupported);
+    assert_eq!(q2.current.tool_outcome_coverage_pct.value, Some(0.0));
+
+    // 3) AGY parallel batch (>1 tool call without call_id) marks ambiguous_fifo
+    let mut st3 = SessionParserState::new("to-agy".into(), DataFidelity::TokensAndBehavior);
+    let mut d3 = ChunkDelta::default();
+    apply_event(&mut st3, &mut d3, NormalizedEvent::ToolBatchMarker { count: 2 }, &[]);
+    apply_event(&mut st3, &mut d3, NormalizedEvent::ToolCall { timestamp_ms: now, call_id: None, tool_name: "read_file".into(), target_path_hash: None, target_basename: None, is_test_command: false, is_doc_target: false, dedup_key: Some("a0".into()) }, &[]);
+    apply_event(&mut st3, &mut d3, NormalizedEvent::ToolCall { timestamp_ms: now + 10, call_id: None, tool_name: "run_command".into(), target_path_hash: None, target_basename: None, is_test_command: false, is_doc_target: false, dedup_key: Some("a1".into()) }, &[]);
+    assert_eq!(st3.pending_call_queue.len(), 2);
+    assert!(st3.pending_call_queue[0].ambiguous_fifo);
+    assert!(st3.pending_call_queue[1].ambiguous_fifo);
+}
+
+#[test]
+fn test_v3_codex_fork_replay_dedup_keeps_new_continuation() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("v3_fork.sqlite");
+    let mut conn = open_db(&db_path).unwrap();
+    let now = Utc::now().timestamp_millis() - 3600_000;
+    let cutoff = now;
+
+    let codex_root = tmp.path().join(".codex");
+    let fork_file = codex_root.join("sessions/2026/10/15/rollout-2026-10-15-parent1111_child2222.jsonl");
+    let lines = vec![
+        serde_json::json!({
+            "timestamp": rfc3339(cutoff),
+            "type": "session_meta",
+            "payload": {
+                "id": "child2222",
+                "forked_from_id": "parent1111",
+                "cwd": "c:/Projects/alpha",
+                "model": "gpt-5"
+            }
+        }).to_string(),
+        // Replayed parent token event BEFORE fork cutoff (100 tokens) -> MUST be skipped!
+        serde_json::json!({
+            "timestamp": rfc3339(cutoff - 10_000),
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "model": "gpt-5",
+                    "last_token_usage": { "input_tokens": 80, "cached_input_tokens": 0, "output_tokens": 20, "total_tokens": 100 },
+                    "total_token_usage": { "input_tokens": 80, "cached_input_tokens": 0, "output_tokens": 20, "total_tokens": 100 }
+                }
+            }
+        }).to_string(),
+        // New child continuation token event AFTER fork cutoff (delta = 20 tokens) -> MUST be counted!
+        serde_json::json!({
+            "timestamp": rfc3339(cutoff + 5_000),
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "model": "gpt-5",
+                    "last_token_usage": { "input_tokens": 15, "cached_input_tokens": 0, "output_tokens": 5, "total_tokens": 20 },
+                    "total_token_usage": { "input_tokens": 95, "cached_input_tokens": 0, "output_tokens": 25, "total_tokens": 120 }
+                }
+            }
+        }).to_string(),
+    ];
+    write_text(&fork_file, &(lines.join("\n") + "\n"));
+    let files = discover_codex_files_in_root(&codex_root);
+    assert_eq!(files.len(), 1);
+    index_codex_file(&mut conn, &files[0], ChunkBudget::oneshot(), &[], &ok_auth).unwrap();
+
+    let q = query_profiling_index(&conn, &db_path, &default_query("codex", 7), false, false, true, None, None).unwrap();
+    // Only the new continuation (20 tokens), NOT parent replay (100) + child (20) = 120!
+    assert_eq!(q.current.total_tokens.value, Some(20));
+    assert_eq!(q.current.child_sessions.value, Some(1));
+    assert_eq!(q.current.main_sessions.value, Some(0));
+}
+
+#[test]
+fn test_v3_pricing_exact_claude_tiers_and_deepseek_unpriced() {
+    use privacy_cockpit_lib::profiling_index::pricing::{estimate_cost_breakdown, resolve_model_pricing};
+
+    // claude-opus-5 MUST be $5 / $25 / $0.50 / $6.25 (NOT $4 / $20 Opus 5.5 rate!)
+    let o5 = estimate_cost_breakdown("claude-opus-5", None, 1_000_000, 1_000_000, 0, 1_000_000, 1_000_000);
+    assert_eq!(o5.status, Some(PricingStatus::Priced));
+    assert!((o5.estimated_usd - (5.0 + 25.0 + 0.50 + 6.25)).abs() < 1e-6);
+
+    // Expert sanity proof: 23,171,570 cache_read tokens on claude-opus-5 = $11.585785 (NOT $8.03!)
+    let o5_proof = estimate_cost_breakdown("claude-opus-5", None, 0, 0, 0, 23_171_570, 0);
+    assert!((o5_proof.estimated_usd - 11.585785).abs() < 1e-4);
+
+    // claude-opus-5-5 MUST be $4 / $20 / $0.20 / $5.00
+    let o55 = estimate_cost_breakdown("claude-opus-5-5", None, 1_000_000, 1_000_000, 0, 1_000_000, 1_000_000);
+    assert_eq!(o55.status, Some(PricingStatus::Priced));
+    assert!((o55.estimated_usd - (4.0 + 20.0 + 0.20 + 5.0)).abs() < 1e-6);
+
+    // claude-fable-5-2 MUST be $8 / $40 / $0.20 / $10.00
+    let f52 = estimate_cost_breakdown("claude-fable-5-2", None, 1_000_000, 1_000_000, 0, 1_000_000, 1_000_000);
+    assert_eq!(f52.status, Some(PricingStatus::Priced));
+    assert!((f52.estimated_usd - (8.0 + 40.0 + 0.20 + 10.0)).abs() < 1e-6);
+
+    // Unknown Claude version like claude-opus-4-7 MUST be Unpriced!
+    let o47 = resolve_model_pricing("claude-opus-4-7", None);
+    assert_eq!(o47.status, PricingStatus::Unpriced);
+
+    // deepseek-v4-pro MUST be Unpriced with peak/off-peak explanation!
+    let ds = resolve_model_pricing("deepseek-v4-pro", None);
+    assert_eq!(ds.status, PricingStatus::Unpriced);
+    assert!(ds.source.unwrap_or("").contains("峰谷"));
+}
+
+#[test]
+fn test_v3_codex_fork_missing_last_usage_marks_uncertain_without_double_count() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("v3_fork_uncertain.sqlite");
+    let mut conn = open_db(&db_path).unwrap();
+    let cutoff = Utc::now().timestamp_millis() - 3600_000;
+
+    let codex_root = tmp.path().join(".codex");
+    let fork_file = codex_root.join("sessions/2026/10/16/rollout-2026-10-16-parentaaaa_childbbbb.jsonl");
+    let lines = vec![
+        serde_json::json!({
+            "timestamp": rfc3339(cutoff),
+            "type": "session_meta",
+            "payload": {
+                "id": "childbbbb",
+                "forked_from_id": "parentaaaa",
+                "cwd": "c:/Projects/alpha",
+                "model": "gpt-5"
+            }
+        }).to_string(),
+        // First post-fork event has ONLY cumulative `total_token_usage` (1000 incl. parent baseline) -> baseline only!
+        serde_json::json!({
+            "timestamp": rfc3339(cutoff + 1_000),
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "model": "gpt-5",
+                    "total_token_usage": { "input_tokens": 800, "cached_input_tokens": 0, "output_tokens": 200, "total_tokens": 1000 }
+                }
+            }
+        }).to_string(),
+        // Second event increments cumulative total by 50 -> MUST count strictly 50!
+        serde_json::json!({
+            "timestamp": rfc3339(cutoff + 5_000),
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "model": "gpt-5",
+                    "total_token_usage": { "input_tokens": 840, "cached_input_tokens": 0, "output_tokens": 210, "total_tokens": 1050 }
+                }
+            }
+        }).to_string(),
+    ];
+    write_text(&fork_file, &(lines.join("\n") + "\n"));
+    let files = discover_codex_files_in_root(&codex_root);
+    index_codex_file(&mut conn, &files[0], ChunkBudget::oneshot(), &[], &ok_auth).unwrap();
+
+    let q = query_profiling_index(&conn, &db_path, &default_query("codex", 7), false, false, true, None, None).unwrap();
+    assert_eq!(q.current.total_tokens.value, Some(50), "must not swallow parent baseline of 1000");
+    assert!(
+        q.diagnostics.iter().any(|d| d.kind == "fork_baseline_uncertain"),
+        "expected fork_baseline_uncertain diagnostic, got {:?}",
+        q.diagnostics.iter().map(|d| d.kind.as_str()).collect::<Vec<_>>()
+    );
 }

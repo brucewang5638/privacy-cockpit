@@ -141,6 +141,7 @@ export interface UnifiedVaultAccount {
   label: string;
   subLabel?: string;
   planBadge?: string;
+  planClass?: string;
   planTitle?: string;
   active: boolean;
   authStatus: AccountAuthStatus;

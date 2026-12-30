@@ -452,6 +452,14 @@ fn extract_codex_events_from_line(
                 .get("model")
                 .and_then(Value::as_str)
                 .map(codex_session_usage::normalize_codex_model_for_profiling);
+            let forked_from = payload
+                .get("forked_from_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if forked_from.is_some() && value.get("timestamp").is_some() {
+                state.codex_tokens.fork_cutoff_ts_ms = Some(ts_ms);
+            }
             out.push(NormalizedEvent::SessionMeta {
                 session_id: sid,
                 parent_session_id: parent_id,
@@ -582,6 +590,7 @@ fn extract_codex_events_from_line(
                         (0, 0, 0, 0, 0)
                     };
 
+                    let had_high_water_before = state.codex_tokens.has_high_water;
                     if let Some(total) = total_obj {
                         let ti = parse_u64_field(total, "input_tokens").unwrap_or(0);
                         let tc = parse_u64_field(total, "cached_input_tokens").unwrap_or(0);
@@ -601,6 +610,36 @@ fn extract_codex_events_from_line(
                         }
                     }
 
+                    let is_fork_replay = state
+                        .codex_tokens
+                        .fork_cutoff_ts_ms
+                        .is_some_and(|cutoff| ts_ms < cutoff);
+                    if is_fork_replay {
+                        // Advance high-water mark and signature without double-counting parent history.
+                        if let Some(total) = total_obj {
+                            let ti = parse_u64_field(total, "input_tokens").unwrap_or(0);
+                            let tc = parse_u64_field(total, "cached_input_tokens").unwrap_or(0);
+                            let to = parse_u64_field(total, "output_tokens").unwrap_or(0);
+                            state.codex_tokens.has_high_water = true;
+                            state.codex_tokens.last_total_input = state.codex_tokens.last_total_input.max(ti);
+                            state.codex_tokens.last_total_cached = state.codex_tokens.last_total_cached.max(tc);
+                            state.codex_tokens.last_total_output = state.codex_tokens.last_total_output.max(to);
+                        }
+                        return;
+                    }
+
+                    // Capture whether we had a high-water mark BEFORE this event was processed.
+                    let missing_last_on_first_post_fork = last_obj.is_none()
+                        && total_obj.is_some()
+                        && state.codex_tokens.fork_cutoff_ts_ms.is_some_and(|cutoff| ts_ms >= cutoff)
+                        && !had_high_water_before;
+                    if missing_last_on_first_post_fork {
+                        // First post-fork event lacks `last_token_usage`; treat `total_token_usage`
+                        // as baseline only to prevent swallowing parent cumulative history,
+                        // and mark metering incomplete explicitly.
+                        state.codex_tokens.fork_baseline_uncertain = true;
+                        return;
+                    }
                     if raw_in + raw_cached + raw_out + raw_think + raw_cw > 0 {
                         out.push(NormalizedEvent::TokenUsage {
                             timestamp_ms: ts_ms,

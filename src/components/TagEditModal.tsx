@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { X, Tag, Plus, Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -207,7 +208,7 @@ export const TagEditModal = ({ isOpen, initialTags, initialNotes, availableTags 
       setGlobalRenamingTag(null);
       setError('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err) || t('common.operationFailedTitle'));
+      setError(displayError(err) || t('common.operationFailedTitle'));
     } finally {
       setSaving(false);
     }

@@ -163,7 +163,6 @@ import {
   readLastClaudeCliWorkingDir,
   sanitizeClaudeCliInstanceName,
 } from '../utils/claudeCliLaunchPreferences';
-import { ClaudeInstancesContent } from './ClaudeInstancesPage';
 import type { InstanceProfile } from '../types/instance';
 
 const CLAUDE_FLOW_NOTICE_COLLAPSED_KEY = 'agtools.claude.flow_notice_collapsed';
@@ -915,8 +914,6 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
       return changed ? next : prev;
     });
   }, [currentSubPlatformAccounts]);
-
-  const accountsForInstances = store.accounts;
 
   const toggleAccountSelection = useCallback((accountId: string) => {
     setSelectedIds((prev) => {
@@ -2557,7 +2554,7 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
       </AccountPageHeader>
 
       {isInstancesSection ? (
-        <ClaudeInstancesContent accountsForSelect={accountsForInstances} />
+        <div className="ghcp-flow-notice">{t('instances.archivedNotice', '应用多开（独立实例启动）已归档至 bak/isolated-instances/。')}</div>
       ) : (
         <>
           <div className={`ghcp-flow-notice ${isFlowNoticeCollapsed ? 'collapsed' : ''}`} role="note">
@@ -2579,7 +2576,7 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
                   {t(
                     isDesktopSubPlatform ? 'claude.flowNotice.desktopDesc' : 'claude.flowNotice.cliDesc',
                     isDesktopSubPlatform
-                      ? '本工具可管理 Claude 登录态。登录会先保存到本地账号库；切号时才写入官方 Claude。'
+                      ? '本工具可管理 Claude 登录态。登录会先保存到本地账号中心；切号时才写入官方 Claude。'
                       : '本工具可管理 Claude Code OAuth 与多供应商 API Key。OAuth 切号会写入本机 Claude Code 配置；API Key 会写入 Claude Code settings.json 的 env。',
                   )}
                 </div>
@@ -3118,7 +3115,7 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
                   <p className="oauth-hint">
                     {t(
                       'claude.desktopOAuth.hint',
-                      '登录态会先保存到本工具本地账号库，不会立刻写入官方 Claude；切号时才写回 Claude。',
+                      '登录态会先保存到本工具本地账号中心，不会立刻写入官方 Claude；切号时才写回 Claude。',
                     )}
                   </p>
                   <p className="oauth-hint">

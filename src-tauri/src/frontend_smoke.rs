@@ -118,7 +118,7 @@ fn run(output: PathBuf) -> Result<(), String> {
     }));
     state.lock().unwrap().save();
     let mut context = crate::create_app_context();
-    context.config_mut().identifier = "com.jlcodes.cockpit-tools.frontend-smoke".into();
+    context.config_mut().identifier = "io.github.brucewang5638.privacycockpit.frontend-smoke".into();
     context.config_mut().app.windows.clear();
     let handler_state = state.clone();
     let setup_state = state.clone();
@@ -185,7 +185,7 @@ fn run(output: PathBuf) -> Result<(), String> {
         })
         .setup(move |app| {
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Cockpit Tools — isolated frontend verification")
+                .title("Privacy Cockpit — isolated frontend verification")
                 .inner_size(1280.0, 800.0)
                 .visible(false);
             // WKWebView ignores data_directory. It would reuse the user's website

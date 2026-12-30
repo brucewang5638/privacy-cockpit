@@ -4,13 +4,12 @@ import { Children, isValidElement, type ReactNode } from 'react';
 import { loadHookModule } from '../../tests/helpers/reactHookHarness';
 
 test('a relay prefill opens one shared API key dialog without changing the selected Codex tab', t => {
-  const tabs = ['overview', 'providers', 'instances', 'sessions', 'wakeup', 'quota-history', 'top-layout'];
+  const tabs = ['overview', 'providers', 'sessions', 'wakeup', 'quota-history', 'top-layout'];
   const noop = () => null;
   const dialog = () => null;
   const view = loadHookModule(new URL('./CodexAccountsView.tsx', import.meta.url), {
     './CodexAddAccountDialog': { CodexAddAccountDialog: dialog },
     './CodexAccountsOverviewPanel': { CodexAccountsOverviewPanel: noop },
-    './CodexInstancesPage': { CodexInstancesContent: noop },
     './CodexOAuthBindingModal': { CodexOAuthBindingModal: noop },
     '../components/CodexOverviewTabsHeader': { CodexOverviewTabsHeader: noop },
     '../components/AccountFormReadDialog': {},

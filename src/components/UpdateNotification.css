@@ -12,21 +12,20 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 18px;
+  font-size: var(--dt-text-md);
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--dt-fg);
 }
 
 .update-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--dt-card-radius);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--gradient-primary);
-  color: #ffffff;
-  box-shadow: var(--shadow-sm);
+  background: var(--dt-accent-subtle);
+  color: var(--dt-accent);
   flex-shrink: 0;
 }
 
@@ -37,15 +36,15 @@
 }
 
 .update-version {
-  font-size: 13px;
+  font-size: var(--dt-text-base);
   font-weight: 600;
-  color: var(--primary);
+  color: var(--dt-accent);
 }
 
 .update-message {
-  font-size: 14px;
-  color: var(--text-secondary);
-  line-height: 1.6;
+  font-size: var(--dt-text-base);
+  color: var(--dt-fg-2);
+  line-height: var(--dt-leading-relaxed);
 }
 
 @keyframes updateFadeIn {
@@ -148,8 +147,8 @@
 }
 
 .update-progress-cancel:hover {
-  color: var(--text-error, #ef4444);
-  background: var(--bg-error, rgba(239, 68, 68, 0.1));
+  color: var(--dt-err);
+  background: var(--dt-err-bg);
 }
 
 .update-progress-text {
@@ -187,18 +186,18 @@
 }
 
 .update-status-success {
-  background: var(--bg-success, rgba(34, 197, 94, 0.1));
-  color: var(--text-success, #22c55e);
+  background: var(--dt-ok-bg);
+  color: var(--dt-ok);
 }
 
 .update-status-retrying {
-  background: var(--bg-warning, rgba(245, 158, 11, 0.12));
-  color: var(--text-warning, #d97706);
+  background: var(--dt-warn-bg);
+  color: var(--dt-warn);
 }
 
 .update-status-error {
-  background: var(--bg-error, rgba(239, 68, 68, 0.1));
-  color: var(--text-error, #ef4444);
+  background: var(--dt-err-bg);
+  color: var(--dt-err);
   flex-direction: column;
   align-items: flex-start;
 }

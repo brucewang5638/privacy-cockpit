@@ -35,7 +35,7 @@ test('the account platform owns the meaning of PRO, including Codex bindings wit
   const mapped = getSnapshotPlanBadge('codex', 'codex_antigravity_' + id, 'G1_ULTRA_TIER', t);
   assert.equal(mapped.label, 'ULTRA 20X');
   assert.equal(mapped.title, 'G1_ULTRA_TIER');
-  assert.equal(getSnapshotPlanBadge('codex', 'other', null, t).label, '—');
+  assert.equal(getSnapshotPlanBadge('codex', 'other', null, t).label, '未知');
   assert.equal(getSnapshotPlanBadge('claudeAgent', undefined, 'claude-max-20x', t).label, 'Max 20x');
   assert.equal(getSnapshotPlanBadge('gemini_desktop', undefined, 'TIER2', t).className, 'raw-value gemini-desktop-tier gemini-desktop-tier-tier2');
 });

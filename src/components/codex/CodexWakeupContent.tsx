@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { WakeupSessionPicker } from './WakeupSessionPicker';
 import { WakeupTaskGrid, TaskAccounts } from '../workspace/features/WakeupTaskGrid';
 import { WakeupSingleSelectDropdown, type WakeupSingleSelectOption } from './WakeupSingleSelectDropdown';
@@ -1677,7 +1678,7 @@ export function CodexWakeupContent({
       });
       setRuntimeConfigDirty(false);
     } catch (error) {
-      setRuntimeGuideConfigError(String(error));
+      setRuntimeGuideConfigError(displayError(error));
     } finally {
       setRuntimeGuideRefreshing(false);
     }
@@ -1793,7 +1794,7 @@ export function CodexWakeupContent({
       setPresetModalError(null);
       setPresetDraft(buildPresetDraft(nextPreset));
     } catch (error) {
-      setPresetModalError(String(error));
+      setPresetModalError(displayError(error));
     }
   }, [presetDraft, saveState, setPresetModalError, state.enabled, state.model_presets, state.tasks, t]);
 
@@ -1812,7 +1813,7 @@ export function CodexWakeupContent({
           setPresetDraft(createEmptyPresetDraft());
         }
       } catch (error) {
-        setPresetModalError(String(error));
+        setPresetModalError(displayError(error));
       }
     },
     [presetDraft.id, saveState, state.enabled, state.model_presets, state.tasks, t],
@@ -1998,7 +1999,7 @@ export function CodexWakeupContent({
         await cancelStaggerRound(task.id);
         setNotice({ tone: 'success', text: t('codex.wakeup.noticeStaggerCancelled') });
       } catch (error) {
-        setNotice({ tone: 'error', text: String(error) });
+        setNotice({ tone: 'error', text: displayError(error) });
       }
     },
     [cancelStaggerRound, t],
@@ -2138,7 +2139,7 @@ export function CodexWakeupContent({
       setShowTaskModal(false);
       setTaskModalError(null);
     } catch (error) {
-      setTaskModalError(String(error));
+      setTaskModalError(displayError(error));
     }
   }, [oauthAccountIdSet, allAccountIdSet, persistTasks, selectedTaskPreset, state.tasks, t, taskDraft, taskValidation.report, taskValidation.clear]);
 
@@ -2148,7 +2149,7 @@ export function CodexWakeupContent({
       try {
         accountIds = task.use_api_service_pool ? await loadCodexWakeupPoolAccounts() : resolveTaskAccountIds(task);
       } catch (error) {
-        setNotice({ tone: 'error', text: String(error) });
+        setNotice({ tone: 'error', text: displayError(error) });
         return;
       }
       if (accountIds.length === 0) {
@@ -2367,7 +2368,7 @@ export function CodexWakeupContent({
       clearVisibleHistory();
       setNotice({ tone: 'success', text: t('codex.wakeup.historyCleared') });
     } catch (error) {
-      setHistoryClearError(String(error));
+      setHistoryClearError(displayError(error));
     }
   }, [clearHistory, clearVisibleHistory, t]);
 

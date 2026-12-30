@@ -10,7 +10,8 @@ use crate::modules::agent_data_backup::{
     ImportBackupRequest, LocalBackupSnapshot,
 };
 use crate::modules::agent_data_manager::{
-    self, AgentCleanupReport, AgentDataOverview, DataManagerAuditEntry, DeleteMode,
+    self, AgentCleanupReport, AgentDataOverview, AgentStorageEntry, DataManagerAuditEntry,
+    DeleteMode,
 };
 use crate::modules::agent_data_sessions::{self, AgentSessionListResponse};
 
@@ -145,6 +146,25 @@ pub async fn agent_data_list_audit_logs(
     tauri::async_runtime::spawn_blocking(move || agent_data_manager::list_audit_logs(lim))
         .await
         .map_err(|e| format!("读取操作审计日志失败: {e}"))
+}
+
+#[tauri::command]
+pub async fn self_app_scan_storage() -> Result<AgentStorageEntry, String> {
+    tauri::async_runtime::spawn_blocking(agent_data_manager::scan_self_app_storage)
+        .await
+        .map_err(|e| format!("扫描隐私工作台自身占用失败: {e}"))
+}
+
+#[tauri::command]
+pub async fn self_app_clean_targets(
+    target_ids: Vec<String>,
+) -> Result<AgentCleanupReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // IPC always moves files to the OS Recycle Bin; permanent deletion is disabled.
+        agent_data_manager::clean_self_app_targets(&target_ids, DeleteMode::Trash)
+    })
+    .await
+    .map_err(|e| format!("清理隐私工作台自身缓存失败: {e}"))?
 }
 
 #[tauri::command]

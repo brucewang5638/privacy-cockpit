@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -49,7 +50,7 @@ export function T3codeNativeSettingsPanel({ compact = false }: { compact?: boole
       const data = await getT3codeNativeSettings();
       if (request.current === version) setSettings(data);
     } catch (err) {
-      if (request.current === version) setError(String(err));
+      if (request.current === version) setError(displayError(err));
     } finally {
       if (request.current === version) setBusy(false);
     }
@@ -78,7 +79,7 @@ export function T3codeNativeSettingsPanel({ compact = false }: { compact?: boole
         setSaved(true);
       }
     } catch (err) {
-      if (request.current === version) setError(String(err));
+      if (request.current === version) setError(displayError(err));
     } finally {
       if (request.current === version) setBusy(false);
     }

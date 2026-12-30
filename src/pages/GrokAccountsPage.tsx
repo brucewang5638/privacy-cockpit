@@ -42,7 +42,6 @@ import {
   isGrokApiKeyAccount,
   type GrokAccount,
 } from "../types/grok";
-import { GrokInstancesContent } from "./GrokInstancesPage";
 
 const FLOW_NOTICE_KEY = "agtools.grok.flow_notice_collapsed";
 const GROK_CLI_INSTALL_COMMAND_UNIX =
@@ -807,15 +806,6 @@ export function GrokAccountsPage() {
     </div>
   );
 
-  const accountsForInstances = useMemo(
-    () =>
-      [...store.accounts].sort((left, right) => {
-        const createdDiff = right.created_at - left.created_at;
-        return page.sortDirection === "desc" ? createdDiff : -createdDiff;
-      }),
-    [page.sortDirection, store.accounts],
-  );
-
   const customApiBaseUrlValid = isValidGrokApiBaseUrl(apiBaseUrl);
   const customApiFieldsIncomplete =
     apiProviderMode === "custom" &&
@@ -1068,9 +1058,6 @@ export function GrokAccountsPage() {
         active={activeTab}
         onTabChange={setActiveTab}
       />
-      {activeTab === "instances" ? (
-        <GrokInstancesContent accountsForSelect={accountsForInstances} />
-      ) : (
         <CodebuddySuiteAccountsSharedView
           accounts={store.accounts}
           loading={store.loading}
@@ -1078,7 +1065,6 @@ export function GrokAccountsPage() {
           platformConfig={platformConfig}
           onRefreshAccounts={() => void store.fetchAccounts()}
         />
-      )}
       {launchModal && (
         <div className="modal-overlay">
           <DialogFrame className="modal modal-lg"

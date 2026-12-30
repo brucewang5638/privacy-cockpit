@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
@@ -151,7 +152,7 @@ export function ExtensionDetailDrawer({
         if (live) setSkillDetail(res);
       })
       .catch((err) => {
-        if (live) setDocError(String(err));
+        if (live) setDocError(displayError(err));
       })
       .finally(() => {
         if (live) setDocLoading(false);
@@ -288,7 +289,7 @@ export function ExtensionDetailDrawer({
         try {
           await navigator.clipboard.writeText(text);
         } catch (err) {
-          onNotice?.(`复制失败：${String(err)}`, true);
+          onNotice?.(`复制失败：${displayError(err)}`, true);
           return;
         }
       } else {
@@ -312,7 +313,7 @@ export function ExtensionDetailDrawer({
     try {
       await openAgentDataPath(dir);
     } catch (err) {
-      onNotice?.(`无法打开目录：${err instanceof Error ? err.message : String(err)}`, true);
+      onNotice?.(`无法打开目录：${displayError(err)}`, true);
     }
   };
 
@@ -371,23 +372,23 @@ export function ExtensionDetailDrawer({
 
   const verificationSteps = usageGuide.verificationSteps ?? [
     '确认本机启动程序、端口或远程授权已就绪。',
-    `在 ${confirmScopeLabel} 中查看已加载工具，确认看到该服务后再试下方只读请求。`,
+    `先确认 ${confirmScopeLabel} 已加载这个服务，再试下方的只读请求。`,
   ];
 
   return (
     <div
-      className="ss-vault-backdrop"
+      className="dt-modal-backdrop"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <aside
-        className="ss-acc-drawer ex-drawer"
+        className="dt-drawer-panel is-wide ex-drawer"
         role="dialog"
         aria-modal="true"
         aria-label={`${item.displayTitle} 详情`}
       >
-        <header className="ss-acc-drawer-head">
+        <header className="dt-drawer-head">
           <div className="ex-drawer-title-wrap">
             <span className="ex-item-icon is-drawer">
               <HeaderIcon size={16} />
@@ -433,7 +434,7 @@ export function ExtensionDetailDrawer({
           </div>
         </header>
 
-        <div className="ex-drawer-body">
+        <div className="dt-drawer-body">
           {/* Inline annotation editor when toggled */}
           {editingMeta ? (
             <section className="dt-section">
@@ -441,7 +442,7 @@ export function ExtensionDetailDrawer({
                 <h2 className="dt-section-label">补充或修改本机说明</h2>
                 <button
                   type="button"
-                  className="dt-btn-ghost ex-mini-btn"
+                  className="dt-btn-ghost"
                   onClick={() => setEditingMeta(false)}
                 >
                   取消编辑
@@ -451,14 +452,14 @@ export function ExtensionDetailDrawer({
                 <div className="dt-row dt-row-stack">
                   <div className="ex-evidence-text">
                     {item.hasUserAnnotation
-                      ? '当前使用你保存的本机说明；留空或点「恢复默认」可回到推荐内容。'
-                      : '已为你预填默认推荐内容。只修改显示名时，原有示例提问会完整保留。'}
+                      ? '留空或点「恢复默认」可用回推荐说明。'
+                      : '已填入推荐内容。只改名称会保留原来的示例。'}
                   </div>
                   <label className="ex-field">
                     <span>中文显示名（仅影响本机，不修改原始文件）</span>
                     <input
                       type="text"
-                      className="ex-input"
+                      className="dt-input ex-input"
                       value={draftName}
                       onChange={(e) => setDraftName(e.target.value)}
                     />
@@ -467,7 +468,7 @@ export function ExtensionDetailDrawer({
                     <span>一句话用途</span>
                     <input
                       type="text"
-                      className="ex-input"
+                      className="dt-input ex-input"
                       value={draftSummary}
                       onChange={(e) => setDraftSummary(e.target.value)}
                     />
@@ -475,7 +476,7 @@ export function ExtensionDetailDrawer({
                   <label className="ex-field">
                     <span>常用示例提问</span>
                     <textarea
-                      className="ex-textarea"
+                      className="dt-textarea ex-textarea"
                       rows={3}
                       value={draftPrompt}
                       onChange={(e) => setDraftPrompt(e.target.value)}
@@ -485,7 +486,7 @@ export function ExtensionDetailDrawer({
                     <span>用途标签（空格或逗号分隔）</span>
                     <input
                       type="text"
-                      className="ex-input"
+                      className="dt-input ex-input"
                       value={draftTags}
                       onChange={(e) => setDraftTags(e.target.value)}
                     />
@@ -512,7 +513,7 @@ export function ExtensionDetailDrawer({
                     {item.hasUserAnnotation && (
                       <button
                         type="button"
-                        className="dt-btn-ghost ex-mini-btn"
+                        className="dt-btn-ghost"
                         onClick={handleResetMeta}
                       >
                         恢复默认
@@ -520,7 +521,7 @@ export function ExtensionDetailDrawer({
                     )}
                     <button
                       type="button"
-                      className="dt-btn-primary ex-mini-btn"
+                      className="dt-btn-primary"
                       onClick={handleSaveMeta}
                     >
                       保存本机说明
@@ -536,7 +537,7 @@ export function ExtensionDetailDrawer({
                 <h2 className="dt-section-label">可用状态与验证步骤</h2>
                 <button
                   type="button"
-                  className="dt-btn-ghost ex-mini-btn"
+                  className="dt-btn-ghost"
                   onClick={startEditMeta}
                 >
                   <Edit3 size={12} />
@@ -563,7 +564,7 @@ export function ExtensionDetailDrawer({
                   <p>
                     {status.reason
                       ? status.reason
-                      : '松松已读到配置文件。尚未检查连接，也未收到目标 AI 已加载该服务的结果。'}
+                      : '已读到设置。能否连接、AI 是否已加载，还需检查。'}
                   </p>
                   <ol className="ex-step-list">
                     {verificationSteps.map((step) => (
@@ -587,7 +588,7 @@ export function ExtensionDetailDrawer({
                     </span>
                     <button
                       type="button"
-                      className="dt-btn-primary ex-mini-btn"
+                      className="dt-btn-primary"
                       onClick={() => void copyString(usageGuide.samplePrompt, 'prompt')}
                     >
                       {copiedPrompt ? <Check size={12} /> : <Copy size={12} />}
@@ -608,7 +609,7 @@ export function ExtensionDetailDrawer({
                 <h2 className="dt-section-label">怎么用</h2>
                 <button
                   type="button"
-                  className="dt-btn-ghost ex-mini-btn"
+                  className="dt-btn-ghost"
                   onClick={startEditMeta}
                 >
                   <Edit3 size={12} />
@@ -650,7 +651,7 @@ export function ExtensionDetailDrawer({
                     </span>
                     <button
                       type="button"
-                      className="dt-btn-primary ex-mini-btn"
+                      className="dt-btn-primary"
                       onClick={() => void copyString(usageGuide.samplePrompt, 'prompt')}
                     >
                       {copiedPrompt ? <Check size={12} /> : <Copy size={12} />}
@@ -699,7 +700,7 @@ export function ExtensionDetailDrawer({
                             </strong>
                             <button
                               type="button"
-                              className="dt-btn-ghost ex-mini-btn"
+                              className="dt-btn-ghost"
                               onClick={() => void copyString(skillDetail.skillMdContent, 'doc')}
                             >
                               <Copy size={12} />
@@ -730,7 +731,7 @@ export function ExtensionDetailDrawer({
               </h2>
               <button
                 type="button"
-                className="dt-btn-ghost ex-mini-btn"
+                className="dt-btn-ghost"
                 onClick={() => setShowPaths((v) => !v)}
               >
                 {showPaths ? <EyeOff size={12} /> : <Eye size={12} />}
@@ -748,8 +749,16 @@ export function ExtensionDetailDrawer({
                         {sharedSkillTargets.length} 个客户端共用一份技能
                       </strong>
                     </div>
-                    <span className="dt-row-desc">
-                      {sharedSkillTargets.map((t) => targetDisplay(t)).join('、')}
+                    <span className="ex-installed-clients" aria-label="共享客户端">
+                      {sharedSkillTargets.map((t) => {
+                        const display = targetDisplay(t);
+                        const pid = resolveAgentPlatformId(t.platformKey) as PlatformId;
+                        return (
+                          <span role="img" key={t.targetId} title={display} aria-label={display}>
+                            {renderPlatformIcon(pid, 14) || display.slice(0, 1)}
+                          </span>
+                        );
+                      })}
                     </span>
                     {showPaths && sharedPathStr && (
                       <span className="dt-row-mono" title={cleanDisplayPath(sharedPathStr)}>
@@ -770,7 +779,7 @@ export function ExtensionDetailDrawer({
                     )}
                     <button
                       type="button"
-                      className="dt-btn ex-mini-btn"
+                      className="dt-btn"
                       disabled={busy}
                       onClick={() => onRequestRemove(kind, row, sharedOwnerTarget)}
                     >
@@ -868,7 +877,7 @@ export function ExtensionDetailDrawer({
                         {isMcp && item.hasMeaningfulDiff && placement && (
                           <button
                             type="button"
-                            className="dt-btn ex-mini-btn"
+                            className="dt-btn"
                             title={`以 ${label} 的配置为准替换其他目标`}
                             disabled={busy}
                             onClick={() => onOpenDeploy([item], true, site.targetId)}
@@ -898,7 +907,7 @@ export function ExtensionDetailDrawer({
                             ) : placement.enabled ? (
                               <button
                                 type="button"
-                                className="dt-btn ex-mini-btn ex-remove-btn"
+                                className="dt-btn dt-danger"
                                 aria-label={`关闭 ${label} · ${item.displayTitle}`}
                                 disabled={busy}
                                 onClick={() => {
@@ -917,7 +926,7 @@ export function ExtensionDetailDrawer({
                             ) : (
                               <button
                                 type="button"
-                                className="dt-btn-primary ex-mini-btn"
+                                className="dt-btn-primary"
                                 aria-label={`开启 ${label} · ${item.displayTitle}`}
                                 disabled={busy}
                                 onClick={() => {
@@ -970,8 +979,8 @@ export function ExtensionDetailDrawer({
                               type="button"
                               className={
                                 isShared
-                                  ? 'dt-btn ex-mini-btn'
-                                  : 'dt-btn ex-mini-btn ex-remove-btn'
+                                  ? 'dt-btn'
+                                  : 'dt-btn dt-danger'
                               }
                               disabled={busy}
                               onClick={() =>
@@ -995,7 +1004,7 @@ export function ExtensionDetailDrawer({
                         ) : !locked && !unknown ? (
                           <button
                             type="button"
-                            className="dt-btn-primary ex-mini-btn"
+                            className="dt-btn-primary"
                             disabled={busy}
                             onClick={() => void handleQuickEnable(site)}
                           >
@@ -1020,7 +1029,7 @@ export function ExtensionDetailDrawer({
                 <h2 className="dt-section-label">连接配置与环境变量</h2>
                 <button
                   type="button"
-                  className="dt-btn-ghost ex-mini-btn"
+                  className="dt-btn-ghost"
                   onClick={() => setShowAdvanced((v) => !v)}
                 >
                   <span>{showAdvanced ? '收起配置详情' : '展开配置详情'}</span>
@@ -1034,13 +1043,13 @@ export function ExtensionDetailDrawer({
                         {preview?.kind === 'local_cmd'
                           ? '本机启动命令（不直接联网）'
                           : preview?.kind === 'local_http'
-                            ? '本机软件端口（仅访问 127.0.0.1 / localhost）'
+                            ? '本机端口（只访问本机）'
                             : '联网服务地址（会向外部域名发请求）'}
                       </span>
                       {hasSensitiveKeys && (
                         <button
                           type="button"
-                          className="dt-btn-ghost ex-mini-btn"
+                          className="dt-btn-ghost"
                           onClick={() => setShowSecrets((v) => !v)}
                         >
                           {showSecrets ? <EyeOff size={12} /> : <Eye size={12} />}
@@ -1121,12 +1130,12 @@ export function ExtensionDetailDrawer({
           )}
         </div>
 
-        <footer className="ex-drawer-foot" style={{ justifyContent: 'space-between' }}>
+        <footer className="dt-drawer-foot" style={{ justifyContent: 'space-between' }}>
           <div>
             {row.entry.inLibrary && !row.entry.isBuiltin && (
               <button
                 type="button"
-                className="dt-btn ex-danger-btn"
+                className="dt-btn dt-danger"
                 disabled={busy}
                 onClick={() => onRequestRemove(kind, row, null)}
               >
@@ -1142,7 +1151,7 @@ export function ExtensionDetailDrawer({
             onClick={() => onOpenDeploy([item], item.hasMeaningfulDiff)}
           >
             <Send size={12} />
-            <span>{item.hasMeaningfulDiff ? '查看差异并同步' : '添加到其他工具'}</span>
+            <span>{item.hasMeaningfulDiff ? '查看差异并同步' : '同步到其他工具'}</span>
           </button>
         </footer>
       </aside>

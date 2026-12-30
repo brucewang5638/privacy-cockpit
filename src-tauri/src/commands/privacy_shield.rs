@@ -203,11 +203,20 @@ fn validate_proxy_scheme_for_platform(platform_id: &str, proxy_url: &str) -> Res
 
 fn apply_codex_hardening_to_dir(codex_dir: &Path) -> Result<(String, Option<String>), String> {
     let codex_cfg = codex_dir.join("config.toml");
-    let backup = backup_file(&codex_cfg)?;
-    let existing = fs::read_to_string(&codex_cfg).unwrap_or_default();
-    let mut doc = existing
-        .parse::<Document>()
-        .unwrap_or_else(|_| Document::new());
+    let existing = if codex_cfg.exists() {
+        fs::read_to_string(&codex_cfg)
+            .map_err(|e| format!("Failed to read {}: {e}", codex_cfg.display()))?
+    } else {
+        String::new()
+    };
+    // Fail closed: NEVER overwrite a corrupted config.toml with an empty Document!
+    let mut doc = if existing.trim().is_empty() {
+        Document::new()
+    } else {
+        existing
+            .parse::<Document>()
+            .map_err(|e| format!("config.toml 语法损坏（{e}），已停止写入并保留原文件。"))?
+    };
 
     for (section, key) in [
         ("analytics", "enabled"),
@@ -231,6 +240,7 @@ fn apply_codex_hardening_to_dir(codex_dir: &Path) -> Result<(String, Option<Stri
         tbl.insert("trace_exporter", value("none"));
     }
 
+    let backup = backup_file(&codex_cfg)?;
     fs::write(&codex_cfg, doc.to_string())
         .map_err(|e| format!("Failed to write {}: {e}", codex_cfg.display()))?;
     Ok((codex_cfg.display().to_string(), backup))
@@ -1452,13 +1462,19 @@ pub fn privacy_install_prompt_hooks(
 #[tauri::command]
 pub fn privacy_uninstall_prompt_hook(target_platform: String) -> Result<bool, String> {
     let home = dirs::home_dir().ok_or_else(|| "Cannot resolve home directory".to_string())?;
+    let managed_script = crate::modules::privacy_vault::app_privacy_dir()?
+        .join("hooks")
+        .join(crate::modules::privacy_dlp_hook::HOOK_SCRIPT_NAME);
     let target = target_platform.trim().to_ascii_lowercase();
     let path = match target.as_str() {
         "codex" => home.join(".codex").join("hooks.json"),
         "claude" | "claude_manager" | "claude_code" => home.join(".claude").join("settings.json"),
         other => return Err(format!("不支持自动卸载发送前检查的平台：{other}")),
     };
-    crate::modules::privacy_dlp_hook::uninstall_songsong_hook_from_json_settings(&path)
+    crate::modules::privacy_dlp_hook::uninstall_songsong_hook_from_json_settings(
+        &path,
+        &managed_script,
+    )
 }
 
 #[tauri::command]
@@ -1466,26 +1482,48 @@ pub fn privacy_record_client_hook_verification(
     client: String,
     note: Option<String>,
 ) -> Result<crate::modules::privacy_dlp_hook::ClientHookVerificationRecord, String> {
+    let home = dirs::home_dir().ok_or_else(|| "Cannot resolve home directory".to_string())?;
     let hook_dir = crate::modules::privacy_vault::app_privacy_dir()?.join("hooks");
     let script_path = hook_dir.join(crate::modules::privacy_dlp_hook::HOOK_SCRIPT_NAME);
     let script_bytes = fs::read(&script_path)
         .map_err(|e| format!("尚未安装发送前检查脚本（{e}），请先安装再记录验证。"))?;
     let sha = crate::modules::privacy_vault::sha256_hex(&script_bytes);
-    let policy_ts = crate::modules::privacy_dlp_hook::read_dlp_policy_at(
-        &hook_dir.join(crate::modules::privacy_dlp_hook::DLP_POLICY_FILE),
-    )
-    .updated_at;
+    let policy_path = hook_dir.join(crate::modules::privacy_dlp_hook::DLP_POLICY_FILE);
+    let policy_ts = crate::modules::privacy_dlp_hook::read_dlp_policy_at(&policy_path).updated_at;
+    let policy_sha = fs::read(&policy_path)
+        .ok()
+        .map(|b| crate::modules::privacy_vault::sha256_hex(&b))
+        .unwrap_or_default();
     let ver_path = hook_dir.join(crate::modules::privacy_dlp_hook::HOOK_VERIFICATION_FILE);
     let norm_client = match client.trim().to_ascii_lowercase().as_str() {
         "codex" => "codex",
         "claude" | "claude_manager" | "claude_code" => "claude_manager",
         other => return Err(format!("未知客户端：{other}")),
     };
-    crate::modules::privacy_dlp_hook::record_client_hook_verification_at(
+    let cfg_path = if norm_client == "codex" {
+        home.join(".codex").join("hooks.json")
+    } else {
+        home.join(".claude").join("settings.json")
+    };
+    let (_, _, _, _, live_cmd) =
+        crate::modules::privacy_dlp_hook::inspect_json_hook_entries_with_cmd(
+            Some(&cfg_path),
+            &script_path,
+        );
+    let hook_command = live_cmd.unwrap_or_default();
+    let hook_mode = if hook_command.contains("enhanced") {
+        "enhanced"
+    } else {
+        "standard"
+    };
+    crate::modules::privacy_dlp_hook::record_client_hook_verification_full_at(
         &ver_path,
         norm_client,
         &sha,
         policy_ts,
+        &policy_sha,
+        &hook_command,
+        hook_mode,
         note.as_deref().unwrap_or(""),
     )
 }
@@ -1496,6 +1534,7 @@ pub fn privacy_build_change_plan(
     actions: Vec<String>,
     workspace_path: Option<String>,
     mode: Option<String>,
+    account_id: Option<String>,
 ) -> Result<crate::modules::privacy_change_plan::PrivacyChangePlan, String> {
     let home = dirs::home_dir().ok_or_else(|| "Cannot resolve home directory".to_string())?;
     let app_dir = crate::modules::privacy_vault::app_privacy_dir()?;
@@ -1504,11 +1543,13 @@ pub fn privacy_build_change_plan(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
-    crate::modules::privacy_change_plan::build_change_plan_at(
+    crate::modules::privacy_change_plan::build_change_plan_full_at(
         &app_dir,
         &scope,
+        account_id.as_deref(),
         &actions,
         &home,
+        dirs::config_dir().as_deref(),
         &hook_dir,
         ws.as_deref(),
         mode.as_deref().unwrap_or("standard"),
@@ -1521,14 +1562,18 @@ pub fn privacy_apply_change_plan(
     expected_scope: String,
     selected_target_ids: Vec<String>,
     retention_days: Option<u32>,
+    expected_account_id: Option<String>,
+    expected_workspace_path: Option<String>,
 ) -> Result<crate::modules::privacy_change_plan::PrivacyOperationRecord, String> {
     let app_dir = crate::modules::privacy_vault::app_privacy_dir()?;
     let hook_dir = app_dir.join("hooks");
-    crate::modules::privacy_change_plan::apply_change_plan_at(
+    crate::modules::privacy_change_plan::apply_change_plan_full_at(
         &app_dir,
         &hook_dir,
         &plan_id,
         &expected_scope,
+        expected_account_id.as_deref(),
+        expected_workspace_path.as_deref(),
         &selected_target_ids,
         retention_days.unwrap_or(crate::modules::privacy_change_plan::DEFAULT_BACKUP_RETENTION_DAYS),
     )
@@ -1568,7 +1613,9 @@ pub fn privacy_get_backup_summary(
 }
 
 #[tauri::command]
-pub fn privacy_cleanup_backups(expired_only: bool) -> Result<usize, String> {
+pub fn privacy_cleanup_backups(
+    expired_only: bool,
+) -> Result<crate::modules::privacy_change_plan::BackupCleanupResult, String> {
     let app_dir = crate::modules::privacy_vault::app_privacy_dir()?;
     crate::modules::privacy_change_plan::cleanup_backups_at(&app_dir, expired_only)
 }
@@ -1754,9 +1801,24 @@ pub fn privacy_list_account_fingerprints(
 ) -> Result<Vec<crate::modules::privacy_fingerprint::FingerprintProfileView>, String> {
     let path = crate::modules::privacy_vault::app_privacy_dir()?
         .join(crate::modules::privacy_fingerprint::FINGERPRINT_PROFILES_FILE);
+    let home = dirs::home_dir();
+    let cfg_dir = dirs::config_dir();
+    let codex_uses_default_home = home
+        .as_ref()
+        .is_some_and(|h| crate::modules::codex_account::get_codex_home() == h.join(".codex"));
     Ok(crate::modules::privacy_fingerprint::list_profiles_at(&path)
         .into_iter()
-        .map(|p| p.to_view())
+        .map(|p| {
+            let is_codex = crate::modules::privacy_fingerprint::normalize_fingerprint_target(
+                &p.platform_id,
+            ) == Some("codex");
+            if let Some(ref h) = home {
+                if !is_codex || codex_uses_default_home {
+                    return p.to_view_with_local_match(h, cfg_dir.as_deref());
+                }
+            }
+            p.to_view()
+        })
         .collect())
 }
 
@@ -1783,29 +1845,130 @@ pub fn privacy_apply_account_fingerprint(
     account_id: String,
     targets: Option<Vec<String>>,
 ) -> Result<crate::modules::privacy_fingerprint::ApplyFingerprintResult, String> {
-    let path = crate::modules::privacy_vault::app_privacy_dir()?
-        .join(crate::modules::privacy_fingerprint::FINGERPRINT_PROFILES_FILE);
-    let key = crate::modules::privacy_fingerprint::make_account_key(&platform_id, &account_id);
-    let profile = crate::modules::privacy_fingerprint::list_profiles_at(&path)
-        .into_iter()
-        .find(|p| p.account_key == key)
-        .ok_or_else(|| "请先为该账号生成模拟设备指纹，再应用到客户端。".to_string())?;
+    // Route every fingerprint write (including optional switch-sync) through the unified
+    // Change Plan so it is strictly single-client, recorded in change_journal.json +
+    // backup_manifest.json, creates ZERO sidecar .bak files, and supports one-click restore.
+    let scope = targets
+        .as_deref()
+        .and_then(|list| list.first().cloned())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| platform_id.clone());
+    let norm_scope = crate::modules::privacy_fingerprint::normalize_fingerprint_target(&scope)
+        .ok_or_else(|| format!("当前客户端（{scope}）不支持应用层软件指纹写入。"))?;
     let home = dirs::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
     let cfg_dir = dirs::config_dir();
-    let res = crate::modules::privacy_fingerprint::apply_profile_to_clients(
-        &profile,
+    let app_dir = crate::modules::privacy_vault::app_privacy_dir()?;
+    let hook_dir = app_dir.join("hooks");
+    // 此处的变更计划只支持默认目录。自定义目录或登录已变化时要保留原配置。
+    if norm_scope == "codex" {
+        if crate::modules::codex_account::get_codex_home() != home.join(".codex") {
+            return Err("Codex 使用了自定义目录，已跳过默认目录的设备编号。".into());
+        }
+        if crate::commands::codex::get_local_codex_display_account_id().as_deref() != Some(account_id.as_str()) {
+            return Err("无法确认当前 Codex 账号，设备编号未改动。".into());
+        }
+    }
+    let key = crate::modules::privacy_fingerprint::make_account_key(&platform_id, &account_id);
+
+    let plan = crate::modules::privacy_change_plan::build_change_plan_full_at(
+        &app_dir,
+        norm_scope,
+        Some(&account_id),
+        &["fingerprint".to_string()],
         &home,
         cfg_dir.as_deref(),
-        targets.as_deref(),
+        &hook_dir,
+        None,
+        "standard",
     )?;
-    if !res.updated_files.is_empty() {
-        let _ = crate::modules::privacy_fingerprint::mark_profile_applied_at(
-            &path,
-            &key,
-            &res.updated_files,
-        );
+    if let Some(blocked) = plan.targets.iter().find(|t| t.action_kind == "blocked") {
+        return Err(blocked
+            .blocked_reason
+            .clone()
+            .unwrap_or_else(|| "无法应用该账号的软件指纹。".to_string()));
     }
-    Ok(res)
+    let no_change_ids: std::collections::HashSet<String> = plan
+        .targets
+        .iter()
+        .filter(|t| t.action_kind == "no_change")
+        .map(|t| t.target_id.clone())
+        .collect();
+    let selected_ids: Vec<String> = plan.targets.iter().map(|t| t.target_id.clone()).collect();
+    let op = crate::modules::privacy_change_plan::apply_change_plan_full_at(
+        &app_dir,
+        &hook_dir,
+        &plan.plan_id,
+        &plan.scope,
+        Some(&account_id),
+        None,
+        &selected_ids,
+        crate::modules::privacy_change_plan::DEFAULT_BACKUP_RETENTION_DAYS,
+    )?;
+
+    let updated_files: Vec<String> = op
+        .items
+        .iter()
+        .filter(|i| {
+            i.apply_status == "applied"
+                || (i.apply_status == "skipped" && no_change_ids.contains(&i.target_id))
+        })
+        .map(|i| i.file_path.clone())
+        .collect();
+    let backups_created: Vec<String> = op
+        .items
+        .iter()
+        .filter_map(|i| i.backup_path.clone())
+        .collect();
+    let skipped_targets: Vec<String> = op
+        .items
+        .iter()
+        .filter(|i| {
+            i.apply_status == "failed"
+                || (i.apply_status == "skipped" && !no_change_ids.contains(&i.target_id))
+        })
+        .map(|i| i.client.clone())
+        .collect();
+
+    let newly_applied_count = op.items.iter().filter(|i| i.apply_status == "applied").count();
+    let matched_existing =
+        !updated_files.is_empty() && newly_applied_count == 0 && skipped_targets.is_empty();
+    if matched_existing {
+        let profiles_path =
+            app_dir.join(crate::modules::privacy_fingerprint::FINGERPRINT_PROFILES_FILE);
+        let norm_opt =
+            crate::modules::privacy_fingerprint::normalize_fingerprint_target(&plan.scope);
+        let matched = crate::modules::privacy_fingerprint::list_profiles_at(&profiles_path)
+            .into_iter()
+            .find(|p| {
+                p.account_key == key
+                    || (p.account_id == account_id
+                        && norm_opt.is_some()
+                        && crate::modules::privacy_fingerprint::normalize_fingerprint_target(
+                            &p.platform_id,
+                        ) == norm_opt)
+            });
+        if let Some(p) = matched {
+            if p.applied_targets.is_empty() {
+                let _ = crate::modules::privacy_fingerprint::mark_profile_applied_at(
+                    &profiles_path,
+                    &p.account_key,
+                    &updated_files,
+                );
+            }
+        }
+    }
+
+    Ok(crate::modules::privacy_fingerprint::ApplyFingerprintResult {
+        account_key: key,
+        updated_files,
+        backups_created,
+        skipped_targets,
+        message: if matched_existing {
+            "本机配置文件已使用该账号的独立设备编号，无需重复写入。".to_string()
+        } else {
+            op.summary
+        },
+    })
 }
 
 #[tauri::command]
@@ -1851,6 +2014,8 @@ pub async fn privacy_verify_kill_switch(
     }; // listener dropped immediately so port is guaranteed closed/refused
 
     let dead_proxy = format!("http://127.0.0.1:{dead_port}");
+    // Pure local-only probe (ZERO external traffic): target a closed loopback port as well.
+    let probe_target = format!("http://127.0.0.1:{dead_port}/probe");
     let probe_res = match reqwest::Proxy::all(&dead_proxy).and_then(|p| {
         reqwest::Client::builder()
             .no_proxy()
@@ -1858,11 +2023,11 @@ pub async fn privacy_verify_kill_switch(
             .timeout(Duration::from_secs(2))
             .build()
     }) {
-        Ok(client) => client.get("https://api.ipify.org?format=json").send().await,
+        Ok(client) => client.get(&probe_target).send().await,
         Err(e) => {
             checks.push(KillSwitchCheckItem {
                 id: "dead_proxy_probe".to_string(),
-                label: "断网防回退直连实测".to_string(),
+                label: "松松本地阻断自检".to_string(),
                 passed: false,
                 severity: "risk".to_string(),
                 detail: format!("构造自检客户端失败：{e}"),
@@ -1878,19 +2043,33 @@ pub async fn privacy_verify_kill_switch(
     };
 
     match probe_res {
-        Err(_) => checks.push(KillSwitchCheckItem {
+        Err(err) if err.is_connect() => checks.push(KillSwitchCheckItem {
             id: "dead_proxy_probe".to_string(),
-            label: "松松测试请求阻断实测".to_string(),
+            label: "松松本地阻断自检".to_string(),
             passed: true,
             severity: "ok".to_string(),
-            detail: format!("向已关闭的本地端口 127.0.0.1:{dead_port} 发起松松测试请求时已报错阻断；本项未覆盖各 AI 客户端自身行为。"),
+            detail: format!("向已关闭的本地端口 127.0.0.1:{dead_port} 发起纯本机测试请求时被连接拒绝（未产生外网请求）；本项不代表 AI 客户端自身行为。"),
+        }),
+        Err(err) if err.is_timeout() => checks.push(KillSwitchCheckItem {
+            id: "dead_proxy_probe".to_string(),
+            label: "松松本地阻断自检".to_string(),
+            passed: false,
+            severity: "warning".to_string(),
+            detail: format!("本地端口 127.0.0.1:{dead_port} 探测超时而非立即拒绝，不能确认代理异常时的阻断行为。"),
+        }),
+        Err(err) => checks.push(KillSwitchCheckItem {
+            id: "dead_proxy_probe".to_string(),
+            label: "松松本地阻断自检".to_string(),
+            passed: false,
+            severity: "warning".to_string(),
+            detail: format!("本地探测出现非连接拒绝类异常（{err}），结果未验证。"),
         }),
         Ok(resp) => checks.push(KillSwitchCheckItem {
             id: "dead_proxy_probe".to_string(),
-            label: "松松测试请求阻断实测".to_string(),
+            label: "松松本地阻断自检".to_string(),
             passed: false,
             severity: "risk".to_string(),
-            detail: format!("警告：代理端口已关闭但测试请求仍收到响应（HTTP {}），请检查透明代理或环境变量。", resp.status()),
+            detail: format!("警告：代理端口已关闭但本地测试请求仍收到响应（HTTP {}），请检查透明代理或环境变量。", resp.status()),
         }),
     }
 
@@ -1963,7 +2142,7 @@ pub async fn privacy_verify_kill_switch(
         (
             true,
             "verified_fail_closed",
-            "已通过断网拦截实测：代理端口不可用时立即阻断，不会静默回退直连。",
+            "已完成纯本机阻断自检（未产生外网请求）：已关闭端口返回连接拒绝。本结果仅反映松松自身测试请求，不证明各 AI 客户端自身行为。",
         )
     };
 
@@ -2222,13 +2401,14 @@ mod tests {
     fn malformed_config_and_write_failure_do_not_panic() {
         let dir = temp_test_dir("malformed");
         let cfg = dir.join("config.toml");
-        fs::write(&cfg, "[[broken toml ===\n").expect("write malformed toml");
-        // Should back up and recover cleanly without panic
-        let (updated, backup) = apply_codex_hardening_to_dir(&dir).expect("recover malformed codex");
-        assert!(backup.is_some());
-        assert!(fs::read_to_string(&updated).unwrap().contains("metrics_exporter = \"none\""));
+        let bad_content = "[[broken toml ===\n";
+        fs::write(&cfg, bad_content).expect("write malformed toml");
+        // Fail closed: MUST return Err and preserve original bytes untouched!
+        let err = apply_codex_hardening_to_dir(&dir);
+        assert!(err.is_err(), "malformed config.toml must stop writing");
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), bad_content);
 
-        // Read-only target file -> backup succeeds, write returns Err cleanly
+        // Read-only target file -> write returns Err cleanly without panic
         let ro_dir = temp_test_dir("readonly");
         let ro_cfg = ro_dir.join("config.toml");
         fs::write(&ro_cfg, "model = \"test\"\n").expect("write ro");

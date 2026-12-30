@@ -878,62 +878,165 @@ pub async fn get_codex_account(account_id: String) -> Result<Option<CodexAccount
     .map_err(|error| error.to_string())?
 }
 
-/// 获取当前激活的 Codex 账号
-fn unique_local_codex_account_id<'a>(
-    email: &str,
-    accounts: impl IntoIterator<Item = (&'a str, &'a str)>,
+/// 获取当前激活的 Codex 账号（显示用，绝不向前端暴露凭据）
+fn match_local_codex_oauth_account_id(
+    identity: &codex_account::CodexOfficialOAuthIdentity,
+    accounts: &[CodexAccount],
 ) -> Option<String> {
-    let mut matches = accounts
-        .into_iter()
-        .filter(|(_, address)| address.eq_ignore_ascii_case(email));
-    let (id, _) = matches.next()?;
+    // 1. 强字段优先（account_id / user_id / organization_id + email），可准确区分同邮箱的 Personal / Team 工作区
+    let mut strong_matches = accounts.iter().filter(|account| {
+        !account.is_api_key_auth()
+            && !codex_account::is_chatgpt_plan_account(account)
+            && codex_account::compare_official_oauth_identity(identity, account)
+                == codex_account::CodexOfficialOAuthIdentityMatch::Matched
+    });
+    if let Some(first) = strong_matches.next() {
+        // 多个工作区同时命中时不猜测，避免误标“使用中”。
+        return strong_matches.next().is_none().then(|| first.id.clone());
+    }
+
+    // 2. 若无强字段唯一命中，回退到不区分大小写的唯一邮箱匹配
+    let email = identity.email.trim();
+    if email.is_empty() {
+        return None;
+    }
+    let mut email_matches = accounts.iter().filter(|account| {
+        !account.is_api_key_auth()
+            && !codex_account::is_chatgpt_plan_account(account)
+            && account.email.trim().eq_ignore_ascii_case(email)
+    });
+    let first = email_matches.next()?;
+    if email_matches.next().is_some() {
+        return None;
+    }
+    // 只有身份字段缺失才能按邮箱补全。工作区、用户或组织明确冲突时禁止回退。
+    (codex_account::compare_official_oauth_identity(identity, first)
+        == codex_account::CodexOfficialOAuthIdentityMatch::Unknown)
+        .then(|| first.id.clone())
+}
+
+fn match_local_codex_api_key_account_id(
+    api_key: &str,
+    accounts: &[CodexAccount],
+) -> Option<String> {
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut matches = accounts.iter().filter(|account| {
+        account.is_api_key_auth()
+            && !codex_account::is_chatgpt_plan_account(account)
+            && account
+                .openai_api_key
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|key| key == trimmed)
+    });
+    let first = matches.next()?;
     if matches.next().is_some() {
         return None;
     }
-    Some(id.to_owned())
+    Some(first.id.clone())
 }
 
 // Display-only lookup. The UI receives an already managed account ID, never credentials.
 #[tauri::command]
 pub fn get_local_codex_display_account_id() -> Option<String> {
     let home = codex_account::get_codex_home();
-    let auth = codex_account::read_configured_codex_auth_value(&home).ok()??;
-    let tokens = auth.get("tokens")?;
-    let id_token = tokens.get("id_token")?.as_str()?;
-    let claims = codex_account::decode_jwt_payload(id_token).ok()?;
-    let email = claims
-        .email
-        .or_else(|| claims.profile_data.and_then(|profile| profile.email))?;
-    if email.trim().is_empty() {
-        return None;
-    }
     let accounts = codex_account::list_accounts();
-    unique_local_codex_account_id(
-        email.trim(),
-        accounts
-            .iter()
-            .filter(|account| {
-                !account.is_api_key_auth() && !codex_account::is_chatgpt_plan_account(account)
-            })
-            .map(|account| (account.id.as_str(), account.email.as_str())),
-    )
+
+    if let Some(identity) = codex_account::read_official_oauth_identity(&home) {
+        return match_local_codex_oauth_account_id(&identity, &accounts);
+    }
+
+    let auth = codex_account::read_configured_codex_auth_value(&home).ok()??;
+    let api_key = auth
+        .get("OPENAI_API_KEY")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    match_local_codex_api_key_account_id(api_key, &accounts)
 }
 
 #[cfg(test)]
 #[test]
-fn local_display_account_requires_exact_unique_identity() {
-    let a = ("one", "test1@example.com");
-    let b = ("two", "test2@example.com");
-    assert_eq!(
-        unique_local_codex_account_id("TEST2@example.com", [a, b]).as_deref(),
-        Some("two")
+fn local_display_account_matches_workspace_email_and_api_key() {
+    let make_oauth = |id: &str, email: &str, account_id: Option<&str>, org_id: Option<&str>| {
+        let mut acc = CodexAccount::new(
+            id.into(),
+            email.into(),
+            crate::models::codex::CodexTokens {
+                id_token: String::new(),
+                access_token: String::new(),
+                refresh_token: None,
+            },
+        );
+        acc.account_id = account_id.map(ToOwned::to_owned);
+        acc.organization_id = org_id.map(ToOwned::to_owned);
+        acc
+    };
+
+    let personal = make_oauth("personal", "user@example.com", Some("acct-personal"), Some("org-p"));
+    let team = make_oauth("team", "user@example.com", Some("acct-team"), Some("org-t"));
+    let solo = make_oauth("solo", "solo@example.com", None, None);
+    let apikey = CodexAccount::new_api_key(
+        "key-1".into(),
+        "Key One".into(),
+        "sk-test-unique-123".into(),
+        crate::models::codex::CodexApiProviderMode::OpenaiBuiltin,
+        None,
+        None,
+        None,
+        Vec::new(),
     );
+    let accounts = vec![personal, team, solo, apikey];
+
+    // 同邮箱不同工作区能按 account_id + org_id 精准识别
+    let team_identity = codex_account::CodexOfficialOAuthIdentity {
+        email: "USER@example.com".into(),
+        user_id: None,
+        account_id: Some("acct-team".into()),
+        organization_id: Some("org-t".into()),
+    };
     assert_eq!(
-        unique_local_codex_account_id("test@example.com", [a, b]),
+        match_local_codex_oauth_account_id(&team_identity, &accounts).as_deref(),
+        Some("team")
+    );
+
+    // 本机使用 Team，但账号中心只保存了同邮箱的 Personal。
+    assert_eq!(match_local_codex_oauth_account_id(&team_identity, &accounts[..1]), None);
+
+    // 无强字段但邮箱唯一时可回退匹配
+    let solo_identity = codex_account::CodexOfficialOAuthIdentity {
+        email: "SOLO@example.com".into(),
+        user_id: None,
+        account_id: None,
+        organization_id: None,
+    };
+    assert_eq!(
+        match_local_codex_oauth_account_id(&solo_identity, &accounts).as_deref(),
+        Some("solo")
+    );
+
+    // 同邮箱无强字段无法区分时返回 None
+    let ambiguous_identity = codex_account::CodexOfficialOAuthIdentity {
+        email: "user@example.com".into(),
+        user_id: None,
+        account_id: None,
+        organization_id: None,
+    };
+    assert_eq!(
+        match_local_codex_oauth_account_id(&ambiguous_identity, &accounts),
         None
     );
+
+    // API Key 模式精准匹配对应账号
     assert_eq!(
-        unique_local_codex_account_id("test1@example.com", [a, ("alt", a.1)]),
+        match_local_codex_api_key_account_id("sk-test-unique-123", &accounts).as_deref(),
+        Some("key-1")
+    );
+    assert_eq!(
+        match_local_codex_api_key_account_id("sk-unknown", &accounts),
         None
     );
 }
@@ -2751,6 +2854,29 @@ pub async fn codex_oauth_open_incognito_browser(auth_url: String) -> Result<(), 
             logger::log_warn(&format!("Codex private browser worker failed: {error}"));
             "CODEX_PRIVATE_BROWSER_LAUNCH_FAILED".to_string()
         })?
+}
+
+/// 全局 OAuth：使用系统浏览器无痕模式打开任意受信任 HTTPS 授权地址
+#[tauri::command]
+pub async fn oauth_open_incognito_browser(auth_url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        codex_oauth::open_global_incognito_oauth_browser(&auth_url)
+    })
+    .await
+    .map_err(|error| {
+        logger::log_warn(&format!("Global private browser worker failed: {error}"));
+        "OAUTH_PRIVATE_BROWSER_LAUNCH_FAILED".to_string()
+    })?
+}
+
+/// 全局 OAuth：在内置无痕 WebView 窗口打开任意受信任 HTTPS 授权地址
+#[tauri::command]
+pub fn oauth_open_incognito_window(
+    app_handle: AppHandle,
+    auth_url: String,
+    title: Option<String>,
+) -> Result<(), String> {
+    codex_oauth::open_global_incognito_oauth_window(&app_handle, &auth_url, title.as_deref())
 }
 
 #[tauri::command]

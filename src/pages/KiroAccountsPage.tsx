@@ -58,7 +58,6 @@ import {
 import { buildKiroAccountPresentation } from '../presentation/platformAccountPresentation';
 
 import { KiroOverviewTabsHeader, KiroTab } from '../components/KiroOverviewTabsHeader';
-import { KiroInstancesContent } from './KiroInstancesPage';
 import { QuickSettingsPopover } from '../components/QuickSettingsPopover';
 import { useProviderAccountsPage } from '../hooks/useProviderAccountsPage';
 import { MultiSelectFilterDropdown, type MultiSelectFilterOption } from '../components/MultiSelectFilterDropdown';
@@ -516,11 +515,6 @@ export function KiroAccountsPage() {
     const diff = bValue - aValue;
     return sortDirection === 'desc' ? diff : -diff;
   }, [currentAccountId, resolveCreditsSummary, sortBy, sortDirection]);
-
-  const sortedAccountsForInstances = useMemo(
-    () => [...accounts].sort(compareAccountsBySort),
-    [accounts, compareAccountsBySort],
-  );
 
   const filteredAccounts = useMemo(() => {
     let result = [...accounts];
@@ -1444,9 +1438,6 @@ export function KiroAccountsPage() {
         </>
       )}
 
-      {activeTab === 'instances' && (
-        <KiroInstancesContent accountsForSelect={sortedAccountsForInstances} />
-      )}
     </div>
   );
 }

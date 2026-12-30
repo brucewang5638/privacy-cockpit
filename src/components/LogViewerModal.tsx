@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { SingleSelectDropdown } from './SingleSelectDropdown';
 import { useLogContentFilter } from '../hooks/useLogContentFilter';
 import { isMainWindowContentVisible, subscribeMainWindowContentVisibility } from '../utils/mainWindowContentVisibility';
@@ -151,7 +152,7 @@ export function LogViewerModal({ mode, onModeChange }: LogViewerModalProps) {
           clearMarkerRef.current = null;
         }
       } catch (err) {
-        if (version === snapshotVersionRef.current) setSnapshotError(String(err));
+        if (version === snapshotVersionRef.current) setSnapshotError(displayError(err));
       } finally {
         snapshotInFlightRef.current = false;
         if (version === snapshotVersionRef.current) setLoading(false);
@@ -272,7 +273,7 @@ export function LogViewerModal({ mode, onModeChange }: LogViewerModalProps) {
     try {
       await openLogDirectory();
     } catch (err) {
-      setError(String(err));
+      setError(displayError(err));
     }
   };
 

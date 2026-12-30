@@ -230,3 +230,17 @@ test('explicit account and CLI errors stay visible when older quota is available
     assert.match(renderAgyNotice(failed), /<button/);
   }
 });
+
+test('missing CLI error exposes both CLI guidance and explicit method selection without enabling direct quota', () => {
+  const failed = {
+    ...account,
+    direct_quota: false,
+    agy_quota_check: { ...timeout, error: { reason: 'ANTIGRAVITY_QUOTA_CLI_REQUIRED' }, fallback_succeeded: false },
+  };
+  const html = renderToStaticMarkup(createElement(I18nextProvider, { i18n },
+    createElement(AntigravityQuotaStatusNotice, { account: failed, onMethods: () => {}, onDetails: () => {} }),
+  ));
+  assert.match(html, />CLI 未安装<\/span>/);
+  assert.match(html, />额度查询方式<\/button>/);
+  assert.doesNotMatch(html, /Token 直查（风险）/);
+});

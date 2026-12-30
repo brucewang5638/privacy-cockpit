@@ -2,7 +2,7 @@ import type { TFunction } from 'i18next';
 import { getQoderSubscriptionInfo, shouldShowQoderSubscriptionReset, type QoderAccount, type QoderQuotaBucket } from '../types/qoder';
 
 const numbers = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
-const format = (value: number | null) => value == null ? '—' : numbers.format(value);
+const format = (value: number | null) => value == null ? '未知' : numbers.format(value);
 type QuotaItem = {
   key: 'included' | 'creditPackage' | 'sharedCreditPackage';
   label: string;

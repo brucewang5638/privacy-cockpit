@@ -140,6 +140,7 @@ pub fn create_derived_tables(conn: &Connection) -> Result<(), String> {
             tool_succeeded INTEGER NOT NULL DEFAULT 0,
             tool_errors INTEGER NOT NULL,
             tool_unknown INTEGER NOT NULL DEFAULT 0,
+            orphan_tool_results INTEGER NOT NULL DEFAULT 0,
             file_reads INTEGER NOT NULL,
             file_edits INTEGER NOT NULL,
             commands_run INTEGER NOT NULL,
@@ -182,6 +183,7 @@ pub fn create_derived_tables(conn: &Connection) -> Result<(), String> {
             tool_succeeded INTEGER NOT NULL DEFAULT 0,
             tool_errors INTEGER NOT NULL,
             tool_unknown INTEGER NOT NULL DEFAULT 0,
+            orphan_tool_results INTEGER NOT NULL DEFAULT 0,
             tests_run INTEGER NOT NULL DEFAULT 0,
             docs_written INTEGER NOT NULL DEFAULT 0,
             compaction_count INTEGER NOT NULL DEFAULT 0,
@@ -202,6 +204,7 @@ pub fn create_derived_tables(conn: &Connection) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS idx_buckets_day ON file_activity_buckets(day);
         CREATE INDEX IF NOT EXISTS idx_buckets_agent_day ON file_activity_buckets(agent_id, day);
         CREATE INDEX IF NOT EXISTS idx_buckets_agent_day_model ON file_activity_buckets(agent_id, day, model);
+        CREATE INDEX IF NOT EXISTS idx_buckets_day_agent_pm ON file_activity_buckets(day, agent_id, project, model);
 
         CREATE TABLE IF NOT EXISTS file_tool_rollups (
             file_key TEXT NOT NULL,

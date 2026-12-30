@@ -5,20 +5,39 @@ export type MascotEvent =
   | { type: 'feedback'; action: 'success' | 'attention' | 'nod' | 'tap'; text: string }
   | { type: 'idle' }
   | { type: 'say'; text: string; action?: RigClipName }
-  | { type: 'quiet'; quiet: boolean };
+  | { type: 'quiet'; quiet: boolean }
+  | { type: 'perch'; enabled: boolean };
 
 const QUIET_KEY = 'songsong.mascot.quiet';
+const PERCH_KEY = 'songsong.mascot.perch';
 const listeners = new Set<(event: MascotEvent) => void>();
 
 let currentQuiet = (() => {
   try {
-    return typeof window !== 'undefined' && window.localStorage.getItem(QUIET_KEY) === '1';
+    return typeof window !== 'undefined' && window.localStorage.getItem(QUIET_KEY) !== '0';
   } catch {
-    return false;
+    return true;
+  }
+})();
+
+let currentPerchEnabled = (() => {
+  try {
+    return typeof window === 'undefined' || window.localStorage.getItem(PERCH_KEY) !== '0';
+  } catch {
+    return true;
   }
 })();
 
 let currentBusyText: string | null = null;
+
+// 独立松松窗口也要跟随主窗口的安静模式。
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key !== QUIET_KEY) return;
+    currentQuiet = event.newValue !== '0';
+    broadcast({ type: 'quiet', quiet: currentQuiet });
+  });
+}
 
 function broadcast(event: MascotEvent) {
   listeners.forEach((fn) => {
@@ -49,6 +68,22 @@ export function setMascotQuiet(quiet: boolean): void {
     // Ignore storage errors.
   }
   broadcast({ type: 'quiet', quiet: currentQuiet });
+}
+
+export function getMascotPerchEnabled(): boolean {
+  return currentPerchEnabled;
+}
+
+export function setMascotPerchEnabled(enabled: boolean): void {
+  currentPerchEnabled = Boolean(enabled);
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(PERCH_KEY, currentPerchEnabled ? '1' : '0');
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  broadcast({ type: 'perch', enabled: currentPerchEnabled });
 }
 
 export function getMascotBusyText(): string | null {

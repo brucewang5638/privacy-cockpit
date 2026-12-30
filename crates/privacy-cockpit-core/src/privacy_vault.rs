@@ -123,6 +123,35 @@ fn backup_path_for(target: &Path) -> PathBuf {
     target.with_file_name(format!("{name}.bak"))
 }
 
+/// Safely replace `target` atomically WITHOUT creating a sidecar `.bak` file next to it.
+/// Used for managed user configs & project files whose backups live strictly in
+/// the controlled `app_privacy_dir/backups/` directory with explicit manifest tracking.
+pub fn atomic_write_bytes_no_bak(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create dir {}: {e}", parent.display()))?;
+    }
+    let mut last_err = String::new();
+    for attempt in 0..5 {
+        match crate::atomic_io::write_bytes_atomic(target, bytes) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last_err = err;
+                let retryable = last_err.contains("Permission denied")
+                    || last_err.contains("Access is denied")
+                    || last_err.contains("os error 5")
+                    || last_err.contains("os error 32")
+                    || last_err.contains("sharing violation");
+                if !retryable || attempt == 4 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20 * (attempt + 1) as u64));
+            }
+        }
+    }
+    Err(last_err)
+}
+
 /// Safely replace `target` without ever deleting the existing file first.
 /// Reuses `atomic_write::write_bytes_atomic` (per-path mutex, fsynced temp file,
 /// direct atomic rename), keeps a rolling `.bak` of the previous non-empty file,

@@ -1,11 +1,15 @@
+import { displayError } from '../../utils/displayError';
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   Check,
-  Download,
+  ExternalLink,
+  Fingerprint,
+  Flame,
+  Globe,
   Play,
   RefreshCw,
-  ShieldCheck,
   Tag,
   Trash2,
   X,
@@ -16,6 +20,11 @@ import type {
   AccountSyncStatus,
   UnifiedVaultAccount,
 } from '../../services/vault/vaultTypes';
+import type {
+  AccountFingerprintSummary,
+  AccountNetworkSummary,
+} from '../../services/vault/vaultAccountPrivacySummary';
+import { platformPlanBadgeClasses } from '../../presentation/platformPlanBadge';
 
 const AUTH_LABELS: Record<AccountAuthStatus, { text: string; cls: string }> = {
   ok: { text: '认证正常', cls: 'is-ok' },
@@ -51,8 +60,16 @@ interface AccountDetailDrawerProps {
   onRefresh: (account: UnifiedVaultAccount) => void;
   onRefreshSubscription: (account: UnifiedVaultAccount) => void;
   onOpenPrivacy: (account: UnifiedVaultAccount) => void;
-  onExportSafe: (account: UnifiedVaultAccount) => void;
+  onOpenNetwork?: (account: UnifiedVaultAccount) => void;
+  onOpenFingerprint?: (account: UnifiedVaultAccount) => void;
+  networkSummary?: AccountNetworkSummary;
+  fingerprintSummary?: AccountFingerprintSummary;
+  onOpenBackupSettings?: () => void;
+  onWarmup?: (account: UnifiedVaultAccount) => void;
+  warmingUp?: boolean;
+  maskText?: (value: string) => string;
   onDelete: (account: UnifiedVaultAccount) => void;
+  onReauthorize?: (account: UnifiedVaultAccount) => void;
   onSaveTags: (account: UnifiedVaultAccount, tags: string[]) => Promise<void>;
   onSaveNote: (account: UnifiedVaultAccount, note: string) => Promise<void>;
 }
@@ -64,8 +81,16 @@ export function AccountDetailDrawer({
   onRefresh,
   onRefreshSubscription,
   onOpenPrivacy,
-  onExportSafe,
+  onOpenNetwork,
+  onOpenFingerprint,
+  networkSummary,
+  fingerprintSummary,
+  onOpenBackupSettings,
+  onWarmup,
+  warmingUp = false,
+  maskText,
   onDelete,
+  onReauthorize,
   onSaveTags,
   onSaveNote,
 }: AccountDetailDrawerProps) {
@@ -73,12 +98,14 @@ export function AccountDetailDrawer({
   const [noteDraft, setNoteDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [emailRevealed, setEmailRevealed] = useState(false);
 
   useEffect(() => {
     if (!account) return;
     setTagsDraft(account.extras.tags.join(', '));
     setNoteDraft(account.extras.note);
     setMsg(null);
+    setEmailRevealed(false);
   }, [account]);
 
   if (!account) return null;
@@ -103,32 +130,48 @@ export function AccountDetailDrawer({
       await Promise.all(tasks);
       setMsg('已保存标签与备注。');
     } catch (err) {
-      setMsg(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+      setMsg(`保存失败：${displayError(err)}`);
     } finally {
       setSaving(false);
     }
   };
 
+  const displayLabel = emailRevealed || !maskText ? account.label : maskText(account.label);
+
   return (
     <div
-      className="ss-vault-backdrop"
+      className="dt-modal-backdrop"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <aside className="ss-acc-drawer" role="dialog" aria-modal="true" aria-label="账号详情">
-        <header className="ss-acc-drawer-head">
+      <aside className="dt-drawer-panel ss-acc-drawer" role="dialog" aria-modal="true" aria-label="账号详情">
+        <header className="dt-drawer-head ss-acc-drawer-head">
           <div>
-            <strong>{account.label}</strong>
+            <button
+              type="button"
+              className="ss-drawer-email-btn"
+              title={emailRevealed ? '点击隐藏邮箱' : '点击显示完整邮箱'}
+              onClick={() => setEmailRevealed((v) => !v)}
+            >
+              <strong>{displayLabel}</strong>
+            </button>
             <div className="ss-acc-drawer-sub">
               <span>{account.capabilities.label}</span>
-              {account.planBadge && <span className="ss-acc-pill is-plan">{account.planBadge}</span>}
+              {account.planBadge && (
+                <span
+                  className={`ss-acc-plan-badge ${platformPlanBadgeClasses(account.platformId, account.planClass || 'unknown')}`}
+                  title={account.planTitle || account.planBadge}
+                >
+                  {account.planBadge}
+                </span>
+              )}
               {account.active && <span className="ss-acc-pill is-ok">当前使用中</span>}
             </div>
           </div>
           <button
             type="button"
-            className="ss-drawer-close"
+            className="dt-btn-ghost dt-btn-icon"
             onClick={onClose}
             aria-label="关闭详情"
           >
@@ -136,7 +179,7 @@ export function AccountDetailDrawer({
           </button>
         </header>
 
-        <div className="ss-acc-drawer-body">
+        <div className="dt-drawer-body ss-acc-drawer-body">
           {/* 3 Independent Status Axes */}
           <section className="ss-drawer-sec">
             <h3 className="ss-drawer-title">三维独立状态</h3>
@@ -156,6 +199,55 @@ export function AccountDetailDrawer({
             </div>
           </section>
 
+          {/* Network Egress & Device Fingerprint Readable Config */}
+          {(networkSummary || fingerprintSummary) && (
+            <section className="ss-drawer-sec">
+              <h3 className="ss-drawer-title">网络出口与设备指纹</h3>
+              <div className="ss-drawer-privacy-grid">
+                {networkSummary && (
+                  <div className="ss-drawer-privacy-row">
+                    <div className="ss-drawer-privacy-info">
+                      <span className="ss-drawer-privacy-head">
+                        <Globe size={12} aria-hidden="true" />
+                        <strong>{networkSummary.shortText}</strong>
+                      </span>
+                      <span className="ss-drawer-privacy-desc">{networkSummary.detailText}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="dt-btn"
+                      onClick={() => (onOpenNetwork ? onOpenNetwork(account) : onOpenPrivacy(account))}
+                    >
+                      去配置
+                    </button>
+                  </div>
+                )}
+                {fingerprintSummary && (
+                  <div className="ss-drawer-privacy-row">
+                    <div className="ss-drawer-privacy-info">
+                      <span className="ss-drawer-privacy-head">
+                        <Fingerprint size={12} aria-hidden="true" />
+                        <strong>{fingerprintSummary.shortText}</strong>
+                      </span>
+                      <span className="ss-drawer-privacy-desc">{fingerprintSummary.detailText}</span>
+                    </div>
+                    {fingerprintSummary.supported && (
+                      <button
+                        type="button"
+                        className="dt-btn"
+                        onClick={() =>
+                          onOpenFingerprint ? onOpenFingerprint(account) : onOpenPrivacy(account)
+                        }
+                      >
+                        去配置
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
           {/* Persistent Alerts */}
           {account.alerts.length > 0 && (
             <section className="ss-drawer-sec">
@@ -166,7 +258,13 @@ export function AccountDetailDrawer({
                     <AlertTriangle size={13} aria-hidden="true" />
                     <div>
                       <strong>{al.label}</strong>
-                      {al.detail && <div className="ss-drawer-alert-detail">{al.detail}</div>}
+                      {al.detail && (
+                        <div className="ss-drawer-alert-detail">
+                          {al.key === 'quota_error' && !/[\u3400-\u9fff]/.test(al.detail)
+                            ? displayError(al.detail)
+                            : al.detail}
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -301,34 +399,97 @@ export function AccountDetailDrawer({
               {account.provenance.lastError && (
                 <div className="ss-drawer-dl-row">
                   <dt>最近异常</dt>
-                  <dd className="is-err">{account.provenance.lastError}</dd>
+                  <dd className="is-err">{displayError(account.provenance.lastError)}</dd>
                 </div>
               )}
             </dl>
           </section>
         </div>
 
-        <footer className="ss-acc-drawer-foot">
-          {!account.active && (
-            <button type="button" className="dt-btn-primary" onClick={() => onSwitch(account)}>
+        <footer className="dt-drawer-foot ss-acc-drawer-foot">
+          {onReauthorize &&
+            account.capabilities.supportsOAuth &&
+            (account.authStatus === 'pending_oauth' ||
+              account.authStatus === 'reauth_required' ||
+              account.authStatus === 'verification_required' ||
+              account.syncStatus === 'error') && (
+              <button
+                type="button"
+                className={
+                  account.authStatus === 'pending_oauth' ||
+                  account.authStatus === 'reauth_required' ||
+                  account.authStatus === 'verification_required'
+                    ? 'dt-btn-primary'
+                    : 'dt-btn'
+                }
+                onClick={() => onReauthorize(account)}
+              >
+                <ExternalLink size={12} />{' '}
+                {account.authStatus === 'pending_oauth' ? '去授权登录' : '重新授权'}
+              </button>
+            )}
+          {!account.active && account.authStatus !== 'pending_oauth' && (
+            <button
+              type="button"
+              className={
+                onReauthorize &&
+                (account.authStatus === 'reauth_required' ||
+                  account.authStatus === 'verification_required')
+                  ? 'dt-btn'
+                  : 'dt-btn-primary'
+              }
+              onClick={() => onSwitch(account)}
+            >
               <Play size={12} /> 切换为当前
             </button>
           )}
           <button type="button" className="dt-btn" onClick={() => onRefresh(account)}>
             <RefreshCw size={12} /> 刷新额度
           </button>
+          {onWarmup &&
+            account.authStatus !== 'pending_oauth' &&
+            account.authStatus !== 'reauth_required' &&
+            account.authStatus !== 'banned' &&
+            account.authStatus !== 'disabled' && (
+              <button
+                type="button"
+                className="dt-btn"
+                disabled={warmingUp}
+                onClick={() => onWarmup(account)}
+              >
+                <Flame size={12} /> {warmingUp ? '预热中…' : '手动预热'}
+              </button>
+            )}
           {account.capabilities.supportsSubscriptionRefresh && (
             <button type="button" className="dt-btn" onClick={() => onRefreshSubscription(account)}>
               刷新订阅
             </button>
           )}
-          <button type="button" className="dt-btn" onClick={() => onOpenPrivacy(account)}>
-            <ShieldCheck size={12} /> 网络隐私
+          <button
+            type="button"
+            className="dt-btn"
+            onClick={() => (onOpenNetwork ? onOpenNetwork(account) : onOpenPrivacy(account))}
+          >
+            <Globe size={12} /> 网络出口
           </button>
-          <button type="button" className="dt-btn" onClick={() => onExportSafe(account)}>
-            <Download size={12} /> 安全导出
-          </button>
-          <button type="button" className="dt-btn ss-btn-danger" onClick={() => onDelete(account)}>
+          {fingerprintSummary?.supported !== false && onOpenFingerprint && (
+            <button type="button" className="dt-btn" onClick={() => onOpenFingerprint(account)}>
+              <Fingerprint size={12} /> 设备指纹
+            </button>
+          )}
+          {onOpenBackupSettings && (
+            <button
+              type="button"
+              className="dt-btn"
+              onClick={() => {
+                onClose();
+                onOpenBackupSettings();
+              }}
+            >
+              <Archive size={12} /> 导出
+            </button>
+          )}
+          <button type="button" className="dt-btn dt-danger" onClick={() => onDelete(account)}>
             <Trash2 size={12} /> 删除
           </button>
         </footer>

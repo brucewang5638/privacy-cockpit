@@ -235,7 +235,7 @@ export function PlatformOverviewTabsHeader<T extends string = PlatformOverviewTa
     [switchablePlatforms, currentGroup, t],
   );
   const tabOrder: readonly string[] = tabs?.length ? tabs
-    : platform === 'codex' || platform === 'claude' ? ['overview', 'instances'] : providerOverviewTabs(platform);
+    : platform === 'codex' || platform === 'claude' ? ['overview'] : providerOverviewTabs(platform);
   const tabLabels: Record<string, TabSpec> = {
     overview: {
       key: 'overview',

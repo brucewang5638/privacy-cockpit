@@ -8,6 +8,9 @@ import {
 } from './workbenchModel';
 import type { UnifiedVaultAccount } from '../services/vault/vaultTypes';
 import type { PrivacyAuditReport } from '../services/privacyShieldService';
+import { buildOverviewInput, privacySummary, type PrivacyEvidence } from '../services/privacyOverview';
+import { createPrivacyOverviewStore } from '../stores/usePrivacyOverviewStore';
+import { adaptGenericAccount } from '../services/vault/platformAdapters';
 
 function makeAccount(overrides: Partial<UnifiedVaultAccount> = {}): UnifiedVaultAccount {
   return {
@@ -90,16 +93,31 @@ function makeReport(overrides: Partial<PrivacyAuditReport> = {}): PrivacyAuditRe
   };
 }
 
+function makePrivacy(changes: Partial<PrivacyEvidence> = {}, scope: 'all' | 'codex' | 'claude_manager' = 'all') {
+  const evidence: PrivacyEvidence = {
+    report: makeReport(),
+    hookHealth: {
+      scriptInstalled: true, codexHookRegistered: true, codexClientVerifiedAt: 100,
+      claudeHookRegistered: false, claudeFailClosed: false, definitionChanged: false,
+      codexTrustStatus: 'client_verified', detail: '',
+    },
+    mcpAudit: {
+      scannedAt: 100, scannedConfigs: ['example'], totalServers: 0, highRiskCount: 0,
+      mediumRiskCount: 0, servers: [], summary: '',
+    },
+    operations: [], fileVerify: null, lastObserve: null, hookTestEval: null,
+    checking: false, checkFailed: false, ...changes,
+  };
+  return privacySummary(evidence, buildOverviewInput(evidence, scope, [], {}));
+}
+
 function baseInput(overrides: Partial<WorkbenchModelInput> = {}): WorkbenchModelInput {
   return {
     tauriLive: true,
     loading: false,
     accounts: [],
     providersCount: 0,
-    report: makeReport(),
-    proxyEnabled: false,
-    proxyUrl: '',
-    privacyProfiles: {},
+    privacy: makePrivacy(),
     extensionCoverage: {
       loading: false,
       mcpTotal: 0,
@@ -110,6 +128,40 @@ function baseInput(overrides: Partial<WorkbenchModelInput> = {}): WorkbenchModel
     ...overrides,
   };
 }
+
+test('工作台只把身份、额度和同步结果均已确认的账号计为可用', () => {
+  for (const state of [
+    { authStatus: 'unknown' }, { authStatus: 'pending_oauth' }, { resourceStatus: 'unknown' },
+    { syncStatus: 'never' }, { syncStatus: 'stale' }, { syncStatus: 'syncing' }, { syncStatus: 'error' },
+  ] as const) {
+    const model = buildWorkbenchModel(baseInput({ accounts: [
+      makeAccount({ ...state, active: true }), makeAccount({ id: 'backup', resourceStatus: 'low' }),
+    ] }));
+    assert.equal(model.cards[0].value, '1 / 2 可用');
+    assert.match(model.cards[0].sub, /1 个待确认/);
+    assert.equal(model.cards[0].tone, 'warning');
+    assert.doesNotMatch(model.activeAccountSummary ?? '', /76%/);
+    assert.ok(model.attentions.some(item => item.id.startsWith('unconfirmed-')));
+  }
+});
+
+test('首页必须沿用隐私详情的范围、结论和风险级别，不能用环境变量推断安全', () => {
+  const model = buildWorkbenchModel(baseInput({
+    accounts: [makeAccount({ active: true })],
+    privacy: {
+      scope: 'codex', workspace: 'demo', scannedAt: 1234567890,
+      conclusion: {
+        headline: '配置未能读取', detail: '重新检查', primaryAction: 'rescan',
+        primaryLabel: '重新检查', pillLabel: '检查不全', pillTone: 'warning', rows: [],
+      },
+    },
+  }));
+  assert.equal(model.cards[1].value, '检查不全');
+  assert.equal(model.cards[1].tone, 'warning');
+  assert.match(model.cards[1].sub, /codex.*demo/);
+  assert.ok(model.attentions.some(item => item.title === '配置未能读取'));
+  assert.doesNotMatch(model.squirrelMessage, /基础隐私防护正常|当前直连|走代理/);
+});
 
 test('empty accounts selects 添加账号 primary action and onboarding squirrel sentence', () => {
   const m = buildWorkbenchModel(baseInput());
@@ -123,7 +175,7 @@ test('browser preview never shows safe green tones on cards', () => {
   const m = buildWorkbenchModel(
     baseInput({
       tauriLive: false,
-      report: makeReport({ backendConnected: false }),
+      privacy: makePrivacy({ report: makeReport({ backendConnected: false }) }),
     }),
   );
   assert.equal(m.cards[0].value, '未验证（预览）');
@@ -157,43 +209,26 @@ test('all healthy state hides attention section and uses 重新检查 secondary 
   assert.equal(m.primaryAction.kind, 'refresh');
   assert.equal(m.primaryAction.emphasis, 'secondary');
   assert.equal(m.cards[0].value, '1 / 1 可用');
-  assert.equal(m.cards[1].value, '基础已加固');
-  assert.equal(m.cards[2].value, '5 / 5 已装配');
+  assert.equal(m.cards[1].value, '用户已确认');
+  assert.match(m.cards[1].sub, /项目未检查/);
+  assert.equal(m.cards[2].value, '5 / 5 已添加');
   assert.match(m.activeAccountSummary ?? '', /codex · dev@example\.com/);
 });
 
 test('exception-first list prioritizes danger > warning > info and caps at 4 items', () => {
-  const report = makeReport({
-    workspace: {
-      workspacePath: 'C:\\Users\\alice\\proj',
-      osUsername: 'alice',
-      exposesUsernameInPath: true,
-      gitRemoteUrls: [],
-      gitRemoteHasRisk: false,
-      sensitiveFilesFound: ['.env'],
-      hasGitignore: true,
-      hasCodexignore: false,
-    },
-    environment: {
-      os: 'windows',
-      arch: 'x86_64',
-      shell: 'pwsh',
-      doNotTrack: false,
-      otelDisabled: false,
-      disableTelemetry: false,
-      sensitiveEnvKeyCount: 0,
-      antiprobeRulesInstalled: false,
-      antiprobeRulesPath: '',
+  const privacy = makePrivacy({
+    mcpAudit: {
+      scannedAt: 100, scannedConfigs: ['example'], totalServers: 2, highRiskCount: 2,
+      mediumRiskCount: 0, servers: [], summary: '',
     },
   });
   const m = buildWorkbenchModel(
     baseInput({
-      report,
-      proxyEnabled: true,
-      proxyUrl: 'http://127.0.0.1:7890',
+      privacy,
       accounts: [
         makeAccount({ id: 'a1', authStatus: 'reauth_required', active: true }),
         makeAccount({ id: 'a2', resourceStatus: 'exhausted', quotaPct: 0 }),
+        makeAccount({ id: 'a4', syncStatus: 'error' }),
         makeAccount({
           id: 'a3',
           extras: { tags: [], note: '', detailFields: [], subscriptionRemainingDays: 3 },
@@ -205,9 +240,9 @@ test('exception-first list prioritizes danger > warning > info and caps at 4 ite
   assert.ok(m.totalAttentionCount >= 5);
   assert.equal(m.attentions[0].severity, 'danger');
   assert.equal(m.attentions[1].severity, 'danger');
-  assert.equal(m.primaryAction.kind, 'one_click_protect');
-  assert.equal(m.primaryAction.label, '预览防护改动');
-  assert.equal(m.cards[0].value, '1 / 3 可用');
+  assert.equal(m.primaryAction.kind, 'open_privacy');
+  assert.equal(m.cards[1].value, '2 项高风险');
+  assert.equal(m.cards[0].value, '1 / 4 可用');
   assert.equal(m.cards[0].tone, 'risk');
 });
 
@@ -215,14 +250,12 @@ test('unverified proxy prevents privacy card from claiming safe status', () => {
   const m = buildWorkbenchModel(
     baseInput({
       accounts: [makeAccount({ active: true })],
-      proxyEnabled: true,
-      proxyUrl: 'http://127.0.0.1:7890',
-      privacyProfiles: {},
+      privacy: makePrivacy({ report: makeReport({ proxyEnabled: true }) }),
     }),
   );
   assert.equal(m.cards[1].value, '代理待验证');
   assert.equal(m.cards[1].tone, 'warning');
-  assert.ok(m.attentions.some((a) => a.id === 'proxy-unverified'));
+  assert.ok(m.attentions.some((a) => a.id === 'privacy-overview' && a.title.includes('代理')));
 });
 
 test('unusable active account switches primary button to 切换可用账号 when privacy is clean', () => {
@@ -237,6 +270,60 @@ test('unusable active account switches primary button to 切换可用账号 when
   assert.equal(m.primaryAction.kind, 'switch_account');
   assert.equal(m.primaryAction.label, '切换可用账号');
   assert.equal(m.primaryAction.platformId, 'claude_manager');
+});
+
+test('真实 Codex 适配器保留同步异常，工作台不能将其计为健康账号', () => {
+  const acc = adaptGenericAccount('codex', {
+    id: 'test', email: 'user@example.invalid', quota_error: { message: 'timeout' },
+  }, 'test');
+  assert.ok(acc);
+  const { cards, squirrelMessage } = buildWorkbenchModel(baseInput({ accounts: [acc] }));
+  assert.equal(cards[0].value, '0 / 1 可用');
+  assert.match(cards[0].sub, /待确认/);
+  assert.doesNotMatch(squirrelMessage, /全部账号状态正常/);
+});
+
+test('同一份证据切换客户端后不能沿用 Codex 验证结果，待配置时只预览', () => {
+  const codex = makePrivacy({}, 'codex');
+  const claude = makePrivacy({}, 'claude_manager');
+  assert.equal(codex.conclusion.pillLabel, '用户已确认');
+  assert.equal(claude.conclusion.pillLabel, '待配置');
+  const model = buildWorkbenchModel(baseInput({ privacy: claude, accounts: [makeAccount()] }));
+  assert.equal(model.primaryAction.kind, 'one_click_protect');
+  assert.equal(model.primaryAction.label, '预览防护改动');
+  assert.equal(model.cards[1].value, claude.conclusion.pillLabel);
+});
+
+test('项目文件检查失败、MCP 未读取或检查请求失败时同一结论不显示绿色', () => {
+  const report = makeReport();
+  report.workspace.workspaceSelected = true;
+  for (const privacy of [makePrivacy({ report }), makePrivacy({ mcpAudit: null }),
+    makePrivacy({ checkFailed: true }), makePrivacy({ checking: true })]) {
+    const model = buildWorkbenchModel(baseInput({ privacy }));
+    assert.equal(model.cards[1].value, privacy.conclusion.pillLabel);
+    assert.notEqual(model.cards[1].tone, 'safe');
+  }
+});
+
+test('新项目检查优先，重查沿用项目，失败撤销上次结论', async () => {
+  let resolveOld!: (report: PrivacyAuditReport) => void;
+  const old = new Promise<PrivacyAuditReport>((resolve) => { resolveOld = resolve; });
+  const calls: Array<string | undefined> = [];
+  const store = createPrivacyOverviewStore(async (workspace) => {
+    calls.push(workspace);
+    if (workspace === 'a') return old;
+    if (calls.length > 2) throw new Error('offline');
+    return makeReport({ backendConnected: false, scannedAt: 2 });
+  });
+  const first = store.getState().refresh('a');
+  await store.getState().refresh('b');
+  resolveOld(makeReport({ backendConnected: false, scannedAt: 1 }));
+  await first;
+  assert.equal(store.getState().report?.scannedAt, 2);
+  await assert.rejects(store.getState().refresh(), /offline/);
+  assert.deepEqual(calls, ['a', 'b', 'b']);
+  assert.equal(store.getState().report, null);
+  assert.equal(store.getState().checkFailed, true);
 });
 
 test('SongsongHomePage has no dangling protecting reference and exports default workbench component', () => {

@@ -143,7 +143,7 @@ export function CodexProfileUsageTotal({ lang }: { lang: string }) {
                   ? result.value == null
                     ? t('codex.sessionUsage.comparison.unavailable')
                     : <TokenAmount value={result.value} lang={lang} compactDecimals={2} />
-                  : '—'}
+                  : '未知'}
           </div>
         )}
       </div>
@@ -235,9 +235,9 @@ function UsageBreakdownTable({
                 <td title={row.key || row.label}>
                   {onSelect ? (
                     <button type="button" className="btn codex-session-usage__row-button" onClick={() => onSelect(row)}>
-                      <span>{row.label || row.key || '—'}</span><ChevronRight size={14} aria-hidden="true" />
+                      <span>{row.label || row.key || '未知'}</span><ChevronRight size={14} aria-hidden="true" />
                     </button>
-                  ) : row.label || row.key || '—'}
+                  ) : row.label || row.key || '未知'}
                 </td>
                 <td>
                   <TokenAmount value={row.inputTokens} lang={lang} />
@@ -253,7 +253,7 @@ function UsageBreakdownTable({
                 </td>
                 <td>{formatSessionUsageCount(row.requestCount)}</td>
                 {showEstimatedCost ? <td title={row.estimatedCostUsd == null ? t(`${ANALYSIS}.noModelPricing`) : undefined}>
-                  {row.estimatedCostUsd == null ? '—' : formatSessionUsageCostUsd(row.estimatedCostUsd)}
+                  {row.estimatedCostUsd == null ? '未知' : formatSessionUsageCostUsd(row.estimatedCostUsd)}
                 </td> : null}
               </tr>
             ))
@@ -909,16 +909,16 @@ export function CodexSessionUsagePanel({
         <dl className="codex-session-usage__metrics">
           <div>
             <dt>{t('codex.sessionUsage.cards.total')}</dt>
-            <dd>{totals ? <TokenAmount value={totals.totalTokens} lang={lang} compactDecimals={2} /> : '—'}</dd>
+            <dd>{totals ? <TokenAmount value={totals.totalTokens} lang={lang} compactDecimals={2} /> : '未知'}</dd>
           </div>
           <div>
             <dt>{t('codex.sessionUsage.cards.requests')}</dt>
-            <dd>{totals ? formatSessionUsageCount(totals.requestCount) : '—'}</dd>
+            <dd>{totals ? formatSessionUsageCount(totals.requestCount) : '未知'}</dd>
           </div>
           <div>
             <dt>{t(`${ANALYSIS}.referenceCost`)}</dt>
             <dd title={t(totals && costText == null ? resolveUnpricedSessionUsageTitleKey(report) : `${ANALYSIS}.costHelp`)}>
-              {costText ?? '—'}
+              {costText ?? '未知'}
             </dd>
           </div>
           {([
@@ -928,7 +928,7 @@ export function CodexSessionUsagePanel({
           ] as const).map(([label, value]) => (
             <div key={label}>
               <dt title={t(label)}>{t(label)}</dt>
-              <dd>{value != null ? <TokenAmount value={value} lang={lang} /> : '—'}</dd>
+              <dd>{value != null ? <TokenAmount value={value} lang={lang} /> : '未知'}</dd>
             </div>
           ))}
         </dl>

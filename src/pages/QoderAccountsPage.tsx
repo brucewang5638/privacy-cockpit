@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { AccountRemovalDialog } from '../components/platform/AccountRemovalDialog';
 import { DialogFrame } from '../components/DialogFrame';
 import { qoderQuotaDisplay } from '../presentation/qoderQuota';
@@ -65,7 +66,6 @@ import {
   PlatformOverviewTab,
   PlatformOverviewTabsHeader,
 } from '../components/platform/PlatformOverviewTabsHeader';
-import { QoderInstancesContent } from './QoderInstancesPage';
 import { useQoderAccountStore } from '../stores/useQoderAccountStore';
 import * as qoderService from '../services/qoderService';
 import * as qoderCnService from '../services/qoderCnService';
@@ -920,7 +920,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
         setAddMessage(t('accounts.importJsonSuccess', 'JSON 导入成功'));
       } catch (error) {
         setAddStatus('error');
-        setAddMessage(t('accounts.importJsonFailed', 'JSON 导入失败：{{error}}', { error: String(error) }));
+        setAddMessage(t('accounts.importJsonFailed', 'JSON 导入失败：{{error}}', { error: displayError(error) }));
       }
     },
     [addStatus, store, t, region],
@@ -1723,7 +1723,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
       <PlatformOverviewTabsHeader platform={platformId} active={activeTab} onTabChange={setActiveTab} tabs={region === 'cn' ? ['overview'] : undefined} />
 
       {activeTab === 'instances' ? (
-        region === 'global' ? <QoderInstancesContent accountsForSelect={regionAccounts} /> : <div className="ghcp-flow-notice">{t('qoder.cn.instancesUnsupported', '国内版桌面端与 CLI 支持默认客户端账号切换，当前暂不支持应用多开。')}</div>
+        <div className="ghcp-flow-notice">{t('instances.archivedNotice', '应用多开（独立实例启动）已归档至 bak/isolated-instances/。')}</div>
       ) : (
         <>
           <div className={`ghcp-flow-notice ${isFlowNoticeCollapsed ? 'collapsed' : ''}`} role="note" aria-live="polite">

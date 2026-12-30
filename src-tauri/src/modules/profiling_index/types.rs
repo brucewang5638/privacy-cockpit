@@ -6,8 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const INDEX_SCHEMA_VERSION: u32 = 2;
-pub const METRIC_VERSION: u32 = 2;
+pub const INDEX_SCHEMA_VERSION: u32 = 3;
+pub const METRIC_VERSION: u32 = 3;
 /// Idle gap above which an active span splits (15 minutes).
 pub const IDLE_GAP_THRESHOLD_MS: i64 = 15 * 60 * 1000;
 /// Window inside which repeated reads of the same hashed file path are flagged (5 minutes).
@@ -301,6 +301,12 @@ pub enum NormalizedEvent {
         outcome: ToolOutcome,
         dedup_key: Option<String>,
     },
+    /// Optional marker emitted by Antigravity when a PLANNER_RESPONSE spawns >1 concurrent tool calls
+    /// without call IDs so FIFO matching can flag ambiguity explicitly.
+    #[allow(dead_code)]
+    ToolBatchMarker {
+        count: usize,
+    },
     UserAbort {
         timestamp_ms: i64,
         dedup_key: Option<String>,
@@ -322,6 +328,10 @@ pub struct ProfilingQueryRequest {
     pub project: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub start_day: Option<String>,
+    #[serde(default)]
+    pub end_day: Option<String>,
 }
 
 fn default_agent_all() -> String {
@@ -516,8 +526,10 @@ pub struct SessionSummaryRow {
     pub session_id: String,
     pub title_redacted: String,
     pub primary_project: Option<String>,
+    pub matched_project: Option<String>,
     pub project_trust: ProjectTrust,
     pub primary_model: Option<String>,
+    pub matched_model: Option<String>,
     pub started_at_ms: Option<i64>,
     pub ended_at_ms: Option<i64>,
     pub active_duration_ms: u64,
@@ -531,6 +543,8 @@ pub struct SessionSummaryRow {
     pub lifetime_total_tokens: u64,
     pub lifetime_turns: u64,
     pub is_cross_window: bool,
+    pub is_filtered_subset: bool,
+    pub is_child_thread: bool,
     pub cache_hit_pct: f64,
     pub estimated_usd: f64,
     pub data_fidelity: DataFidelity,
@@ -557,6 +571,8 @@ pub struct DiagnosticRow {
 pub struct WindowAggregates {
     pub active_days: AnnotatedMetric<u64>,
     pub sessions: AnnotatedMetric<u64>,
+    pub main_sessions: AnnotatedMetric<u64>,
+    pub child_sessions: AnnotatedMetric<u64>,
     pub prompts: AnnotatedMetric<u64>,
     pub turns: AnnotatedMetric<u64>,
     pub total_tokens: AnnotatedMetric<u64>,
@@ -578,6 +594,7 @@ pub struct WindowAggregates {
     pub tool_succeeded: AnnotatedMetric<u64>,
     pub tool_errors: AnnotatedMetric<u64>,
     pub tool_unknown: AnnotatedMetric<u64>,
+    pub orphan_tool_results: u64,
     pub tool_outcome_coverage_pct: AnnotatedMetric<f64>,
     pub tool_error_rate_pct: AnnotatedMetric<f64>,
     pub avg_tool_calls_per_prompt: AnnotatedMetric<f64>,

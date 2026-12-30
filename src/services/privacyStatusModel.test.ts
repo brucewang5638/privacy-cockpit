@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   computePrivacyPillStatus,
   evaluateAccountNetworkStatus,
+  evaluateDualSelfTest,
   evaluatePrivacyOverview,
 } from './privacyStatusModel';
 
@@ -164,4 +165,74 @@ test('evaluatePrivacyOverview separates disconnected, self-test vs client verify
   });
   assert.equal(conflict.primaryAction, 'open_history');
   assert.match(conflict.headline, /保留|后来被改过/);
+
+  // Strict Agent isolation: Claude permissions.deny MUST NOT bleed into Codex!
+  const codexNoLeak = evaluatePrivacyOverview({
+    ...base,
+    selectedAgent: 'codex',
+    workspaceSelected: false,
+    claudeDenyConfigured: true,
+  });
+  assert.equal(codexNoLeak.rows[1].statusLabel, '未选项目');
+
+  // Unscanned MCP MUST NEVER turn green "已检查"
+  const unscannedMcp = evaluatePrivacyOverview({
+    ...base,
+    hookClientVerified: true,
+    mcpScanned: false,
+    mcpConfigCount: 0,
+  });
+  assert.equal(unscannedMcp.rows[3].statusLabel, '未检查');
+  assert.equal(unscannedMcp.pillLabel, '检查不全');
+  assert.notEqual(unscannedMcp.pillTone, 'safe');
+
+  // Network conflict routes to open_network (never just rescan)
+  const netConflict = evaluatePrivacyOverview({
+    ...base,
+    networkPolicyConflictCount: 1,
+  });
+  assert.equal(netConflict.primaryAction, 'open_network');
+
+  // File scan truncation marks incomplete
+  const truncatedFile = evaluatePrivacyOverview({
+    ...base,
+    hookClientVerified: true,
+    fileTruncated: true,
+  });
+  assert.equal(truncatedFile.rows[1].statusLabel, '检查不全');
+  assert.equal(truncatedFile.pillLabel, '检查不全');
+});
+
+test('evaluateDualSelfTest rejects timeout, crash, and benign false-positive', () => {
+  const secretBlocked = { blocked: true, timedOut: false, exitCode: 2 };
+
+  // Case 1: Normal pass
+  const pass = evaluateDualSelfTest(secretBlocked, { blocked: false, timedOut: false, exitCode: 0 }, 'block');
+  assert.equal(pass.status, 'passed');
+  assert.equal(pass.passed, true);
+  assert.equal(pass.label, '仅本地自测通过');
+
+  // Case 2: Timeout with null exit code -> MUST NOT pass
+  const timeout = evaluateDualSelfTest(secretBlocked, { blocked: false, timedOut: true, exitCode: null }, 'block');
+  assert.equal(timeout.status, 'timeout');
+  assert.equal(timeout.passed, false);
+
+  // Case 3: Crash exit code 1 -> MUST NOT pass
+  const crash = evaluateDualSelfTest(secretBlocked, { blocked: false, timedOut: false, exitCode: 1 }, 'block');
+  assert.equal(crash.status, 'error');
+  assert.equal(crash.passed, false);
+
+  // Case 4: Benign false positive exit code 2 -> MUST report false_positive
+  const fp = evaluateDualSelfTest(secretBlocked, { blocked: true, timedOut: false, exitCode: 2 }, 'block');
+  assert.equal(fp.status, 'false_positive');
+  assert.equal(fp.passed, false);
+
+  // Case 5: Rule set to warn -> clearly distinguishes allowed under rule
+  const warnRule = evaluateDualSelfTest(
+    { blocked: false, timedOut: false, exitCode: 0 },
+    { blocked: false, timedOut: false, exitCode: 0 },
+    'warn',
+  );
+  assert.equal(warnRule.status, 'passed');
+  assert.equal(warnRule.label, '按当前规则放行');
 });

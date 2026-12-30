@@ -1,8 +1,8 @@
 .close-dialog-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(4px);
+  background: var(--dt-backdrop);
+  backdrop-filter: blur(2px);
   display: flex;
   align-items: safe center;
   justify-content: center;
@@ -16,40 +16,46 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  background: var(--bg-secondary);
-  background-color: var(--bg-secondary);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 28px;
+  background: var(--dt-surface);
+  color: var(--dt-fg);
+  border: 1px solid var(--dt-border-strong);
+  border-radius: var(--dt-dialog-radius);
+  padding: 20px;
   width: 400px;
   max-width: calc(100vw - 40px);
   max-height: calc(100vh - 32px);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
-  animation: slideUp 0.3s ease;
+  box-shadow: var(--dt-shadow-lg);
+  font-family: var(--dt-font);
+  animation: slideUp 0.2s ease;
 }
 
 .close-dialog-x {
   position: absolute;
-  top: 16px;
-  right: 16px;
+  top: 12px;
+  right: 12px;
+  width: var(--dt-control-height);
+  height: var(--dt-control-height);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: none;
   border: none;
-  color: var(--text-muted);
+  color: var(--dt-fg-2);
   cursor: pointer;
-  padding: 4px;
-  border-radius: 6px;
-  transition: all 0.15s ease;
+  padding: 0;
+  border-radius: var(--dt-control-radius);
+  transition: background-color 110ms ease, color 110ms ease;
 }
 
 .close-dialog-x:hover {
-  color: var(--text-primary);
-  background: var(--hover);
+  color: var(--dt-fg);
+  background: var(--dt-hover);
 }
 
 .close-dialog-title {
-  font-size: 18px;
+  font-size: var(--dt-text-lg);
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--dt-fg);
   margin: 0 0 8px 0;
 }
 
@@ -60,51 +66,52 @@
 }
 
 .close-dialog-desc {
-  font-size: 14px;
-  color: var(--text-secondary);
-  margin: 0 0 20px 0;
-  line-height: 1.5;
+  font-size: var(--dt-text-base);
+  color: var(--dt-fg-2);
+  margin: 0 0 16px 0;
+  line-height: var(--dt-leading-normal);
 }
 
 .close-dialog-error {
-  color: var(--danger);
+  color: var(--dt-err);
+  font-size: var(--dt-text-sm);
   overflow-wrap: anywhere;
 }
 
 .close-dialog-options {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .close-option-btn {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 16px;
-  background: var(--hover);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--dt-surface-alt);
+  border: 1px solid var(--dt-border);
+  border-radius: var(--dt-card-radius);
+  font-family: var(--dt-font);
   cursor: pointer;
   text-align: left;
-  transition: all 0.2s ease;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .close-option-btn:hover {
-  background: var(--bg-secondary);
-  border-color: var(--accent);
-  transform: translateY(-1px);
+  background: var(--dt-hover);
+  border-color: var(--dt-accent);
 }
 
 .close-option-btn:disabled {
-  opacity: 0.6;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
 .close-option-btn .option-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--dt-card-radius);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -112,13 +119,13 @@
 }
 
 .close-option-btn.minimize .option-icon {
-  background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 85%, white) 0%, var(--primary) 100%);
-  color: white;
+  background: var(--dt-accent-subtle);
+  color: var(--dt-accent);
 }
 
 .close-option-btn.quit .option-icon {
-  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
-  color: white;
+  background: var(--dt-err-bg);
+  color: var(--dt-err);
 }
 
 .close-option-btn .option-content {
@@ -126,31 +133,25 @@
 }
 
 .close-option-btn .option-title {
-  font-size: 15px;
+  font-size: var(--dt-text-md);
   font-weight: 600;
-  color: var(--text-primary);
-  margin-bottom: 4px;
+  color: var(--dt-fg);
+  margin-bottom: 2px;
 }
 
 .close-option-btn .option-desc {
-  font-size: 13px;
-  color: var(--text-secondary);
+  font-size: var(--dt-text-sm);
+  color: var(--dt-fg-2);
 }
 
 .close-dialog-remember {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 20px;
-  font-size: 13px;
-  color: var(--text-secondary);
+  margin-top: 16px;
+  font-size: var(--dt-text-sm);
+  color: var(--dt-fg-2);
   cursor: pointer;
-}
-
-.close-dialog-remember input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--accent);
 }
 
 @keyframes fadeIn {

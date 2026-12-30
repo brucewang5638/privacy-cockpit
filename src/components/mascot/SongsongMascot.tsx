@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { emit, listen } from '@tauri-apps/api/event';
 import { Volume2, VolumeX } from 'lucide-react';
+import type { Page } from '../../types/navigation';
+import { getAmbientState } from '../../services/songsongAmbient';
+import { isTauriRuntime } from '../../services/privacyShieldService';
+import {
+  buildMascotGreeting,
+  getMascotContextActions,
+  getMascotPageTip,
+  type MascotQuickActionId,
+} from './mascotContext';
 import {
   getMascotBusyText,
   getMascotQuiet,
@@ -15,46 +25,8 @@ import {
 } from './squirrelPlayer';
 import './SongsongMascot.css';
 
-const USAGE_TIPS = [
-  '小技巧：在左侧树上把任意平台拖进「主力 Agent」，它就变成主力啦～',
-  '小技巧：按 Ctrl+K 可以 1 秒直达任意平台、隐私项或设置。',
-  '小技巧：点进「账号库」同一页就能切账号、配 DeepSeek 或本地 Ollama。',
-  '小技巧：「隐私防护」支持全局共用代理，也能点单个 Agent 改专属开关。',
-  '小技巧：「画像用量」点左侧 Agent 展开账号，还能看单个账号的 4 张图表哦。',
-  '小技巧：「技能MCP」旁边的小数字会告诉你每个 Agent 到底装齐没。',
-  '小技巧：右键点右上角「四季 · 昼夜」，不用打开面板就能直接换时段！',
-  '小技巧：我们绝不乱改系统注册表 MachineGuid 和物理网卡 MAC，放心用。',
-  '小技巧：换电脑前去「设置」点一下「导出配置」，就能存成 JSON 备份。',
-  '小技巧：不确定某个词是什么意思？点旁边的「?」就有大白话解释。',
-];
-
-const WARM_LINES = [
-  '嗨，我在这儿陪着你呢，慢慢来不着急～',
-  '今天也很认真呀，记得喝口水歇一歇眼睛。',
-  '不管任务多复杂，我先给你摇摇尾巴加个油！',
-  '你的隐私小秘密，我都帮你仔仔细细盯紧啦。',
-  '累了就换个「春日晨光」或「冬日静夜」，对眼睛温柔点。',
-  '你专心创作和写代码，琐碎账号切换交给我就好。',
-  '今天也要顺顺利利、开开心心的呀！',
-  '随时点我聊聊，我脑袋里还攒着好多小技巧呢～',
-];
-
-const WORKBENCH_IDLE_POOL: Array<[RigClipName, number]> = [
-  ['tail', 4],
-  ['blink', 3],
-  ['nod', 3],
-  ['attention', 2],
-  ['tap', 1],
-];
-
-const RAIL_IDLE_POOL: Array<[RigClipName, number]> = [
-  ['nod', 3],
-  ['blink', 3],
-  ['tail', 3],
-  ['attention', 1],
-];
-
-const CLICK_CLIPS: readonly RigClipName[] = ['tap', 'attention', 'tail', 'nod'];
+const HOVER_COOLDOWN_MS = 2500;
+const HOVER_CLIPS: readonly RigClipName[] = ['tail', 'nod'];
 const CHAR_POP_MS = 130;
 
 function computeSpeechTiming(text: string) {
@@ -67,146 +39,170 @@ function computeSpeechTiming(text: string) {
   return { chars, stepMs, speakMs };
 }
 
-function isEditableFocused(): boolean {
-  const el = document.activeElement;
-  if (!el) return false;
-  const tag = el.tagName;
-  return (
-    tag === 'INPUT' ||
-    tag === 'TEXTAREA' ||
-    tag === 'SELECT' ||
-    (el as HTMLElement).isContentEditable
-  );
-}
-
 interface SongsongMascotProps {
-  variant: 'rail' | 'workbench';
+  variant: 'topbar' | 'workbench' | 'perch-popover';
+  page?: Page;
   size?: number;
   statusHint?: string;
+  anchorRightPx?: number;
+  onQuickAction?: (actionId: MascotQuickActionId) => void;
   onClickAction?: () => void;
 }
 
 export function SongsongMascot({
   variant,
+  page,
   size,
   statusHint,
+  anchorRightPx = 250,
+  onQuickAction,
   onClickAction,
 }: SongsongMascotProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
   const stageHostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<SquirrelPlayerElement | null>(null);
 
   const [bubbleText, setBubbleText] = useState<string>(() =>
-    variant === 'workbench' ? statusHint || WARM_LINES[0] : '',
+    variant === 'workbench' ? statusHint || '' : getMascotBusyText() || '',
   );
-  const [bubbleVisible, setBubbleVisible] = useState<boolean>(variant === 'workbench');
+  const [bubbleVisible, setBubbleVisible] = useState<boolean>(
+    variant === 'workbench' ? Boolean(statusHint) : false,
+  );
+  const [showActions, setShowActions] = useState<boolean>(variant === 'workbench');
   const [speechSeq, setSpeechSeq] = useState(0);
   const [quiet, setQuiet] = useState<boolean>(getMascotQuiet);
   const [isBusy, setIsBusy] = useState<boolean>(() => Boolean(getMascotBusyText()));
 
   const timersRef = useRef<{
-    action?: number;
-    chat?: number;
     speak?: number;
     bubble?: number;
-    greet?: number;
+    pause?: number;
   }>({});
-  const quietUntilRef = useRef(0);
+  const hoverCooldownRef = useRef(0);
   const recentLinesRef = useRef<string[]>([]);
   const quietRef = useRef(quiet);
   const busyRef = useRef(isBusy);
-  const greetedRef = useRef(false);
+  const bubbleVisibleRef = useRef(bubbleVisible);
+  const pageRef = useRef(page);
 
   quietRef.current = quiet;
   busyRef.current = isBusy;
+  bubbleVisibleRef.current = bubbleVisible;
+  pageRef.current = page;
 
-  const clearTimer = useCallback(
-    (key: 'action' | 'chat' | 'speak' | 'bubble' | 'greet') => {
-      const id = timersRef.current[key];
-      if (id !== undefined) {
-        window.clearTimeout(id);
-        timersRef.current[key] = undefined;
-      }
+  const isOverlay = variant === 'topbar' || variant === 'perch-popover';
+
+  const clearTimer = useCallback((key: 'speak' | 'bubble' | 'pause') => {
+    const id = timersRef.current[key];
+    if (id !== undefined) {
+      window.clearTimeout(id);
+      timersRef.current[key] = undefined;
+    }
+  }, []);
+
+  const schedulePauseWhenDone = useCallback(
+    (delayMs: number) => {
+      clearTimer('pause');
+      timersRef.current.pause = window.setTimeout(() => {
+        if (!busyRef.current) {
+          playerRef.current?.setPaused(true);
+        }
+      }, delayMs);
     },
-    [],
+    [clearTimer],
+  );
+
+  const forwardPerchCommand = useCallback(
+    (payload: { type: 'busy' | 'feedback' | 'idle' | 'say'; action?: RigClipName; speakMs?: number }) => {
+      if (variant !== 'perch-popover' || !isTauriRuntime()) return;
+      void emit('mascot-perch:command', payload).catch(() => {});
+    },
+    [variant],
   );
 
   const speak = useCallback(
-    (text: string, opts?: { autoHideMs?: number }) => {
+    (
+      text: string,
+      opts?: { autoHideMs?: number; playClip?: RigClipName; withActions?: boolean; syncPerch?: boolean },
+    ) => {
       if (!text) return;
       clearTimer('speak');
       clearTimer('bubble');
       const { speakMs } = computeSpeechTiming(text);
+      const player = playerRef.current;
+
       setBubbleText(text);
       setBubbleVisible(true);
+      setShowActions(Boolean(opts?.withActions));
       setSpeechSeq((s) => s + 1);
       recentLinesRef.current = [...recentLinesRef.current, text].slice(-4);
-      playerRef.current?.setSpeaking(true);
+
+      if (player) {
+        player.setPaused(false);
+        if (opts?.playClip) {
+          player.playClip(opts.playClip);
+        }
+        player.setSpeaking(true);
+      }
+
+      if (opts?.syncPerch !== false) {
+        forwardPerchCommand({
+          type: 'say',
+          action: opts?.playClip ?? 'tap',
+          speakMs,
+        });
+      }
+
+      const clipMs = opts?.playClip ? RIG_CLIPS[opts.playClip].duration : 0;
       timersRef.current.speak = window.setTimeout(() => {
         playerRef.current?.setSpeaking(false);
       }, speakMs);
-      if (variant === 'rail' || opts?.autoHideMs) {
-        const hold = opts?.autoHideMs ?? speakMs + 3000;
+
+      if (!busyRef.current) {
+        schedulePauseWhenDone(Math.max(speakMs, clipMs) + 120);
+      }
+
+      if (isOverlay || opts?.autoHideMs) {
+        const hold = opts?.autoHideMs ?? (opts?.withActions ? speakMs + 6000 : speakMs + 3200);
         timersRef.current.bubble = window.setTimeout(() => {
-          if (variant === 'rail') setBubbleVisible(false);
+          if (isOverlay && !busyRef.current) {
+            setBubbleVisible(false);
+          }
         }, hold);
       }
     },
-    [clearTimer, variant],
+    [clearTimer, forwardPerchCommand, isOverlay, schedulePauseWhenDone],
   );
 
-  const pickLine = useCallback((mode: 'tip' | 'warm' | 'mix'): string => {
-    const useWarm = mode === 'warm' || (mode === 'mix' && Math.random() < 0.35);
-    const pool = useWarm ? WARM_LINES : USAGE_TIPS;
-    const candidates = pool.filter((line) => !recentLinesRef.current.includes(line));
-    const list = candidates.length > 0 ? candidates : pool;
-    return list[Math.floor(Math.random() * list.length)];
-  }, []);
-
-  const scheduleIdleAction = useCallback(
-    (delayMs?: number) => {
-      clearTimer('action');
-      if (quietRef.current) return;
-      const baseWait =
-        variant === 'workbench'
-          ? Math.round(5500 + Math.random() * 5000)
-          : Math.round(14000 + Math.random() * 10000);
-      const wait = delayMs ?? baseWait;
-      timersRef.current.action = window.setTimeout(() => {
-        if (
-          quietRef.current ||
-          busyRef.current ||
-          document.hidden ||
-          isEditableFocused() ||
-          Date.now() < quietUntilRef.current
-        ) {
-          scheduleIdleAction(4500);
-          return;
-        }
-        const pool = variant === 'workbench' ? WORKBENCH_IDLE_POOL : RAIL_IDLE_POOL;
-        const total = pool.reduce((s, [, w]) => s + w, 0);
-        let roll = Math.random() * total;
-        const picked = pool.find(([, w]) => (roll -= w) < 0)?.[0] ?? 'nod';
-        playerRef.current?.playClip(picked);
-        const nextWait =
-          RIG_CLIPS[picked].duration +
-          (variant === 'workbench'
-            ? Math.round(5500 + Math.random() * 5000)
-            : Math.round(14000 + Math.random() * 10000));
-        scheduleIdleAction(nextWait);
-      }, wait);
+  const greetAndShowCard = useCallback(
+    (opts?: { fromPerch?: boolean }) => {
+      const greeting = buildMascotGreeting(getAmbientState().periodLabel, pageRef.current);
+      if (isOverlay && bubbleVisibleRef.current && !opts?.fromPerch) {
+        const tip = getMascotPageTip(pageRef.current, recentLinesRef.current);
+        const clip = HOVER_CLIPS[Math.floor(Math.random() * HOVER_CLIPS.length)];
+        speak(tip, { playClip: clip, withActions: true, syncPerch: !opts?.fromPerch });
+      } else if (isOverlay && bubbleVisibleRef.current && opts?.fromPerch) {
+        const tip = getMascotPageTip(pageRef.current, recentLinesRef.current);
+        speak(tip, { playClip: 'nod', withActions: true, syncPerch: false });
+      } else {
+        speak(greeting, { playClip: 'tap', withActions: true, syncPerch: !opts?.fromPerch });
+      }
+      onClickAction?.();
     },
-    [clearTimer, variant],
+    [isOverlay, onClickAction, speak],
   );
 
-  // Keep workbench speech synced with the latest live statusHint when idle.
+  // Keep workbench bubble synced with live statusHint while idle.
   useEffect(() => {
     if (variant !== 'workbench' || !statusHint || busyRef.current) return;
     setBubbleText(statusHint);
     setBubbleVisible(true);
+    setShowActions(true);
   }, [statusHint, variant]);
 
-  // Mount <squirrel-player> Web Component once.
+  // Mount <squirrel-player> Web Component for non-popover variants, paused/still by default.
   useEffect(() => {
+    if (variant === 'perch-popover') return;
     registerSquirrelPlayer();
     const host = stageHostRef.current;
     if (!host) return;
@@ -218,107 +214,143 @@ export function SongsongMascot({
     host.appendChild(el);
     playerRef.current = el;
 
-    if (getMascotBusyText()) {
+    if (getMascotBusyText() && !quietRef.current) {
       el.setBaseState('busy');
+      el.setPaused(false);
     } else {
       el.setBaseState('idle');
+      el.setPaused(true);
     }
 
-    if (variant === 'workbench' && !greetedRef.current && !quietRef.current) {
-      greetedRef.current = true;
-      timersRef.current.greet = window.setTimeout(() => {
-        if (quietRef.current || busyRef.current || document.hidden) return;
-        playerRef.current?.playClip('tap');
-        speak(statusHint || WARM_LINES[0]);
-      }, 900);
-    }
-
-    scheduleIdleAction(variant === 'workbench' ? 6000 : 12000);
-    // Keep workbench mascot calm and fact-driven (no unsolicited random chicken soup).
+    const onVisibility = () => {
+      if (document.hidden) {
+        playerRef.current?.setPaused(true);
+      } else if (!quietRef.current && busyRef.current) {
+        playerRef.current?.setPaused(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
-      clearTimer('action');
-      clearTimer('chat');
+      document.removeEventListener('visibilitychange', onVisibility);
       clearTimer('speak');
       clearTimer('bubble');
-      clearTimer('greet');
+      clearTimer('pause');
       host.innerHTML = '';
       playerRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [variant]);
+  }, [clearTimer, variant]);
 
-  // Pause spontaneous actions briefly when user is actively typing/clicking.
+  // Listen for clicks originating from the perched transparent window.
   useEffect(() => {
-    const onActivity = () => {
-      quietUntilRef.current = Date.now() + 3500;
-    };
-    const onVisibility = () => {
-      playerRef.current?.setPaused(document.hidden);
-    };
-    window.addEventListener('keydown', onActivity, { passive: true });
-    window.addEventListener('pointerdown', onActivity, { passive: true });
-    document.addEventListener('visibilitychange', onVisibility);
+    if (variant !== 'perch-popover' || !isTauriRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void listen('mascot-perch:clicked', () => {
+      greetAndShowCard({ fromPerch: true });
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
     return () => {
-      window.removeEventListener('keydown', onActivity);
-      window.removeEventListener('pointerdown', onActivity);
-      document.removeEventListener('visibilitychange', onVisibility);
+      disposed = true;
+      unlisten?.();
     };
-  }, []);
+  }, [greetAndShowCard, variant]);
+
+  // Dismiss overlay popover on outside click or Escape.
+  useEffect(() => {
+    if (!isOverlay || !bubbleVisible) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (hostRef.current && !hostRef.current.contains(e.target as Node)) {
+        setBubbleVisible(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBubbleVisible(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [bubbleVisible, isOverlay]);
 
   // Subscribe to global mascot event bus.
   useEffect(() => {
     return subscribeMascot((event: MascotEvent) => {
       const player = playerRef.current;
       if (event.type === 'quiet') {
+        quietRef.current = event.quiet;
         setQuiet(event.quiet);
-        if (event.quiet) {
-          clearTimer('action');
-          clearTimer('chat');
-          if (variant === 'rail') setBubbleVisible(false);
-        } else {
-          scheduleIdleAction(4000);
-        }
+        if (event.quiet && isOverlay) setBubbleVisible(false);
+        if (!event.quiet) return;
+      }
+      if (event.type === 'perch') {
+        return;
+      }
+      // 安静模式只在主动点击时播放。工作台、顶栏和独立窗口共用此判断。
+      if (quietRef.current) {
+        setIsBusy(false);
+        busyRef.current = false;
+        player?.setBaseState('idle');
+        player?.setSpeaking(false);
+        player?.setPaused(true);
+        forwardPerchCommand({ type: 'idle' });
         return;
       }
       if (event.type === 'busy') {
         setIsBusy(true);
+        busyRef.current = true;
+        clearTimer('pause');
+        player?.setPaused(false);
         player?.setBaseState('busy');
-        if (event.text) speak(event.text);
+        const speakMs = event.text ? computeSpeechTiming(event.text).speakMs : 0;
+        forwardPerchCommand({ type: 'busy', speakMs });
+        if (event.text) speak(event.text, { withActions: false, syncPerch: false });
         return;
       }
       if (event.type === 'idle') {
         setIsBusy(false);
+        busyRef.current = false;
         player?.setBaseState('idle');
+        player?.setSpeaking(false);
+        player?.setPaused(true);
+        forwardPerchCommand({ type: 'idle' });
+        if (isOverlay) {
+          setBubbleVisible(false);
+        }
         return;
       }
       if (event.type === 'feedback') {
         setIsBusy(false);
+        busyRef.current = false;
         player?.setBaseState('idle');
-        player?.playClip(event.action);
-        speak(event.text);
-        scheduleIdleAction(7000);
+        const speakMs = computeSpeechTiming(event.text).speakMs;
+        forwardPerchCommand({ type: 'feedback', action: event.action, speakMs });
+        speak(event.text, { playClip: event.action, withActions: false, syncPerch: false });
         return;
       }
       if (event.type === 'say') {
-        if (event.action) player?.playClip(event.action);
-        speak(event.text);
+        const speakMs = computeSpeechTiming(event.text).speakMs;
+        forwardPerchCommand({ type: 'say', action: event.action ?? 'tap', speakMs });
+        speak(event.text, { playClip: event.action ?? 'tap', withActions: false, syncPerch: false });
       }
     });
-  }, [clearTimer, scheduleIdleAction, speak, variant]);
+  }, [clearTimer, forwardPerchCommand, isOverlay, speak, variant]);
 
-  const handleInteract = (mode: 'tip' | 'warm' | 'mix') => {
-    quietUntilRef.current = Date.now() + 3500;
-    const clip: RigClipName =
-      mode === 'warm'
-        ? Math.random() < 0.5 ? 'nod' : 'tail'
-        : mode === 'tip'
-          ? 'tap'
-          : CLICK_CLIPS[Math.floor(Math.random() * CLICK_CLIPS.length)];
-    playerRef.current?.playClip(clip);
-    speak(pickLine(mode));
-    scheduleIdleAction(variant === 'workbench' ? 7000 : 14000);
-    onClickAction?.();
+  const handleMouseEnter = () => {
+    if (quietRef.current || variant === 'perch-popover' || busyRef.current) return;
+    const now = Date.now();
+    if (now < hoverCooldownRef.current) return;
+    hoverCooldownRef.current = now + HOVER_COOLDOWN_MS;
+    const player = playerRef.current;
+    if (!player) return;
+    const clip = HOVER_CLIPS[Math.floor(Math.random() * HOVER_CLIPS.length)];
+    player.setPaused(false);
+    player.playClip(clip);
+    schedulePauseWhenDone(RIG_CLIPS[clip].duration + 120);
   };
 
   const handleToggleQuiet = (e: React.MouseEvent) => {
@@ -326,8 +358,14 @@ export function SongsongMascot({
     setMascotQuiet(!quiet);
   };
 
+  const handleQuickAction = (actionId: MascotQuickActionId) => {
+    if (isOverlay) setBubbleVisible(false);
+    onQuickAction?.(actionId);
+  };
+
+  const actions = useMemo(() => getMascotContextActions(page), [page]);
   const timing = useMemo(() => computeSpeechTiming(bubbleText), [bubbleText]);
-  const px = size ?? (variant === 'rail' ? 50 : 128);
+  const px = size ?? (variant === 'topbar' ? 56 : 136);
 
   const renderedChars = (
     <span key={speechSeq} className="ss-char-stream">
@@ -343,16 +381,62 @@ export function SongsongMascot({
     </span>
   );
 
-  if (variant === 'rail') {
+  if (variant === 'perch-popover') {
+    if (!bubbleVisible || !bubbleText) return null;
+    const rightPx = Math.max(16, Math.round(anchorRightPx - 140));
     return (
-      <div className={`ss-mascot ss-mascot-rail${isBusy ? ' is-busy' : ''}`}>
+      <div
+        ref={hostRef}
+        className="ss-mascot-perch-popover"
+        style={{ right: rightPx }}
+        role="status"
+        aria-live="polite"
+      >
+        <div className="ss-mascot-popover-head">
+          <span className="ss-mascot-bubble-text">{renderedChars}</span>
+          <button
+            type="button"
+            className="ss-mascot-mute-mini"
+            onClick={handleToggleQuiet}
+            title={quiet ? '开启操作自动提示' : '切换安静模式（仅点击回应）'}
+            aria-label={quiet ? '开启操作自动提示' : '切换安静模式'}
+          >
+            {quiet ? <VolumeX size={11} /> : <Volume2 size={11} />}
+          </button>
+        </div>
+        {showActions && actions.length > 0 && (
+          <div className="ss-wb-chip-row">
+            {actions.map((act) => (
+              <button
+                key={act.id}
+                type="button"
+                className="ss-mascot-chip-btn"
+                onClick={() => handleQuickAction(act.id)}
+              >
+                {act.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (variant === 'topbar') {
+    return (
+      <div
+        ref={hostRef}
+        className={`ss-mascot ss-mascot-topbar${isBusy ? ' is-busy' : ''}`}
+      >
         <button
           type="button"
-          className="ss-mascot-btn"
-          style={{ width: px, height: px }}
-          onClick={() => handleInteract('mix')}
-          title={quiet ? '松松（安静模式）· 点击领小技巧' : '松松助手 · 点击聊一句或领小技巧'}
-          aria-label="松松助手"
+          className="ss-mascot-topbar-btn"
+          style={{ width: px, height: Math.round(px * 0.9) }}
+          onMouseEnter={handleMouseEnter}
+          onClick={() => greetAndShowCard()}
+          title={quiet ? '松松（安静模式）· 点击打招呼' : '松松 · 点击打招呼'}
+          aria-label="松松，点击打招呼"
+          aria-expanded={bubbleVisible}
         >
           <div ref={stageHostRef} className="ss-mascot-stage" />
           {isBusy && <span className="ss-mascot-busy-dot" aria-hidden="true" />}
@@ -360,16 +444,32 @@ export function SongsongMascot({
 
         {bubbleVisible && bubbleText && (
           <div className="ss-mascot-popover" role="status" aria-live="polite">
-            <span className="ss-mascot-bubble-text">{renderedChars}</span>
-            <button
-              type="button"
-              className="ss-mascot-mute-mini"
-              onClick={handleToggleQuiet}
-              title={quiet ? '开启自动互动' : '切换安静模式'}
-              aria-label={quiet ? '开启自动互动' : '切换安静模式'}
-            >
-              {quiet ? <VolumeX size={11} /> : <Volume2 size={11} />}
-            </button>
+            <div className="ss-mascot-popover-head">
+              <span className="ss-mascot-bubble-text">{renderedChars}</span>
+              <button
+                type="button"
+                className="ss-mascot-mute-mini"
+                onClick={handleToggleQuiet}
+                title={quiet ? '开启操作自动提示' : '切换安静模式（仅点击回应）'}
+                aria-label={quiet ? '开启操作自动提示' : '切换安静模式'}
+              >
+                {quiet ? <VolumeX size={11} /> : <Volume2 size={11} />}
+              </button>
+            </div>
+            {showActions && actions.length > 0 && (
+              <div className="ss-wb-chip-row">
+                {actions.map((act) => (
+                  <button
+                    key={act.id}
+                    type="button"
+                    className="ss-mascot-chip-btn"
+                    onClick={() => handleQuickAction(act.id)}
+                  >
+                    {act.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -378,28 +478,42 @@ export function SongsongMascot({
 
   return (
     <div className={`ss-mascot ss-mascot-workbench${isBusy ? ' is-busy' : ''}`}>
-      <button
-        type="button"
-        className="ss-mascot-wb-avatar"
-        style={{ width: px, height: px }}
-        onClick={() => handleInteract('mix')}
-        title="点松松聊一句，每次都有小技巧或暖心话～"
-        aria-label="点击和松松聊天"
-      >
-        <div ref={stageHostRef} className="ss-mascot-stage" />
-      </button>
+      <div className="ss-mascot-wb-perch">
+        <button
+          type="button"
+          className="ss-mascot-wb-avatar"
+          style={{ width: px, height: px }}
+          onMouseEnter={handleMouseEnter}
+          onClick={() => greetAndShowCard()}
+          title="点击和松松打招呼"
+          aria-label="点击和松松打招呼"
+        >
+          <div ref={stageHostRef} className="ss-mascot-stage" />
+        </button>
+        <div className="ss-mascot-wb-ledge" aria-hidden="true" />
+      </div>
 
       <div className="ss-mascot-wb-chat">
         <div className="ss-wb-bubble" role="status" aria-live="polite">
-          {renderedChars}
+          {bubbleText ? renderedChars : '点我和你打个招呼。'}
         </div>
         <div className="ss-wb-chip-row">
+          {actions.map((act) => (
+            <button
+              key={act.id}
+              type="button"
+              className="ss-mascot-chip-btn"
+              onClick={() => handleQuickAction(act.id)}
+            >
+              {act.label}
+            </button>
+          ))}
           <button
             type="button"
             className="ss-mascot-chip-btn"
             aria-pressed={quiet}
             onClick={handleToggleQuiet}
-            title={quiet ? '开启松松自由互动' : '切换安静模式（仅保留点击与状态回应）'}
+            title={quiet ? '开启操作自动提示' : '切换安静模式（仅点击回应）'}
           >
             {quiet ? <VolumeX size={12} /> : <Volume2 size={12} />}
             <span>{quiet ? '安静中' : '互动中'}</span>

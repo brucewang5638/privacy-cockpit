@@ -11,22 +11,22 @@ fn main() {
         return;
     }
     #[cfg(windows)]
-    if let Some(code) = antigravity_cockpit_tools_lib::try_run_antigravity_background_worker() {
+    if let Some(code) = privacy_cockpit_lib::try_run_antigravity_background_worker() {
         std::process::exit(code);
     }
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    if let Some(code) = antigravity_cockpit_tools_lib::try_record_antigravity_ssh_host_key_proof() {
+    if let Some(code) = privacy_cockpit_lib::try_record_antigravity_ssh_host_key_proof() {
         std::process::exit(code);
     }
-    if let Some(code) = antigravity_cockpit_tools_lib::try_run_codebuddy_cli() {
+    if let Some(code) = privacy_cockpit_lib::try_run_codebuddy_cli() {
         std::process::exit(code);
     }
     #[cfg(target_os = "windows")]
-    if let Some(code) = antigravity_cockpit_tools_lib::try_run_codex_package_launcher() {
+    if let Some(code) = privacy_cockpit_lib::try_run_codex_package_launcher() {
         std::process::exit(code);
     }
-    if let Some(code) = antigravity_cockpit_tools_lib::try_run_codex_cli_resume() {
+    if let Some(code) = privacy_cockpit_lib::try_run_codex_cli_resume() {
         std::process::exit(code);
     }
-    antigravity_cockpit_tools_lib::run()
+    privacy_cockpit_lib::run()
 }

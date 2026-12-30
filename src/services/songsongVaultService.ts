@@ -1,6 +1,16 @@
+import { normalizeFingerprintPlatform } from './vault/vaultAccountPrivacySummary';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { createStore } from 'zustand/vanilla';
+import { quotaErrorText, quotaRefreshState, refreshVaultQuota, type QuotaRefreshMethods } from './vault/vaultQuotaRefresh';
 import type { PlatformId } from '../types/platform';
-import { isTauriRuntime } from './privacyShieldService';
+import {
+  applyAccountFingerprint,
+  generateAccountFingerprint,
+  isTauriRuntime,
+  listAccountFingerprints,
+} from './privacyShieldService';
+import { useSelfPrivacyStore } from '../stores/useSelfPrivacyStore';
 import { useAccountStore } from '../stores/useAccountStore';
 import { useCodexAccountStore } from '../stores/useCodexAccountStore';
 import { useClaudeAccountStore } from '../stores/useClaudeAccountStore';
@@ -22,14 +32,14 @@ import { useZcodeAccountStore } from '../stores/useZcodeAccountStore';
 import { useT3codeAccountStore } from '../stores/useT3codeAccountStore';
 import { useGeminiAccountStore } from '../stores/useGeminiAccountStore';
 import {
+  refreshCodexSubscriptionInfo,
   addCodexAccountWithApiKey,
   importCodexFromJson,
   importCodexFromLocal,
-  refreshCodexSubscriptionInfo,
-  startCodexOAuthLogin,
   updateCodexAccountNote,
   updateCodexAccountTags,
 } from './codexService';
+import { startVaultOAuthSession } from './vault/vaultOAuthService';
 import {
   importFromJson as importAgFromJson,
   importFromLocal as importAgFromLocal,
@@ -160,7 +170,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
 // Non-sensitive browser-preview fallback for custom provider metadata only (never accounts!).
 const LOCAL_PROVIDERS_META_KEY = 'songsong.vault.providers.preview.v2';
 
-interface AnyStoreState {
+interface AnyStoreState extends QuotaRefreshMethods {
   accounts?: unknown[];
   currentAccountId?: string | null;
   currentAccount?: { id?: string } | null;
@@ -168,7 +178,7 @@ interface AnyStoreState {
   fetchAccounts?: () => Promise<unknown>;
   fetchCurrentAccountId?: () => Promise<unknown>;
   switchAccount?: (id: string) => Promise<unknown>;
-  refreshToken?: (id: string) => Promise<unknown>;
+  error?: string | boolean | null;
   deleteAccount?: (id: string) => Promise<unknown>;
   deleteAccounts?: (ids: string[]) => Promise<unknown>;
 }
@@ -409,6 +419,15 @@ async function updateNoteReal(pid: PlatformId, id: string, note: string): Promis
   }
 }
 
+// 本机登录仅用于显示，不能把识别结果写回账号选择或凭据。
+const codexDisplay = createStore<{ id: string | null }>(() => ({ id: null }));
+let displayRequest = 0;
+async function readCodexLogin() {
+  const seq = ++displayRequest;
+  const id = await invoke<string | null>('get_local_codex_display_account_id').catch(() => null);
+  if (seq === displayRequest) codexDisplay.setState({ id: typeof id === 'string' ? id : null });
+}
+
 export function useVaultAccounts(target: PlatformId | 'all') {
   const [items, setItems] = useState<UnifiedVaultAccount[]>([]);
   const [loading, setLoading] = useState(false);
@@ -425,12 +444,22 @@ export function useVaultAccounts(target: PlatformId | 'all') {
       const handle = STORE_MAP[pid];
       if (!handle) return [];
       const state = handle.getState();
-      const activeId = state.currentAccountId ?? state.currentAccount?.id ?? null;
+      const selected = state.currentAccountId ?? state.currentAccount?.id ?? null;
+      const activeId = pid === 'codex' ? codexDisplay.getState().id
+        : pid === 'antigravity' || pid === 'antigravity_ide'
+          ? useAccountStore.getState().currentAccountsByTarget[pid]?.id ?? null
+          : selected;
       const rawList = Array.isArray(state.accounts) ? state.accounts : [];
       const list = filterTraeVariant(pid, rawList);
+      const refreshState = quotaRefreshState.getState();
       return list
         .map((r) => adaptGenericAccount(pid, r, activeId))
-        .filter((x): x is UnifiedVaultAccount => x !== null);
+        .filter((x): x is UnifiedVaultAccount => x !== null)
+        .map((row) => {
+          const status = refreshState[`${pid}:${row.id}`] ?? (state.error ? 'error' : undefined);
+          if (!status) return row;
+          return { ...row, syncStatus: status };
+        });
     };
 
     if (target === 'all') {
@@ -460,6 +489,12 @@ export function useVaultAccounts(target: PlatformId | 'all') {
           ? [STORE_MAP[target]!]
           : [];
     const unsubs = handles.map((h) => h.subscribe(() => setItems(readSnapshot())));
+    unsubs.push(quotaRefreshState.subscribe(() => setItems(readSnapshot())));
+    if (target === 'all' || target === 'codex') {
+      unsubs.push(codexDisplay.subscribe(() => setItems(readSnapshot())));
+      // 工作台和隐私页也会单独挂载。未核实的上次选择不能标为“使用中”。
+      void readCodexLogin();
+    }
     return () => {
       unsubs.forEach((fn) => fn());
     };
@@ -484,7 +519,11 @@ export function useVaultAccounts(target: PlatformId | 'all') {
             const h = STORE_MAP[pid];
             if (!h) return;
             await h.getState().fetchAccounts?.();
-            await h.getState().fetchCurrentAccountId?.();
+            if (pid === 'codex') {
+              await Promise.all([useCodexAccountStore.getState().fetchCurrentAccount(), readCodexLogin()]);
+            } else if (pid === 'antigravity' || pid === 'antigravity_ide') {
+              await useAccountStore.getState().fetchCurrentAccount(pid, { fresh: true, allowEmpty: true });
+            } else await h.getState().fetchCurrentAccountId?.();
           },
           {
             maxConcurrency: 3,
@@ -507,12 +546,20 @@ export function useVaultAccounts(target: PlatformId | 'all') {
       }
       emitMascotBusy(`正在刷新「${item.label}」额度…`);
       try {
-        await STORE_MAP[item.platformId]?.getState().refreshToken?.(item.id);
+        const handle = STORE_MAP[item.platformId];
+        await refreshVaultQuota(item.platformId, item.id, handle?.getState(), () => {
+          // 从平台重新取值，不能拿点击前的行或“刷新中”的展示状态判断成功。
+          const state = handle?.getState();
+          if (!state || state.error) return undefined;
+          const raw = state.accounts?.find((r) => (r as { id?: string } | null)?.id === item.id);
+          return adaptGenericAccount(item.platformId, raw, state.currentAccountId ?? state.currentAccount?.id ?? null) ?? undefined;
+        });
         setItems(readSnapshot());
         emitMascotFeedback('success', `「${item.label}」额度已更新`);
       } catch (err) {
-        emitMascotFeedback('attention', '刷新额度失败，请检查网络或代理。');
-        throw err;
+        const message = quotaErrorText(item.platformId, err);
+        emitMascotFeedback('attention', message);
+        throw new Error(message);
       }
     },
     [readSnapshot],
@@ -537,11 +584,42 @@ export function useVaultAccounts(target: PlatformId | 'all') {
       }
       emitMascotBusy(`正在切换到「${item.label}」…`);
       try {
-        await STORE_MAP[item.platformId]?.getState().switchAccount?.(item.id);
+        const switchAccount = STORE_MAP[item.platformId]?.getState().switchAccount;
+        if (!switchAccount) throw new Error('此工具暂不支持切换账号。');
+        if (item.platformId === 'antigravity' || item.platformId === 'antigravity_ide') {
+          await useAccountStore.getState().switchAccount(item.id, item.platformId);
+        } else await switchAccount(item.id);
+        if (item.platformId === 'codex') {
+          await readCodexLogin();
+          if (codexDisplay.getState().id !== item.id) {
+            throw new Error('未能确认切换结果。请核对 Codex 里的账号和工作区，设备编号未改动。');
+          }
+        }
         setItems(readSnapshot());
+
+        // Optional per-account fixed software fingerprint sync (default OFF; never fails account switch).
+        const syncEnabled = useSelfPrivacyStore.getState().syncFingerprintOnAccountSwitch;
+        const targetId = normalizeFingerprintPlatform(item.platformId);
+        if (syncEnabled && targetId) {
+          try {
+            // 后端按规范化的客户端和账号编号找配置，切回同一账号时复用原编号。
+            const profiles = await listAccountFingerprints();
+            if (!profiles.some((p) => p.accountKey === targetId + ':' + item.id)) {
+              await generateAccountFingerprint(targetId, item.id, item.label);
+            }
+            const res = await applyAccountFingerprint(targetId, item.id, [targetId]);
+            if (!res.updatedFiles.length || res.skippedTargets.length) throw new Error('未确认写入');
+            emitMascotFeedback('success', '已切换账号。请重启软件，让设备编号生效。');
+            return '已切换账号。请重启软件，让设备编号生效。';
+          } catch {
+            const warning = '账号已切换，设备编号未确认。请关闭对应软件后再切换。';
+            emitMascotFeedback('attention', warning);
+            return warning;
+          }
+        }
         emitMascotFeedback('success', `已切换到「${item.label}」`);
       } catch (err) {
-        emitMascotFeedback('attention', '切换账号失败，请稍后重试。');
+        emitMascotFeedback('attention', '未确认切换结果，请检查当前账号。');
         throw err;
       }
     },
@@ -556,6 +634,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
       const st = STORE_MAP[item.platformId]?.getState();
       if (st?.deleteAccounts) await st.deleteAccounts([item.id]);
       else if (st?.deleteAccount) await st.deleteAccount(item.id);
+      else throw new Error('这个平台暂不支持移除账号。');
       setItems(readSnapshot());
       emitMascotFeedback('nod', `已移除「${item.label}」`);
     },
@@ -571,6 +650,11 @@ export function useVaultAccounts(target: PlatformId | 'all') {
         arr.push(a.id);
         byPlatform.set(a.platformId, arr);
       });
+      // 混合平台先统一检查支持范围，不能跳过某个平台后显示全部成功。
+      for (const pid of byPlatform.keys()) {
+        const state = STORE_MAP[pid]?.getState();
+        if (!state?.deleteAccounts && !state?.deleteAccount) throw new Error('所选平台中有账号暂不支持移除。请按平台分别操作。');
+      }
       for (const [pid, ids] of byPlatform.entries()) {
         const st = STORE_MAP[pid]?.getState();
         if (st?.deleteAccounts) await st.deleteAccounts(ids);
@@ -653,11 +737,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
   }, [readSnapshot]);
 
   const startOAuth = useCallback(async (pid: PlatformId) => {
-    if (!isTauriRuntime()) throw new Error('当前为浏览器预览环境，请在桌面端发起官方 OAuth 登录。');
-    if (pid === 'codex') {
-      return await startCodexOAuthLogin();
-    }
-    throw new Error(`请前往桌面端「${getPlatformCapabilities(pid).label}」官方授权流程完成登录。`);
+    return await startVaultOAuthSession(pid);
   }, []);
 
   const addApiKeyAccount = useCallback(

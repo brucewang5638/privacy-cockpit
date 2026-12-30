@@ -1712,7 +1712,7 @@ export function FloatingCardWindow() {
         rawError === 'CODEX_STALE_ACCOUNT'
           ? t('codex.authError.staleAccount', {
               defaultValue:
-                '该账号已不在本地账号库中，账号列表已刷新。请重新导入或重新登录该 Codex 账号。',
+                '该账号已不在本地账号中心中，账号列表已刷新。请重新导入或重新登录该 Codex 账号。',
             })
           : selectedPlatform === 'antigravity' || selectedPlatform === 'antigravity_ide'
             ? formatAntigravitySwitchError(t, rawError)

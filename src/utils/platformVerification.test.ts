@@ -32,9 +32,9 @@ test('all other platforms in ALL_PLATFORM_IDS are explicitly marked unverified /
     const info = getAgentVerification(id);
     assert.equal(info.status, 'community_unverified');
     assert.equal(info.isVerified, false);
-    assert.equal(info.compactLabel, '待社区验证');
-    assert.equal(info.pillLabel, '待社区验证');
-    assert.equal(info.bannerTitle, '待社区验证');
+    assert.equal(info.compactLabel, '未验证');
+    assert.equal(info.pillLabel, '未验证');
+    assert.equal(info.bannerTitle, '该平台未做过实测验证');
   }
 });
 
@@ -42,5 +42,5 @@ test('unknown platform ids fail closed to community_unverified', () => {
   assert.equal(isAgentVerified('unknown_future_agent'), false);
   const info = getAgentVerification('unknown_future_agent');
   assert.equal(info.status, 'community_unverified');
-  assert.equal(info.compactLabel, '待社区验证');
+  assert.equal(info.compactLabel, '未验证');
 });

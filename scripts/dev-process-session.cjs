@@ -31,7 +31,7 @@ async function readProcesses(platform = process.platform) {
 
 function isApplication(entry) {
   // Stop at the app boundary: user-launched Codex/IDE clients must outlive the dev launcher.
-  return /^(cockpit-tools|cockpit_tools)(\.exe)?$/i.test(path.win32.basename(entry.executable || ''));
+  return /^(privacy-cockpit|privacy_cockpit)(\.exe)?$/i.test(path.win32.basename(entry.executable || ''));
 }
 
 function isCompanion(entry) {

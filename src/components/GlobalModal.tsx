@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { X } from 'lucide-react';
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -8,9 +9,9 @@ import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import './GlobalModal.css';
 
 function resolveActionClass(variant: GlobalModalAction['variant']): string {
-  if (variant === 'danger') return 'btn btn-danger';
-  if (variant === 'secondary') return 'btn btn-secondary';
-  return 'btn btn-primary';
+  if (variant === 'danger') return 'dt-btn-primary dt-danger';
+  if (variant === 'secondary') return 'dt-btn';
+  return 'dt-btn-primary';
 }
 
 /** Prefer danger, then the rightmost primary/default action for Enter confirm. */
@@ -60,7 +61,7 @@ export function GlobalModal() {
     } catch (err) {
       hasError = true;
       console.error('GlobalModal action error:', err);
-      setActionError(String(err));
+      setActionError(displayError(err));
     }
     if (!hasError && action.autoClose !== false) {
       closeModal();
@@ -128,16 +129,8 @@ export function GlobalModal() {
           )}
           {modal.content}
           {actionError && (
-            <div style={{
-              marginTop: 12,
-              padding: '8px 12px',
-              borderRadius: 8,
-              background: 'rgba(239, 68, 68, 0.08)',
-              border: '1px solid rgba(239, 68, 68, 0.2)',
-              color: 'var(--danger, #ef4444)',
-              fontSize: 13,
-            }}>
-              {actionError}
+            <div className="dt-notice is-error global-modal-error" role="alert">
+              <span>{actionError}</span>
             </div>
           )}
         </div>

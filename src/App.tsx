@@ -1,3 +1,4 @@
+import { displayError } from './utils/displayError';
 import { DialogFrame } from './components/DialogFrame';
 import { readMainWindowPreferences } from './services/mainWindowPreferences';
 import { CLI_PATH_LABELS, isCliPathApp, readCliLaunchPath, saveCliLaunchPath, type CliPathApp } from './utils/cliLaunchPath';
@@ -9,7 +10,6 @@ import { useT3codeAccountStore } from './stores/useT3codeAccountStore';
 import { AppBackground } from './components/AppBackground';
 import { SongsongShell } from './components/shell/SongsongShell';
 import { SongsongHomePage } from './pages/SongsongHomePage';
-import type { GuideMode } from './components/guide/SongsongGuideModal';
 import { CodexPathRecoveryDialog } from './components/codex/CodexPathRecoveryDialog';
 import { recoverLegacyCodexPath } from './utils/codexPathRecoveryEvents';
 import { subscribeTauriEvent } from "./utils/tauriEventListener";
@@ -94,6 +94,7 @@ import {
 } from './utils/updaterReleaseNotes';
 import { savePendingUpdateNotes } from './services/localUpdateNotes';
 import { initWakeupNotificationListener } from './utils/wakeupNotificationListener';
+import { useAutoWarmupMonitor } from './hooks/useAutoWarmupMonitor';
 import {
   createUpdaterCanceledError,
   isRetryableUpdaterError,
@@ -744,7 +745,6 @@ function MainApp() {
   const [updateNotificationKey, setUpdateNotificationKey] = useState(0);
   const [closeDialogTrayVisible, setCloseDialogTrayVisible] = useState<boolean | null>(null);
   const [logViewerMode, setLogViewerMode] = useState<LogViewerMode>('closed');
-  const [guideRequest, setGuideRequest] = useState<GuideMode | null>(null);
   const [showPlatformLayoutModal, setShowPlatformLayoutModal] = useState(false);
   const [platformLayoutRequestedGroupId, setPlatformLayoutRequestedGroupId] = useState<string | null>(null);
   const [, setShowBreakout] = useState(false);
@@ -937,6 +937,7 @@ function MainApp() {
   useAutoRefresh();
   useCodexQuotaSync();
   useCodebuddyCnAccountSync();
+  useAutoWarmupMonitor();
   useEffect(listenForCodebuddyRateLimitQueries, []);
 
   // 初始化唤醒通知监听器
@@ -3143,7 +3144,7 @@ function MainApp() {
         }
       } catch (error) {
         console.error('Scanning client launch targets failed:', error);
-        setAppPathScanError(String(error));
+        setAppPathScanError(displayError(error));
       } finally {
         setAppPathDetecting(false);
       }
@@ -3406,7 +3407,7 @@ function MainApp() {
                 <div className="qs-path-control">
                   <input
                     type="text"
-                    className="qs-path-input"
+                    className="dt-input qs-path-input"
                     aria-label={appPathMissingPathLabel}
                     autoFocus
                     value={appPathDraft}
@@ -3428,14 +3429,14 @@ function MainApp() {
                   />
                   <div className="qs-path-actions">
                     <button
-                      className="qs-btn"
+                      className="dt-btn"
                       onClick={handlePickMissingAppPath}
                       disabled={appPathMissingBusy}
                     >
                       {t('settings.general.codexPathSelect', '选择')}
                     </button>
                     <button
-                      className="qs-btn"
+                      className="dt-btn"
                       onClick={handleResetMissingAppPath}
                       disabled={appPathMissingBusy}
                       title={
@@ -3526,14 +3527,14 @@ function MainApp() {
 
             <div className="modal-footer">
               <button
-                className="btn btn-secondary"
+                className="dt-btn"
                 onClick={closeMissingAppPath}
                 disabled={appPathMissingBusy}
               >
                 {t('common.cancel', '取消')}
               </button>
               <button
-                className="btn btn-primary"
+                className="dt-btn-primary"
                 onClick={handleSaveMissingAppPath}
                 disabled={appPathMissingBusy || (!appPathDraft.trim() && appPathMissing.retry?.kind !== 'configure')}
               >
@@ -3563,8 +3564,6 @@ function MainApp() {
         page={page}
         setPage={setPage}
         onOpenLogViewer={() => setLogViewerMode('expanded')}
-        guideRequest={guideRequest}
-        onGuideRequestHandled={() => setGuideRequest(null)}
         updateAction={updateAction}
         updateRemindersEnabled={updateRemindersEnabled}
         onOpenUpdateModal={handleQuickUpdateActionClick}
@@ -3635,7 +3634,6 @@ function MainApp() {
           </VisibleBootPage>
           <VisibleBootPage when={page === 'settings'}>
             <SongsongSettingsPage
-              onOpenGuide={() => setGuideRequest('manual')}
               onOpenLogViewer={() => setLogViewerMode('expanded')}
               updateAction={updateAction}
               onOpenUpdateModal={handleQuickUpdateActionClick}

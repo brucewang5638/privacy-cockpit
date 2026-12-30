@@ -14,13 +14,18 @@
 
 .global-modal-description {
   margin: 0;
-  color: var(--text-secondary);
-  line-height: 1.6;
+  color: var(--dt-fg-2);
+  font-size: var(--dt-text-base);
+  line-height: var(--dt-leading-relaxed);
   white-space: pre-wrap;
 }
 
-.global-modal-footer .btn {
-  min-width: 90px;
+.global-modal-error {
+  margin-top: 4px;
+}
+
+.global-modal-footer :is(.dt-btn, .dt-btn-primary, .dt-btn-ghost, .btn) {
+  min-width: 80px;
   max-width: 100%;
   overflow: hidden;
 }

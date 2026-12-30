@@ -42,10 +42,10 @@ export function SessionNavigator({ groups, expanded, setExpanded, headings, reso
     <span className="workspace-session-total">{t('workspaceUi.sessionSummary', {
       folders: groups.length, total: groups.reduce((sum, group) => sum + group.sessions.length, 0),
     })}</span>
-    <SingleSelectDropdown value="" options={options} onChange={reveal} menuWidth={360}
+    <SingleSelectDropdown variant="compact" value="" options={options} onChange={reveal} menuWidth={360}
       ariaLabel={t('workspaceUi.jumpFolder')} placeholder={t('workspaceUi.jumpFolder')}
       search={{ label: t('common.search'), emptyLabel: t('workspaceUi.noMatches') }} />
-    <button className="btn btn-secondary" type="button" disabled={!expanded.length}
+    <button className="dt-btn" type="button" disabled={!expanded.length}
       onClick={() => setExpanded([])} title={t('common.collapseAll')}>
       <ChevronsDownUp size={15} />{t('common.collapseAll')}
     </button>

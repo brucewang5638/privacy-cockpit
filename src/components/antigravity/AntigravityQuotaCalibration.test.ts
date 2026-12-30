@@ -97,12 +97,12 @@ test('a failed or superseded query cannot relabel the last successful estimates'
   page.click('近 30 天');
   page.results[2].reject('offline');
   await settlePromises();
-  assert.match(page.markup(), /offline/);
+  assert.match(page.markup(), /连接失败，请检查网络和代理设置/);
   assert.match(await page.complete(1, 7), /近 14 天 · 实测缓存命中率 80\.0%/);
   page.click('刷新');
   const recovered = await page.complete(3, 30);
   assert.match(recovered, /近 30 天 · 实测缓存命中率 30\.0%/);
-  assert.doesNotMatch(recovered, /offline/);
+  assert.doesNotMatch(recovered, /offline|连接失败/);
 });
 
 test('the shared-pool detail and account table start masked and preserve the exact source plan', async context => {

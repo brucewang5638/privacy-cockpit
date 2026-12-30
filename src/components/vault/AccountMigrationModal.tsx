@@ -1,15 +1,13 @@
+import { displayError } from '../../utils/displayError';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowLeftRight,
+  Check,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
-  ChevronRight,
-  ChevronUp,
+  Copy,
   ExternalLink,
-  FileJson,
-  KeyRound,
   Layers,
   Monitor,
   Plug,
@@ -36,6 +34,7 @@ import {
   annotateCrossSourceDuplicates,
   defaultSelectedAccountKeys,
   filterMergedByTab,
+  filterPendingMergedAccounts,
   groupMergedByAgent,
   groupThirdPartyTools,
   isCcSwitchMissingDbWarning,
@@ -44,7 +43,6 @@ import {
   resolveCandidateForScope,
   resolveStatusForScope,
   selectNewAccountKeysForScope,
-  supportsManualApiKey,
   type AgentAccountGroup,
   type MergedAccountCandidate,
   type MergedAccountSource,
@@ -52,14 +50,62 @@ import {
   type VaultSourceCategoryKey,
 } from '../../services/vault/vaultScanHelpers';
 import type {
+  AccountAuthStatus,
   DiscoveredToolSource,
   ExtractedAccountCandidate,
   MigrationItemResult,
   VaultMigrationReport,
 } from '../../services/vault/vaultTypes';
 
+export interface VaultOAuthReauthTarget {
+  accountId: string;
+  platformId: PlatformId;
+  label: string;
+  email?: string;
+  authStatus: AccountAuthStatus;
+  validationUrl?: string;
+}
+import {
+  OAUTH_BROWSER_MODE_CHANGED_EVENT,
+  cancelVaultOAuthSession,
+  completeVaultOAuthSession,
+  getGlobalOAuthBrowserMode,
+  getOAuthPlatformLabel,
+  getOAuthPlatformsForScope,
+  normalizeOAuthPlatformId,
+  reopenVaultOAuthUrl,
+  startVaultOAuthSession,
+  submitVaultOAuthCallback,
+  supportsVaultOAuth,
+  type OAuthBrowserMode,
+  type VaultOAuthSession,
+} from '../../services/vault/vaultOAuthService';
+
 type WizardStep = 'discover' | 'manual' | 'report';
-type ManualSourceKind = 'api_key' | 'json' | 'oauth';
+type ManualSourceKind = 'json' | 'oauth';
+
+function resolveDefaultOAuthPlatform(
+  scopeAgent: PlatformId | 'all',
+  fallbackPlatform: PlatformId,
+): PlatformId {
+  const options = getOAuthPlatformsForScope(scopeAgent);
+  if (scopeAgent !== 'all' && options.length > 0) {
+    return options[0].id;
+  }
+  const normalizedFallback = normalizeOAuthPlatformId(fallbackPlatform);
+  if (options.some((item) => item.id === normalizedFallback)) {
+    return normalizedFallback;
+  }
+  return options[0]?.id ?? 'codex';
+}
+
+function isAntigravityUnifiedCliMissingError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    raw.includes('ANTIGRAVITY_UNIFIED_CLI_REQUIRED') ||
+    raw.includes('ANTIGRAVITY_UNIFIED_CLI_OUTDATED')
+  );
+}
 
 const JSON_PLATFORMS: Array<{ id: PlatformId; label: string }> = [
   { id: 'codex', label: 'Codex' },
@@ -84,11 +130,6 @@ const JSON_PLATFORMS: Array<{ id: PlatformId; label: string }> = [
   { id: 'grok', label: 'Grok' },
 ];
 
-const API_KEY_PLATFORMS: Array<{ id: PlatformId; label: string }> = [
-  { id: 'codex', label: 'Codex (OpenAI)' },
-  { id: 'claude_manager', label: 'Claude Code' },
-];
-
 const SCAN_TABS: Array<{
   key: VaultScanTabKey;
   label: string;
@@ -107,12 +148,13 @@ interface AccountMigrationModalProps {
   existingProviders: ExistingProviderRef[];
   existingAccounts: ExistingAccountRef[];
   initialTab?: VaultScanTabKey;
+  reauthTarget?: VaultOAuthReauthTarget | null;
   onClose: () => void;
   onRefreshDiscoveredTools?: () => Promise<DiscoveredToolSource[]>;
   onImportLocal: (platformId: PlatformId) => Promise<string>;
   onImportExtension?: () => Promise<number>;
   onImportJson: (platformId: PlatformId, jsonText: string) => Promise<number>;
-  onAddApiKey: (platformId: PlatformId, input: { label: string; apiKey: string }) => Promise<void>;
+  onAddApiKey?: (platformId: PlatformId, input: { label: string; apiKey: string }) => Promise<void>;
   onStartOAuth?: (platformId: PlatformId) => Promise<unknown>;
   onAfterImport: () => Promise<void>;
 }
@@ -205,17 +247,19 @@ export function AccountMigrationModal({
   existingProviders,
   existingAccounts,
   initialTab = 'all',
+  reauthTarget = null,
   onClose,
   onImportLocal,
   onImportExtension,
   onImportJson,
-  onAddApiKey,
-  onStartOAuth,
   onAfterImport,
 }: AccountMigrationModalProps) {
   const { t } = useTranslation();
-  const [step, setStep] = useState<WizardStep>('discover');
-  const [manualSource, setManualSource] = useState<ManualSourceKind>('json');
+  const isTargetedReauth = Boolean(reauthTarget);
+  const [step, setStep] = useState<WizardStep>(() => (reauthTarget ? 'manual' : 'discover'));
+  const [manualSource, setManualSource] = useState<ManualSourceKind>(() =>
+    reauthTarget ? 'oauth' : 'json',
+  );
   const [activeTab, setActiveTab] = useState<VaultScanTabKey>(initialTab);
   const [thirdPartyToolFilter, setThirdPartyToolFilter] = useState<string>('all');
   const [scanning, setScanning] = useState(false);
@@ -227,8 +271,6 @@ export function AccountMigrationModal({
     useState<DiscoveredToolSource[]>(discoveredTools);
   const [candidates, setCandidates] = useState<ExtractedAccountCandidate[]>([]);
   const [selectedAccountKeys, setSelectedAccountKeys] = useState<Set<string>>(new Set());
-  // Default-expanded per user request
-  const [showManualFallback, setShowManualFallback] = useState(true);
 
   // Discreet inline CC Switch backup path fallback (ONLY shown when detected without default db)
   const [showCcCustomPath, setShowCcCustomPath] = useState(false);
@@ -236,20 +278,63 @@ export function AccountMigrationModal({
   const [ccCustomLoading, setCcCustomLoading] = useState(false);
   const [authorizeApiKeys, setAuthorizeApiKeys] = useState(true);
 
-  // Manual / JSON
-  const [apiPlatform, setApiPlatform] = useState<PlatformId>(
-    scopeAgent === 'claude_manager' || platformId === 'claude_manager'
-      ? 'claude_manager'
-      : 'codex',
-  );
-  const [apiLabel, setApiLabel] = useState('');
-  const [apiKeyInput, setApiKeyInput] = useState('');
+  // JSON / OAuth
   const [jsonPlatform, setJsonPlatform] = useState<PlatformId>(platformId);
   const [jsonInput, setJsonInput] = useState('');
   const [jsonFileName, setJsonFileName] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [oauthPlatform, setOauthPlatform] = useState<PlatformId>(() =>
+    reauthTarget
+      ? normalizeOAuthPlatformId(reauthTarget.platformId)
+      : resolveDefaultOAuthPlatform(scopeAgent, platformId),
+  );
+  const [oauthSession, setOauthSession] = useState<VaultOAuthSession | null>(null);
+  const [oauthWaiting, setOauthWaiting] = useState(false);
+  const [oauthCallbackInput, setOauthCallbackInput] = useState('');
+  const [oauthCallbackBusy, setOauthCallbackBusy] = useState(false);
+  const [oauthCopiedKey, setOauthCopiedKey] = useState<'code' | 'url' | null>(null);
+  const [oauthOfferLegacyAgy, setOauthOfferLegacyAgy] = useState(false);
+  const [oauthBrowserMode, setOauthBrowserMode] = useState<OAuthBrowserMode>(() =>
+    getGlobalOAuthBrowserMode(),
+  );
+  const oauthSessionRef = useRef<VaultOAuthSession | null>(null);
+  const activeOAuthRunRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sync = () => setOauthBrowserMode(getGlobalOAuthBrowserMode());
+    window.addEventListener(OAUTH_BROWSER_MODE_CHANGED_EVENT, sync);
+    return () => window.removeEventListener(OAUTH_BROWSER_MODE_CHANGED_EVENT, sync);
+  }, []);
+
   const [report, setReport] = useState<VaultMigrationReport | null>(null);
+
+  const cancelActiveOAuth = async () => {
+    activeOAuthRunRef.current += 1;
+    const current = oauthSessionRef.current;
+    oauthSessionRef.current = null;
+    setOauthSession(null);
+    setOauthWaiting(false);
+    setOauthCallbackInput('');
+    setOauthCallbackBusy(false);
+    if (current) {
+      await cancelVaultOAuthSession(current);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(copyTimerRef.current);
+      const current = oauthSessionRef.current;
+      oauthSessionRef.current = null;
+      activeOAuthRunRef.current += 1;
+      if (current) {
+        void cancelVaultOAuthSession(current);
+      }
+    };
+  }, []);
 
   const runUnifiedScan = async () => {
     setScanning(true);
@@ -264,8 +349,8 @@ export function AccountMigrationModal({
       setCandidates(scoped);
       setDetectedScanSources(res.detectedSources);
       setScanWarnings(res.warnings);
-      const merged = mergeCandidatesByAccount(scoped);
-      setSelectedAccountKeys(defaultSelectedAccountKeys(merged));
+      const { pending } = filterPendingMergedAccounts(mergeCandidatesByAccount(scoped));
+      setSelectedAccountKeys(defaultSelectedAccountKeys(pending));
       setScanDone(true);
     } catch (err) {
       setCandidates([]);
@@ -273,44 +358,59 @@ export function AccountMigrationModal({
       setSelectedAccountKeys(new Set());
       setScanWarnings([]);
       setScanDone(true);
-      setError(err instanceof Error ? err.message : String(err));
+      setError(displayError(err));
     } finally {
       setScanning(false);
     }
   };
 
   useEffect(() => {
-    if (!open) return;
-    setStep('discover');
-    setActiveTab(initialTab);
-    setThirdPartyToolFilter('all');
+    if (!open) {
+      void cancelActiveOAuth();
+      return;
+    }
     setError(null);
     setReport(null);
     setAuthorizeApiKeys(true);
-    setShowManualFallback(true);
     setShowCcCustomPath(false);
     setCcFilePath('');
+    setOauthOfferLegacyAgy(false);
+    setOauthCopiedKey(null);
     setDetectedScanSources(discoveredTools);
-    setApiPlatform(
-      scopeAgent === 'claude_manager' || platformId === 'claude_manager'
-        ? 'claude_manager'
-        : 'codex',
-    );
     setJsonPlatform(platformId);
+    void cancelActiveOAuth();
+
+    if (reauthTarget) {
+      setStep('manual');
+      setManualSource('oauth');
+      setOauthPlatform(normalizeOAuthPlatformId(reauthTarget.platformId));
+      setScanDone(true);
+      return;
+    }
+
+    setStep('discover');
+    setActiveTab(initialTab);
+    setThirdPartyToolFilter('all');
+    setOauthPlatform(resolveDefaultOAuthPlatform(scopeAgent, platformId));
     setScanDone(false);
 
     void runUnifiedScan();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialTab, scopeAgent, platformId]);
+  }, [open, initialTab, scopeAgent, platformId, reauthTarget?.accountId, reauthTarget?.platformId]);
 
   const scopedCandidates = useMemo(
     () => candidates.filter((c) => matchesAgentScope(scopeAgent, c.platformId)),
     [candidates, scopeAgent],
   );
 
-  const mergedAccounts = useMemo(
+  const allMergedAccounts = useMemo(
     () => mergeCandidatesByAccount(scopedCandidates),
     [scopedCandidates],
+  );
+
+  const { pending: mergedAccounts, hiddenImportedCount } = useMemo(
+    () => filterPendingMergedAccounts(allMergedAccounts),
+    [allMergedAccounts],
   );
 
   const thirdPartyToolGroups = useMemo(() => {
@@ -398,13 +498,17 @@ export function AccountMigrationModal({
     [scopeAgent],
   );
 
-  const availableApiKeyPlatforms = useMemo(
-    () =>
-      scopeAgent === 'all'
-        ? API_KEY_PLATFORMS
-        : API_KEY_PLATFORMS.filter((p) => matchesAgentScope(scopeAgent, p.id)),
+  const availableOAuthPlatforms = useMemo(
+    () => getOAuthPlatformsForScope(scopeAgent),
     [scopeAgent],
   );
+
+  const activeOAuthPlatformId = reauthTarget
+    ? normalizeOAuthPlatformId(reauthTarget.platformId)
+    : scopeAgent === 'all'
+      ? oauthPlatform
+      : availableOAuthPlatforms[0]?.id ?? normalizeOAuthPlatformId(platformId);
+  const activeOAuthPlatformLabel = getOAuthPlatformLabel(activeOAuthPlatformId);
 
   if (!open) return null;
 
@@ -433,9 +537,23 @@ export function AccountMigrationModal({
   };
 
   const openManualSource = (next: ManualSourceKind) => {
+    void cancelActiveOAuth();
+    setOauthOfferLegacyAgy(false);
     setManualSource(next);
     setError(null);
     setStep('manual');
+  };
+
+  const handleCloseModal = () => {
+    void cancelActiveOAuth();
+    onClose();
+  };
+
+  const handleBackToDiscover = () => {
+    void cancelActiveOAuth();
+    setOauthOfferLegacyAgy(false);
+    setError(null);
+    setStep('discover');
   };
 
   const toggleAccount = (accountKey: string) => {
@@ -587,8 +705,9 @@ export function AccountMigrationModal({
       const nextMerged = mergeCandidatesByAccount(
         nextCandidates.filter((c) => matchesAgentScope(scopeAgent, c.platformId)),
       );
+      const { pending: nextPending } = filterPendingMergedAccounts(nextMerged);
       const ccNewKeys = selectNewAccountKeysForScope(
-        nextMerged,
+        nextPending,
         'migration_tool',
         'cc_switch',
       );
@@ -599,7 +718,7 @@ export function AccountMigrationModal({
       });
       setShowCcCustomPath(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(displayError(err));
     } finally {
       setCcCustomLoading(false);
     }
@@ -676,7 +795,7 @@ export function AccountMigrationModal({
               platformId: pid,
               name: item.sourceName,
               status: 'failed',
-              message: err instanceof Error ? err.message : String(err),
+              message: displayError(err),
             });
           }
           continue;
@@ -711,7 +830,7 @@ export function AccountMigrationModal({
               platformId: pid,
               name: item.label,
               status: 'failed',
-              message: err instanceof Error ? err.message : String(err),
+              message: displayError(err),
             });
           }
           continue;
@@ -736,7 +855,7 @@ export function AccountMigrationModal({
             platformId: pid,
             name: item.label,
             status: 'failed',
-            message: err instanceof Error ? err.message : String(err),
+            message: displayError(err),
           });
         }
       }
@@ -760,7 +879,7 @@ export function AccountMigrationModal({
             platformId: scopeAgent === 'all' ? 'codex' : scopeAgent,
             name: 'CC Switch',
             status: 'failed',
-            message: err instanceof Error ? err.message : String(err),
+            message: displayError(err),
           });
         }
       }
@@ -776,7 +895,7 @@ export function AccountMigrationModal({
             platformId: 'antigravity',
             name: 'Antigravity Tools',
             status: 'failed',
-            message: err instanceof Error ? err.message : String(err),
+            message: displayError(err),
           });
         }
       }
@@ -784,36 +903,6 @@ export function AccountMigrationModal({
       setReport(buildReportFromItems('unified_scan', results));
       await onAfterImport().catch(() => {});
       setStep('report');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleDirectApiKey = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const targetPid = scopeAgent === 'all' ? apiPlatform : scopeAgent;
-      await onAddApiKey(targetPid, { label: apiLabel, apiKey: apiKeyInput });
-      const savedLabel = apiLabel || targetPid;
-      setApiLabel('');
-      setApiKeyInput('');
-      setReport(
-        buildReportFromItems('api_key', [
-          {
-            id: 'manual',
-            kind: 'account',
-            platformId: targetPid,
-            name: savedLabel,
-            status: 'succeeded',
-            message: '已保存账号。',
-          },
-        ]),
-      );
-      await onAfterImport();
-      setStep('report');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -849,38 +938,137 @@ export function AccountMigrationModal({
       await onAfterImport();
       setStep('report');
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(displayError(err));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleOAuthLaunch = async () => {
-    if (!onStartOAuth) {
-      setError('当前平台请使用桌面端官方授权入口。');
-      return;
+  const handleCopyOAuthValue = async (key: 'code' | 'url', value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setOauthCopiedKey(key);
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setOauthCopiedKey(null), 1800);
+    } catch {
+      setError('未能复制到剪贴板，请手动选中复制。');
     }
+  };
+
+  const handleOAuthCompleteSuccess = async (pid: PlatformId, accountLabel: string) => {
+    oauthSessionRef.current = null;
+    setOauthSession(null);
+    setOauthWaiting(false);
+    setOauthCallbackInput('');
+    setOauthOfferLegacyAgy(false);
+    setReport(
+      buildReportFromItems('oauth', [
+        {
+          id: pid,
+          kind: 'account',
+          platformId: pid,
+          name: accountLabel,
+          status: 'succeeded',
+          message: `已通过浏览器 OAuth 登录并导入 ${getOAuthPlatformLabel(pid)} 账号。`,
+        },
+      ]),
+    );
+    await onAfterImport().catch(() => {});
+    setStep('report');
+  };
+
+  const handleOAuthLaunch = async (antigravityMode: 'unified' | 'legacy' = 'unified') => {
+    await cancelActiveOAuth();
+    const runId = activeOAuthRunRef.current + 1;
+    activeOAuthRunRef.current = runId;
+    setBusy(true);
+    setError(null);
+    setOauthOfferLegacyAgy(false);
+    setOauthCopiedKey(null);
+    try {
+      const session = await startVaultOAuthSession(activeOAuthPlatformId, {
+        antigravityMode,
+        accountId: reauthTarget?.accountId,
+        expectedEmail: reauthTarget?.email,
+        browserMode: oauthBrowserMode,
+      });
+      if (activeOAuthRunRef.current !== runId) {
+        await cancelVaultOAuthSession(session);
+        return;
+      }
+      oauthSessionRef.current = session;
+      setOauthSession(session);
+      setBusy(false);
+
+      if (session.completionMode === 'auto_wait') {
+        setOauthWaiting(true);
+        void completeVaultOAuthSession(session)
+          .then(async (done) => {
+            if (activeOAuthRunRef.current !== runId) return;
+            await handleOAuthCompleteSuccess(session.platformId, done.label);
+          })
+          .catch((err) => {
+            if (activeOAuthRunRef.current !== runId) return;
+            oauthSessionRef.current = null;
+            setOauthSession(null);
+            setOauthWaiting(false);
+            const raw = err instanceof Error ? err.message : String(err ?? '');
+            if (raw.includes('ANTIGRAVITY_OAUTH_ACCOUNT_MISMATCH')) {
+              setError('浏览器中登录的 Google 账号与目标账号不一致，请切换为目标邮箱后重试。');
+            } else {
+              setError(displayError(err));
+            }
+          });
+      }
+    } catch (err) {
+      if (activeOAuthRunRef.current !== runId) return;
+      setBusy(false);
+      setOauthWaiting(false);
+      if (
+        activeOAuthPlatformId === 'antigravity' &&
+        antigravityMode === 'unified' &&
+        isAntigravityUnifiedCliMissingError(err)
+      ) {
+        setOauthOfferLegacyAgy(true);
+        setError('当前未检测到可用的 agy CLI（统一登录依赖官方 CLI），可改用旧版 OAuth 登录继续。');
+      } else {
+        setError(displayError(err));
+      }
+    }
+  };
+
+  const handleOAuthManualConfirm = async () => {
+    const session = oauthSessionRef.current;
+    if (!session) return;
+    const runId = activeOAuthRunRef.current;
     setBusy(true);
     setError(null);
     try {
-      await onStartOAuth(platformId);
-      setReport(
-        buildReportFromItems('oauth', [
-          {
-            id: platformId,
-            kind: 'account',
-            platformId,
-            name: platformTitle,
-            status: 'needs_auth',
-            message: '已发起官方 OAuth 登录，请在浏览器完成授权后刷新列表。',
-          },
-        ]),
-      );
-      setStep('report');
+      const done = await completeVaultOAuthSession(session);
+      if (activeOAuthRunRef.current !== runId) return;
+      await handleOAuthCompleteSuccess(session.platformId, done.label);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (activeOAuthRunRef.current !== runId) return;
+      setError(displayError(err));
     } finally {
-      setBusy(false);
+      if (activeOAuthRunRef.current === runId) {
+        setBusy(false);
+      }
+    }
+  };
+
+  const handleOAuthCallbackSubmit = async () => {
+    const session = oauthSessionRef.current;
+    if (!session || !oauthCallbackInput.trim()) return;
+    setOauthCallbackBusy(true);
+    setError(null);
+    try {
+      await submitVaultOAuthCallback(session, oauthCallbackInput);
+      setOauthCallbackInput('');
+    } catch (err) {
+      setError(displayError(err));
+    } finally {
+      setOauthCallbackBusy(false);
     }
   };
 
@@ -899,6 +1087,7 @@ export function AccountMigrationModal({
       <label key={entry.accountKey} className="ss-mig-item ss-mig-check-row">
         <input
           type="checkbox"
+          className="dt-checkbox"
           checked={checked}
           onChange={() => toggleAccount(entry.accountKey)}
         />
@@ -927,7 +1116,7 @@ export function AccountMigrationModal({
               (scopedCandidate.kind === 'account' && authorizeApiKeys ? (
                 <span
                   className="ss-acc-pill is-info"
-                  title="导入为真实平台 API Key 账号，支持一键切换与出口 IP 隔离"
+                  title="可用 API 密钥添加账号，并单独设置网络。"
                 >
                   → 账号列表（可切换）
                 </span>
@@ -966,7 +1155,7 @@ export function AccountMigrationModal({
           </div>
           <button
             type="button"
-            className="dt-btn-ghost ss-acc-btn-sm"
+            className="dt-btn-ghost"
             onClick={() => toggleAgentGroupSelection(group)}
           >
             {allSelected ? '取消此平台' : '全选此平台'}
@@ -986,24 +1175,24 @@ export function AccountMigrationModal({
 
   return (
     <div
-      className="ss-vault-backdrop"
+      className="dt-modal-backdrop"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) handleCloseModal();
       }}
     >
       <div
-        className="ss-vault-modal ss-mig-modal"
+        className="dt-modal is-lg ss-mig-modal"
         role="dialog"
         aria-modal="true"
         aria-label="添加账号"
       >
-        <div className="ss-vault-modal-head">
+        <div className="dt-modal-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {step !== 'discover' ? (
+            {step !== 'discover' && !isTargetedReauth ? (
               <button
                 type="button"
-                className="dt-btn-ghost ss-acc-btn-sm"
-                onClick={() => setStep('discover')}
+                className="dt-btn-ghost"
+                onClick={handleBackToDiscover}
                 aria-label="返回"
               >
                 <ChevronLeft size={14} aria-hidden="true" />
@@ -1013,22 +1202,22 @@ export function AccountMigrationModal({
               <Radar size={15} aria-hidden="true" />
             )}
             <strong>
-              {step === 'discover'
-                ? `添加账号 · ${scopedTitle}`
-                : step === 'report'
-                  ? '导入结果'
-                  : manualSource === 'api_key'
-                    ? `手动录入 API Key · ${scopedTitle}`
+              {isTargetedReauth && step !== 'report'
+                ? `${reauthTarget?.authStatus === 'pending_oauth' ? '授权登录' : '重新授权'} · ${reauthTarget?.label}`
+                : step === 'discover'
+                  ? `添加账号 · ${scopedTitle}`
+                  : step === 'report'
+                    ? '导入结果'
                     : manualSource === 'json'
                       ? `JSON 批量导入 · ${scopedTitle}`
-                      : `官方 OAuth 登录 · ${platformTitle}`}
+                      : `浏览器 OAuth 登录 · ${activeOAuthPlatformLabel}`}
             </strong>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             {step === 'discover' && (
               <button
                 type="button"
-                className="dt-btn ss-acc-btn-sm"
+                className="dt-btn"
                 disabled={scanning}
                 onClick={() => void runUnifiedScan()}
               >
@@ -1036,13 +1225,13 @@ export function AccountMigrationModal({
                 <span>{scanning ? '扫描中…' : '重新扫描'}</span>
               </button>
             )}
-            <button type="button" className="ss-drawer-close" onClick={onClose} aria-label="关闭">
+            <button type="button" className="dt-btn-ghost dt-btn-icon" onClick={handleCloseModal} aria-label="关闭">
               <X size={14} />
             </button>
           </div>
         </div>
 
-        <div className="ss-vault-modal-body">
+        <div className="dt-modal-body">
           {error && <div className="dt-notice is-error">{error}</div>}
 
           {/* Account-Centric Unified Scan View */}
@@ -1052,13 +1241,13 @@ export function AccountMigrationModal({
                 <ShieldCheck size={14} aria-hidden="true" />
                 <span>
                   {scopeAgent === 'all'
-                    ? '已按 Agent 与账号自动聚合合并，每个账号后标记全部来源（App / CLI / 插件 / 第三方工具），绝不展示明文 Key 或修改原数据。'
-                    : `当前仅展示「${platformTitle}」账号，同账号跨来源已合并并保留全部来源标记。`}
+                    ? '同一账号只列一次，旁边标明来源。不会显示完整密钥或修改原始数据。'
+                    : `这里只列出 ${platformTitle} 账号。相同账号已合并，来源都保留。`}
                 </span>
               </div>
 
               {/* 5 Top Source Filter Tabs */}
-              <div className="ss-mig-tabs" role="tablist" aria-label="按来源筛选">
+              <div className="dt-segmented ss-mig-tabs" role="tablist" aria-label="按来源筛选">
                 {SCAN_TABS.map((tab) => {
                   const isActive = activeTab === tab.key;
                   const count = getTabCount(tab.key);
@@ -1069,7 +1258,7 @@ export function AccountMigrationModal({
                       type="button"
                       role="tab"
                       aria-selected={isActive}
-                      className={`ss-mig-tab${isActive ? ' is-active' : ''}`}
+                      className={`dt-seg-btn ss-mig-tab${isActive ? ' is-active' : ''}`}
                       onClick={() => handleSelectTab(tab.key)}
                     >
                       {renderCategoryIcon(tab.icon, 12)}
@@ -1121,7 +1310,7 @@ export function AccountMigrationModal({
 
               {scanning && (
                 <div className="ss-mig-scan-status">
-                  正在扫描本机 App、CLI、插件扩展与第三方工具并按账号合并…
+                  正在查找本机账号并合并重复项…
                 </div>
               )}
 
@@ -1138,11 +1327,23 @@ export function AccountMigrationModal({
                           </>
                         )}
                         ，已勾选 <strong>{allSelectedAccounts.length}</strong> 个
+                        {hiddenImportedCount > 0 && (
+                          <span className="ss-mig-other-hint">
+                            {' '}
+                            · 已隐藏 {hiddenImportedCount} 个已导入账号
+                          </span>
+                        )}
                       </span>
                     ) : (
                       <span>
                         当前筛选 <strong>{activeTabAccounts.length}</strong> 个账号，已选{' '}
                         <strong>{activeTabSelectedAccounts.length}</strong> 个
+                        {hiddenImportedCount > 0 && (
+                          <span className="ss-mig-other-hint">
+                            {' '}
+                            · 已隐藏 {hiddenImportedCount} 个已导入账号
+                          </span>
+                        )}
                         {otherTabsSelectedCount > 0 && (
                           <span className="ss-mig-other-hint">
                             {' '}
@@ -1155,7 +1356,7 @@ export function AccountMigrationModal({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                     <button
                       type="button"
-                      className="dt-btn-ghost ss-acc-btn-sm"
+                      className="dt-btn-ghost"
                       onClick={handleSelectAllNewInView}
                       disabled={activeTabNewCount === 0}
                     >
@@ -1163,7 +1364,7 @@ export function AccountMigrationModal({
                     </button>
                     <button
                       type="button"
-                      className="dt-btn-ghost ss-acc-btn-sm"
+                      className="dt-btn-ghost"
                       onClick={handleClearInView}
                       disabled={activeTabSelectedAccounts.length === 0}
                     >
@@ -1180,8 +1381,13 @@ export function AccountMigrationModal({
                   !showCcFallbackHere && (
                     <div className="ss-mig-scan-status">
                       {activeTab === 'all'
-                        ? `未在默认路径扫描到可导入的${scopeAgent === 'all' ? '' : ` ${platformTitle}`} 账号，可直接使用下方手动录入或 JSON 批量导入。`
-                        : `「${activeScopeLabel}」下暂未扫描到账号，可切换其他来源标签页查看或使用下方手动录入。`}
+                        ? hiddenImportedCount > 0
+                          ? `扫描到的 ${hiddenImportedCount} 个账号均已导入，暂无新账号。如需添加其他账号，可直接使用下方备选方式。`
+                          : `未在默认路径扫描到可导入的${scopeAgent === 'all' ? '' : ` ${platformTitle}`} 账号，可直接使用下方备选方式添加。`
+                        : filterMergedByTab(allMergedAccounts, activeTab, thirdPartyToolFilter)
+                              .length > 0
+                          ? `「${activeScopeLabel}」中扫描到的账号均已导入。`
+                          : `「${activeScopeLabel}」里没找到账号。试试其他来源，或使用下方备选方式。`}
                     </div>
                   )}
 
@@ -1200,7 +1406,7 @@ export function AccountMigrationModal({
                       <span>已检测到 CC Switch，但默认路径未找到 cc-switch.db。</span>
                       <button
                         type="button"
-                        className="dt-btn-ghost ss-acc-btn-sm"
+                        className="dt-btn-ghost"
                         onClick={() => setShowCcCustomPath((v) => !v)}
                       >
                         {showCcCustomPath ? '收起' : '手动指定备份文件…'}
@@ -1217,7 +1423,7 @@ export function AccountMigrationModal({
                         />
                         <button
                           type="button"
-                          className="dt-btn ss-acc-btn-sm"
+                          className="dt-btn"
                           disabled={ccCustomLoading || !ccFilePath.trim()}
                           onClick={() => void handleLoadCustomCcSwitch()}
                         >
@@ -1227,66 +1433,34 @@ export function AccountMigrationModal({
                     )}
                   </div>
                 )}
+              </div>
 
-                {/* Manual Fallback — EXPANDED BY DEFAULT */}
-                <div className="ss-mig-cat-block">
+              {/* Always-visible fallback bar — Browser OAuth highlighted first */}
+              <div className="ss-mig-fallback-bar">
+                <span className="ss-mig-fallback-label">
+                  没扫到想加的新号？直接登录或导入：
+                </span>
+                <div className="ss-mig-fallback-actions">
+                  {supportsVaultOAuth(scopeAgent) && (
+                    <button
+                      type="button"
+                      className="dt-btn ss-mig-oauth-btn"
+                      title="打开浏览器登录全新账号"
+                      onClick={() => openManualSource('oauth')}
+                    >
+                      <ExternalLink size={13} aria-hidden="true" />
+                      <span>浏览器 OAuth 登录</span>
+                      <span className="ss-mig-oauth-tag">新账号</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="ss-mig-manual-toggle"
-                    aria-expanded={showManualFallback}
-                    onClick={() => setShowManualFallback((v) => !v)}
+                    className="dt-btn-ghost"
+                    onClick={() => openManualSource('json')}
                   >
-                    <FileJson size={13} aria-hidden="true" />
-                    <span>没有扫描到想要的？手动录入 / JSON 批量导入</span>
-                    {showManualFallback ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                    <Upload size={12} aria-hidden="true" />
+                    <span>JSON 批量导入</span>
                   </button>
-
-                  {showManualFallback && (
-                    <div className="ss-mig-manual-grid">
-                      <button
-                        type="button"
-                        className="ss-mig-source"
-                        onClick={() => openManualSource('oauth')}
-                      >
-                        <ExternalLink size={15} />
-                        <div>
-                          <strong>官方 OAuth 登录</strong>
-                          <span>{platformTitle} 浏览器授权</span>
-                        </div>
-                        <ChevronRight size={14} />
-                      </button>
-                      {supportsManualApiKey(scopeAgent) && (
-                        <button
-                          type="button"
-                          className="ss-mig-source"
-                          onClick={() => openManualSource('api_key')}
-                        >
-                          <KeyRound size={15} />
-                          <div>
-                            <strong>手动录入 API Key</strong>
-                            <span>
-                              {scopeAgent === 'all'
-                                ? 'Codex / Claude API Key'
-                                : `${platformTitle} API Key`}
-                            </span>
-                          </div>
-                          <ChevronRight size={14} />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="ss-mig-source"
-                        onClick={() => openManualSource('json')}
-                      >
-                        <Upload size={15} />
-                        <div>
-                          <strong>JSON 批量导入</strong>
-                          <span>粘贴或选择 .json 文件</span>
-                        </div>
-                        <ChevronRight size={14} />
-                      </button>
-                    </div>
-                  )}
                 </div>
               </div>
 
@@ -1295,18 +1469,19 @@ export function AccountMigrationModal({
                   <label className="ss-mig-check">
                     <input
                       type="checkbox"
+                      className="dt-checkbox"
                       checked={authorizeApiKeys}
                       onChange={(e) => setAuthorizeApiKeys(e.target.checked)}
                     />
                     <span>
-                      同时导入 API Key 为可切换账号（加密写入账号库，默认不自动切换；取消勾选则仅保存供应商模板）
+                      也把密钥加密保存为可切换的账号。导入后不会自动切换。不勾选只保存供应商模板。
                     </span>
                   </label>
                 </div>
               )}
 
-              <div className="ss-vault-modal-foot">
-                <button type="button" className="dt-btn" onClick={onClose}>
+              <div className="dt-modal-foot">
+                <button type="button" className="dt-btn" onClick={handleCloseModal}>
                   取消
                 </button>
                 {activeTab !== 'all' &&
@@ -1343,36 +1518,51 @@ export function AccountMigrationModal({
             <div className="ss-vault-form">
               {manualSource === 'oauth' && (
                 <>
-                  <p className="ss-vault-help">
-                    将发起 {platformTitle} 官方 OAuth 授权登录（在系统浏览器完成授权后返回松松）。
-                  </p>
-                  <div className="ss-vault-modal-foot">
-                    <button type="button" className="dt-btn" onClick={() => setStep('discover')}>
-                      返回
-                    </button>
-                    <button
-                      type="button"
-                      className="dt-btn-primary"
-                      disabled={busy}
-                      onClick={() => void handleOAuthLaunch()}
-                    >
-                      {busy ? '发起中…' : `发起 ${platformTitle} OAuth 登录`}
-                    </button>
-                  </div>
-                </>
-              )}
-
-              {manualSource === 'api_key' && (
-                <>
-                  {scopeAgent === 'all' && (
+                  {reauthTarget ? (
+                    <div className="ss-mig-oauth-panel">
+                      <p className="ss-vault-help" style={{ margin: 0 }}>
+                        目标账号：<strong>{reauthTarget.email || reauthTarget.label}</strong>
+                        （{activeOAuthPlatformLabel}）。请在浏览器中核对邮箱和工作区。选错账号可能会添加另一个账号。
+                      </p>
+                      {reauthTarget.validationUrl && (
+                        <div className="ss-mig-oauth-actions">
+                          <button
+                            type="button"
+                            className="dt-btn"
+                            onClick={() => {
+                              void reopenVaultOAuthUrl(reauthTarget.validationUrl!, oauthBrowserMode, {
+                                platformId: reauthTarget.platformId,
+                                title: '网页验证',
+                              }).catch((err) => {
+                                setError(displayError(err));
+                              });
+                            }}
+                          >
+                            <ExternalLink size={12} aria-hidden="true" />
+                            <span>打开 Google 网页验证</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="ss-vault-help">
+                      建议优先从本机已登录客户端导入；仅在需要登录全新账号时使用浏览器 OAuth 授权。
+                    </p>
+                  )}
+                  {!isTargetedReauth && scopeAgent === 'all' && (
                     <label className="ss-vault-field">
                       <span>目标平台</span>
                       <select
                         className="dt-input"
-                        value={apiPlatform}
-                        onChange={(e) => setApiPlatform(e.target.value as PlatformId)}
+                        value={oauthPlatform}
+                        onChange={(e) => {
+                          void cancelActiveOAuth();
+                          setError(null);
+                          setOauthOfferLegacyAgy(false);
+                          setOauthPlatform(e.target.value as PlatformId);
+                        }}
                       >
-                        {availableApiKeyPlatforms.map((p) => (
+                        {availableOAuthPlatforms.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.label}
                           </option>
@@ -1380,38 +1570,180 @@ export function AccountMigrationModal({
                       </select>
                     </label>
                   )}
-                  <label className="ss-vault-field">
-                    <span>账号备注</span>
-                    <input
-                      type="text"
-                      className="dt-input"
-                      value={apiLabel}
-                      onChange={(e) => setApiLabel(e.target.value)}
-                      placeholder="例如：工作 Key"
-                    />
-                  </label>
-                  <label className="ss-vault-field">
-                    <span>API Key</span>
-                    <input
-                      type="password"
-                      className="dt-input dt-input-mono"
-                      value={apiKeyInput}
-                      onChange={(e) => setApiKeyInput(e.target.value)}
-                      placeholder="sk-..."
-                    />
-                  </label>
-                  <div className="ss-vault-modal-foot">
-                    <button type="button" className="dt-btn" onClick={() => setStep('discover')}>
-                      返回
-                    </button>
-                    <button
-                      type="button"
-                      className="dt-btn-primary"
-                      disabled={busy}
-                      onClick={() => void handleDirectApiKey()}
-                    >
-                      {busy ? '保存中…' : '保存账号'}
-                    </button>
+
+                  {oauthOfferLegacyAgy && activeOAuthPlatformId === 'antigravity' && !oauthSession && (
+                    <div className="ss-mig-oauth-fallback-row">
+                      <span>官方统一登录需要安装较新版本的 agy CLI。</span>
+                      <button
+                        type="button"
+                        className="dt-btn"
+                        disabled={busy}
+                        onClick={() => void handleOAuthLaunch('legacy')}
+                      >
+                        改用旧版 OAuth 登录
+                      </button>
+                    </div>
+                  )}
+
+                  {oauthSession && (
+                    <div className="ss-mig-oauth-panel">
+                      <div className="ss-mig-oauth-status">
+                        {oauthWaiting && oauthSession.manualInputKind !== 'auth_code' && (
+                          <RefreshCw size={13} className="spin" aria-hidden="true" />
+                        )}
+                        <span>{oauthSession.instruction}</span>
+                      </div>
+
+                      {oauthSession.browserOpenError && (
+                        <div className="dt-notice">{oauthSession.browserOpenError}</div>
+                      )}
+
+                      {oauthSession.userCode && (
+                        <div className="ss-mig-oauth-code">
+                          <span className="ss-mig-oauth-code-val">{oauthSession.userCode}</span>
+                          <button
+                            type="button"
+                            className="dt-btn"
+                            onClick={() => void handleCopyOAuthValue('code', oauthSession.userCode!)}
+                          >
+                            {oauthCopiedKey === 'code' ? <Check size={12} /> : <Copy size={12} />}
+                            <span>{oauthCopiedKey === 'code' ? '已复制' : '复制验证码'}</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {oauthSession.authUrl && (
+                        <>
+                          <div className="ss-mig-oauth-actions">
+                            <button
+                              type="button"
+                              className="dt-btn"
+                              onClick={() => {
+                                void reopenVaultOAuthUrl(oauthSession.authUrl!, oauthBrowserMode, {
+                                  platformId: oauthSession.platformId,
+                                  title: `${activeOAuthPlatformLabel} 登录`,
+                                }).catch((err) => {
+                                  setError(displayError(err));
+                                });
+                              }}
+                            >
+                              <ExternalLink size={12} aria-hidden="true" />
+                              <span>重新打开浏览器</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="dt-btn"
+                              onClick={() => void handleCopyOAuthValue('url', oauthSession.authUrl!)}
+                            >
+                              {oauthCopiedKey === 'url' ? <Check size={12} /> : <Copy size={12} />}
+                              <span>{oauthCopiedKey === 'url' ? '已复制' : '复制授权链接'}</span>
+                            </button>
+                          </div>
+                          <span className="ss-vault-help">
+                            如需使用无痕窗口登录，点击「复制授权链接」后自行粘贴到无痕窗口打开即可。
+                          </span>
+                        </>
+                      )}
+
+                      {oauthSession.supportsManualCallback && (
+                        <div className="ss-mig-oauth-callback">
+                          <span className="ss-vault-help">
+                            {oauthSession.manualInputKind === 'auth_code'
+                              ? '粘贴 Google 授权码：'
+                              : '浏览器未自动回跳？可粘贴地址栏中的完整回调链接：'}
+                          </span>
+                          <div className="ss-mig-oauth-callback-row">
+                            <input
+                              type="text"
+                              className="dt-input dt-input-mono"
+                              value={oauthCallbackInput}
+                              onChange={(e) => setOauthCallbackInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+                                e.preventDefault();
+                                if (!oauthCallbackBusy && oauthCallbackInput.trim()) {
+                                  void handleOAuthCallbackSubmit();
+                                }
+                              }}
+                              placeholder={
+                                oauthSession.manualInputKind === 'auth_code'
+                                  ? '粘贴浏览器里显示的授权码（如 4/0A...）'
+                                  : oauthSession.callbackUrl || 'http://127.0.0.1:...'
+                              }
+                            />
+                            <button
+                              type="button"
+                              className={
+                                oauthSession.manualInputKind === 'auth_code'
+                                  ? 'dt-btn-primary'
+                                  : 'dt-btn'
+                              }
+                              disabled={oauthCallbackBusy || !oauthCallbackInput.trim()}
+                              onClick={() => void handleOAuthCallbackSubmit()}
+                            >
+                              {oauthSession.manualInputKind === 'auth_code'
+                                ? oauthCallbackBusy
+                                  ? '验证授权码中…'
+                                  : '确认授权'
+                                : oauthCallbackBusy
+                                  ? '提交中…'
+                                  : '提交回调'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="dt-modal-foot">
+                    {oauthSession ? (
+                      <>
+                        <button
+                          type="button"
+                          className="dt-btn"
+                          onClick={() => {
+                            void cancelActiveOAuth();
+                            setError(null);
+                          }}
+                        >
+                          取消登录
+                        </button>
+                        {oauthSession.completionMode === 'manual_confirm' && (
+                          <button
+                            type="button"
+                            className="dt-btn-primary"
+                            disabled={busy}
+                            onClick={() => void handleOAuthManualConfirm()}
+                          >
+                            {busy ? '正在导入…' : '我已完成登录，导入账号'}
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="dt-btn"
+                          onClick={isTargetedReauth ? handleCloseModal : handleBackToDiscover}
+                        >
+                          {isTargetedReauth ? '关闭' : '返回'}
+                        </button>
+                        <button
+                          type="button"
+                          className="dt-btn-primary"
+                          disabled={busy || !supportsVaultOAuth(activeOAuthPlatformId)}
+                          onClick={() => void handleOAuthLaunch('unified')}
+                        >
+                          {busy
+                            ? '发起中…'
+                            : activeOAuthPlatformId === 'claude_manager'
+                              ? '打开 Claude 独立登录窗口'
+                              : reauthTarget
+                                ? `打开浏览器授权 ${activeOAuthPlatformLabel}`
+                                : `打开浏览器登录 ${activeOAuthPlatformLabel}`}
+                        </button>
+                      </>
+                    )}
                   </div>
                 </>
               )}
@@ -1463,7 +1795,7 @@ export function AccountMigrationModal({
                       placeholder="[ { ... }, { ... } ]"
                     />
                   </label>
-                  <div className="ss-vault-modal-foot">
+                  <div className="dt-modal-foot">
                     <button type="button" className="dt-btn" onClick={() => setStep('discover')}>
                       返回
                     </button>
@@ -1520,11 +1852,13 @@ export function AccountMigrationModal({
                   </div>
                 ))}
               </div>
-              <div className="ss-vault-modal-foot">
-                <button type="button" className="dt-btn" onClick={() => setStep('discover')}>
-                  继续添加
-                </button>
-                <button type="button" className="dt-btn-primary" onClick={onClose}>
+              <div className="dt-modal-foot">
+                {!isTargetedReauth && (
+                  <button type="button" className="dt-btn" onClick={handleBackToDiscover}>
+                    继续添加
+                  </button>
+                )}
+                <button type="button" className="dt-btn-primary" onClick={handleCloseModal}>
                   完成
                 </button>
               </div>

@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { scrollElementIntoView } from '../utils/reducedMotion';
 
@@ -90,7 +91,7 @@ export function ModalErrorMessage({
       className={className}
       style={{ ...BASE_STYLE, ...spacingStyle, ...style }}
     >
-      {message}
+      {/^((?:Account )?error:\s*|[A-Z]{3,}_\w+|TypeError:)/i.test(message) ? displayError(message) : message}
     </div>
   );
 }

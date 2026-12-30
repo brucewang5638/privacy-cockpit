@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { DialogSurface } from './DialogFrame';
 /**
  * 分组管理弹窗组件
@@ -184,7 +185,7 @@ export const GroupSettingsModal: React.FC<GroupSettingsModalProps> = ({
       onClose();
     } catch (err) {
       console.error('Failed to save group settings:', err);
-      setError(String(err));
+      setError(displayError(err));
     } finally {
       setSaving(false);
     }

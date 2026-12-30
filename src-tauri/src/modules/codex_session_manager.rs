@@ -506,7 +506,7 @@ pub fn list_sessions_across_instances(
 
     for instance in &instances {
         let running = is_instance_running(instance, &process_entries);
-        for snapshot in load_thread_snapshots(instance)? {
+        for snapshot in scan_thread_snapshots(instance, None, true)? {
             unique_paths
                 .entry(snapshot.id.clone())
                 .and_modify(|path| *path = None)
@@ -1655,7 +1655,7 @@ fn collect_export_session_entries(
     let instances = collect_instances()?;
     let mut selected = HashMap::<String, (CodexSyncInstance, ThreadSnapshot)>::new();
     for instance in &instances {
-        for snapshot in scan_thread_snapshots(instance, Some(requested_ids))? {
+        for snapshot in scan_thread_snapshots(instance, Some(requested_ids), false)? {
             if !requested_ids.contains(&snapshot.id) {
                 continue;
             }
@@ -2188,13 +2188,55 @@ fn is_instance_running(
         .is_some()
 }
 
+// 仅缓存列表所需的编号、目录和活动时间，不保留会话正文或完整元数据。
+type ListingStamp = (u64, SystemTime);
+#[derive(Clone)]
+struct ListingEntry {
+    stamp: ListingStamp,
+    meta: JsonValue,
+    activity: Option<i64>,
+}
+static LISTING_CACHE: LazyLock<Mutex<HashMap<PathBuf, ListingEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn listing_stamp(path: &Path) -> Option<ListingStamp> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    meta.is_file().then_some((meta.len(), meta.modified().ok()?))
+}
+
+fn cached_listing(path: &Path, stamp: ListingStamp) -> Option<ListingEntry> {
+    let cache = LISTING_CACHE.lock().ok()?;
+    cache.get(path).filter(|entry| entry.stamp == stamp).cloned()
+}
+
+fn remember_listing(path: &Path, entry: ListingEntry) {
+    if let Ok(mut cache) = LISTING_CACHE.lock() {
+        if cache.len() >= 16384 && !cache.contains_key(path) {
+            return;
+        }
+        cache.insert(path.to_owned(), entry);
+    }
+}
+
+#[test]
+fn listing_cache_invalidates_on_length_or_time_change() {
+    let path = Path::new("synthetic-session");
+    let stamp = (12, UNIX_EPOCH);
+    remember_listing(path, ListingEntry { stamp, meta: json!({"id":"sample"}), activity: Some(7) });
+    assert_eq!(cached_listing(path, stamp).unwrap().activity, Some(7));
+    assert!(cached_listing(path, (13, UNIX_EPOCH)).is_none());
+    assert!(cached_listing(path, (12, UNIX_EPOCH + Duration::from_secs(1))).is_none());
+    LISTING_CACHE.lock().unwrap().remove(path);
+}
+
 fn load_thread_snapshots(instance: &CodexSyncInstance) -> Result<Vec<ThreadSnapshot>, String> {
-    scan_thread_snapshots(instance, None)
+    scan_thread_snapshots(instance, None, false)
 }
 
 fn scan_thread_snapshots(
     instance: &CodexSyncInstance,
     export_selection: Option<&HashSet<String>>,
+    listing: bool,
 ) -> Result<Vec<ThreadSnapshot>, String> {
     let session_index_map = read_session_index_map(&instance.data_dir)?;
     let display_context = modules::codex_session_display::SessionDisplayContext::load(&instance.data_dir);
@@ -2212,7 +2254,10 @@ fn scan_thread_snapshots(
             if compressed && readable_plain_paths.contains(&rollout_path.with_extension("")) {
                 continue;
             }
-            let session_meta = match read_rollout_session_meta(&rollout_path) {
+            let stamp = listing.then(|| listing_stamp(&rollout_path)).flatten();
+            let cached = stamp.and_then(|key| cached_listing(&rollout_path, key));
+            let session_meta = match cached.as_ref().map(|item| Ok(Some(item.meta.clone())))
+                .unwrap_or_else(|| read_rollout_session_meta(&rollout_path)) {
                 Ok(Some(metadata)) => metadata,
                 Ok(None) => continue,
                 Err(error) => {
@@ -2246,10 +2291,24 @@ fn scan_thread_snapshots(
                 .resolve_title(&id, index_title.as_deref())
                 .unwrap_or_else(|| id.clone());
             let project_name = display_context.project_name_for_cwd(&cwd);
-            let updated_at = resolve_thread_snapshot_updated_at_seconds(
-                session_index_map.get(&id),
-                &rollout_path,
-            );
+            // 只读列表复用文件摘要，标题、索引时间和当前分支仍按本次扫描结果判断。
+            let activity = match cached {
+                Some(item) => item.activity,
+                None => {
+                    let activity = rollout_file_activity_seconds(&rollout_path);
+                    if let Some(key) = stamp {
+                        if listing_stamp(&rollout_path) == Some(key) {
+                            remember_listing(&rollout_path, ListingEntry {
+                                stamp: key,
+                                meta: json!({"payload": {"id": id, "cwd": cwd}}),
+                                activity,
+                            });
+                        }
+                    }
+                    activity
+                }
+            };
+            let updated_at = resolve_listing_time(session_index_map.get(&id), &rollout_path, activity);
             let session_index_entry = session_index_map
                 .get(&id)
                 .cloned()
@@ -2571,8 +2630,15 @@ fn resolve_thread_snapshot_updated_at_seconds(
     session_index_entry: Option<&JsonValue>,
     rollout_path: &Path,
 ) -> Option<i64> {
+    resolve_listing_time(session_index_entry, rollout_path, rollout_file_activity_seconds(rollout_path))
+}
+
+fn resolve_listing_time(
+    session_index_entry: Option<&JsonValue>,
+    rollout_path: &Path,
+    activity: Option<i64>,
+) -> Option<i64> {
     let indexed = session_index_entry.and_then(parse_session_index_updated_at_seconds);
-    let activity = rollout_file_activity_seconds(rollout_path);
     let resolved = match (indexed, activity) {
         (Some(indexed), Some(activity))
             if indexed.abs_diff(activity) > SESSION_INDEX_ACTIVITY_DRIFT_SECONDS as u64 =>

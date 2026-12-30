@@ -784,7 +784,7 @@ export function buildAntigravityAccountPresentation(
         label: item.label,
         percentage: 0,
         quotaClass: 'neutral',
-        valueText: '—',
+        valueText: '未知',
         hintText: reason,
         resetText: reason,
         showProgress: false,
@@ -1975,7 +1975,7 @@ export function buildKiroAccountPresentation(
           days: Math.max(0, Math.round(credits.bonusExpireDays)),
           defaultValue: "{{days}} days",
         })
-      : t("kiro.credits.expiryUnknown", "—");
+      : t("kiro.credits.expiryUnknown", "未知");
   const cycleText = credits.planEndsAt
     ? formatKiroResetTime(credits.planEndsAt, t)
     : t("common.shared.credits.planEndsUnknown", "配额周期时间未知");
@@ -2068,11 +2068,11 @@ export function buildCursorAccountPresentation(
       label,
       percentage: percentage ?? 0,
       quotaClass: percentage == null ? "neutral" : getCursorUsageQuotaClass(percentage),
-      valueText: percentage == null ? "—" : t("cursor.quota.usedPercent", { percent: Math.round(percentage) }),
+      valueText: percentage == null ? "未知" : t("cursor.quota.usedPercent", { percent: Math.round(percentage) }),
       showProgress: percentage != null,
       resetAt,
       resetText: resetAt === undefined ? undefined : t("common.shared.quota.resetAt", {
-        time: resetAt ? formatCodexResetTimeAbsolute(resetAt) : "—",
+        time: resetAt ? formatCodexResetTimeAbsolute(resetAt) : "未知",
       }),
     });
   };
@@ -2092,7 +2092,7 @@ export function buildCursorAccountPresentation(
         amount: formatCursorUsageDollars(credits.autoTopUpAmountCents),
       })
       : undefined;
-    addValue("auto_top_up", t("cursor.quota.autoTopUp"), enabled == null ? "—" : t(enabled ? "common.enabled" : "common.disabled"), topUpDetails);
+    addValue("auto_top_up", t("cursor.quota.autoTopUp"), enabled == null ? "未知" : t(enabled ? "common.enabled" : "common.disabled"), topUpDetails);
   } else {
     if (usage.inlineSuggestionsUsedPercent != null || usage.allowanceResetAt != null) {
       addPercent("total", quotaLabel, usage.inlineSuggestionsUsedPercent, usage.allowanceResetAt ?? null);
@@ -2132,7 +2132,7 @@ export function buildCursorAccountPresentation(
     }
   }
   if (quotaItems.length === 0) {
-    addValue("total", quotaLabel, "—");
+    addValue("total", quotaLabel, "未知");
   }
 
   return {

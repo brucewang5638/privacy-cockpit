@@ -25,10 +25,10 @@ $manifestContent = @'
 '@
 
 # Build (or reuse) the lib test binary without running it.
-cargo test --locked --package cockpit-tools --lib --no-run
+cargo test --locked --package privacy-cockpit --lib --no-run
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$testExe = Get-ChildItem '..\target\debug\deps\antigravity_cockpit_tools_lib-*.exe' |
+$testExe = Get-ChildItem '..\target\debug\deps\privacy_cockpit_lib-*.exe' |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $testExe) { Write-Error 'lib test executable not found' }
 

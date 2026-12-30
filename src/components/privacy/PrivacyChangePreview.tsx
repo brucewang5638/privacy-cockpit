@@ -76,7 +76,7 @@ export function PrivacyChangePreview({
           <div className="ps-hero-title">{stale ? '所选范围已变化，此预览已过期' : plan.headline}</div>
           <div className="ps-hero-desc">
             {stale
-              ? '为避免误改其他客户端配置，请重新生成预览后再应用。'
+              ? '请选择正确的平台，重新预览后再应用。'
               : plan.scopeWarning}
           </div>
         </div>
@@ -99,12 +99,12 @@ export function PrivacyChangePreview({
           <span className="ps-card-title">
             {activeCount > 0 ? `已选 ${activeCount} 项` : '无待写入项'}
           </span>
-          <span className="ps-card-meta">应用前将逐项再次核对文件版本与目标范围</span>
+          <span className="ps-card-meta">应用前会再次检查文件和平台</span>
         </div>
 
         {plan.targets.length === 0 ? (
           <div className="dt-row dt-row-note">
-            <span>当前范围没有需要自动修改的配置文件。</span>
+            <span>没有需要自动修改的文件。</span>
           </div>
         ) : (
           plan.targets.map((target) => {
@@ -120,6 +120,7 @@ export function PrivacyChangePreview({
                   <label className="ps-preview-check">
                     <input
                       type="checkbox"
+                      className="dt-checkbox"
                       checked={checked}
                       disabled={!isWritable || stale || applying}
                       onChange={() => toggleSelect(target.targetId)}
@@ -182,7 +183,7 @@ export function PrivacyChangePreview({
                     )}
                     {target.beforeSha256 && (
                       <div className="ps-card-meta">
-                        当前文件指纹：<code>{target.beforeSha256.slice(0, 12)}…</code>
+                        当前文件识别码 <code>{target.beforeSha256.slice(0, 12)}…</code>
                       </div>
                     )}
                   </div>
@@ -207,14 +208,14 @@ export function PrivacyChangePreview({
           <span className="dt-row-label" style={{ width: 112, flexShrink: 0 }}>备份与恢复</span>
           <span className="dt-row-desc">
             <Lock size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
-            同一文件的多项修改会合并为一次写入并生成唯一独立备份；原配置可能含凭据，备份按敏感文件控制保留期限，支持在「操作与恢复」逐文件恢复。
+            每个文件只改一次，改前会单独备份。备份可能含密钥，有保留期限。到「设置 → 备份与恢复」可逐个恢复。
           </span>
         </div>
         <div className="dt-row">
           <span className="dt-row-label" style={{ width: 112, flexShrink: 0 }}>配置有变化时</span>
           <span className="dt-row-desc">
             <ShieldAlert size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
-            若文件在预览后被外部修改或格式损坏，松松会暂停该项写入，绝不以空配置覆盖原文件。
+            预览后文件有变动或格式损坏时，会跳过该文件。
           </span>
         </div>
       </section>
@@ -223,8 +224,8 @@ export function PrivacyChangePreview({
       <div className="ps-preview-footer">
         <span className="ps-card-meta">
           {blockedTargets.length > 0
-            ? `有 ${blockedTargets.length} 项因格式或范围问题已暂停，不会被写入。`
-            : '应用后将逐项显示结果与待验证内容。'}
+            ? `有 ${blockedTargets.length} 项格式或范围不符，将跳过。`
+            : '应用后会列出结果和还需检查的内容。'}
         </span>
         <div className="ps-btn-row">
           <button type="button" className="dt-btn" disabled={applying} onClick={onCancel}>

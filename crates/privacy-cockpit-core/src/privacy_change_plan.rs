@@ -12,24 +12,32 @@
 //! - Restoring checks live SHA-256 against `after_sha256` and refuses to overwrite
 //!   user manual edits, returning `conflict_preserved` with a sanitized diff summary.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use toml_edit::{value as toml_value, Document, Item, Table};
 use uuid::Uuid;
 
 use crate::privacy_dlp_hook::{
-    build_hook_command, ensure_hook_script_and_policy, inspect_json_hook_entries,
-    merge_songsong_hook_into_json_value, normalize_hook_mode,
+    build_hook_command, default_dlp_policy, inspect_json_hook_entries,
+    merge_songsong_hook_into_json_value, normalize_hook_mode, powershell_hook_script_content,
+    remove_songsong_hook_from_json_value, DLP_POLICY_FILE, HOOK_SCRIPT_NAME,
 };
 use crate::privacy_file_guard::CLAUDE_DENY_PATTERNS;
-use crate::privacy_vault::{atomic_write_bytes, sha256_hex};
+use crate::privacy_fingerprint::{
+    compute_fingerprint_file_bytes, fingerprint_target_display_name, list_profiles_at,
+    make_account_key, mark_profile_applied_at, normalize_fingerprint_target,
+    resolve_fingerprint_target_path, FINGERPRINT_PROFILES_FILE,
+};
+use crate::privacy_vault::{atomic_write_bytes_no_bak, sha256_hex};
 
 pub const PENDING_PLANS_FILE: &str = "pending_plans.json";
 pub const CHANGE_JOURNAL_FILE: &str = "change_journal.json";
+pub const BACKUP_MANIFEST_FILE: &str = "backup_manifest.json";
 pub const BACKUPS_DIR_NAME: &str = "backups";
 const MAX_PENDING_PLANS: usize = 10;
 const MAX_JOURNAL_RECORDS: usize = 100;
@@ -90,6 +98,8 @@ pub struct PrivacyChangePlan {
     pub plan_id: String,
     pub created_at: i64,
     pub scope: String,
+    #[serde(default)]
+    pub account_id: Option<String>,
     pub workspace_path: Option<String>,
     pub hook_mode: String,
     pub requested_actions: Vec<String>,
@@ -146,6 +156,26 @@ pub struct BackupRetentionSummary {
     pub expired_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedBackupRecord {
+    pub backup_path: String,
+    pub op_id: String,
+    pub target_id: String,
+    pub source_file_path: String,
+    pub sha256: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupCleanupResult {
+    pub removed_count: usize,
+    pub failed_count: usize,
+    pub failed_paths: Vec<String>,
+}
+
 fn sha256_file(path: &Path) -> Result<Option<String>, String> {
     if !path.exists() {
         return Ok(None);
@@ -200,150 +230,107 @@ fn inspect_json_object_file(path: &Path) -> Result<(Option<Value>, Option<String
     Ok((Some(val), Some(sha)))
 }
 
+fn parse_toml_document_strict(text: &str) -> Result<Document, String> {
+    text.parse::<Document>()
+        .map_err(|e| format!("config.toml 语法解析失败（{e}），已暂停写入以避免损坏原配置。"))
+}
+
 fn has_codex_telemetry_hardened(text: &str) -> (bool, Vec<String>) {
-    let checks = [
-        ("analytics", "enabled", "false"),
-        ("feedback", "enabled", "false"),
-        ("otel", "log_user_prompt", "false"),
-        ("otel", "exporter", "\"none\""),
-        ("otel", "metrics_exporter", "\"none\""),
-        ("otel", "trace_exporter", "\"none\""),
+    let Ok(doc) = text.parse::<Document>() else {
+        return (
+            false,
+            vec!["config.toml 无法解析".to_string()],
+        );
+    };
+    let bool_checks = [
+        ("analytics", "enabled", false),
+        ("feedback", "enabled", false),
+        ("otel", "log_user_prompt", false),
     ];
-    let sections = parse_toml_sections_light(text);
+    let str_checks = [
+        ("otel", "exporter", "none"),
+        ("otel", "metrics_exporter", "none"),
+        ("otel", "trace_exporter", "none"),
+    ];
     let mut missing = Vec::new();
-    for (sec, key, expected) in checks {
-        let got = sections
+    for (sec, key, expected) in bool_checks {
+        let got = doc
             .get(sec)
-            .and_then(|m| m.get(key))
-            .map(|s| s.trim().to_string());
-        if got.as_deref() != Some(expected) {
+            .and_then(|i| i.as_table())
+            .and_then(|t| t.get(key))
+            .and_then(|i| i.as_bool());
+        if got != Some(expected) {
             missing.push(format!("[{sec}] {key} = {expected}"));
+        }
+    }
+    for (sec, key, expected) in str_checks {
+        let got = doc
+            .get(sec)
+            .and_then(|i| i.as_table())
+            .and_then(|t| t.get(key))
+            .and_then(|i| i.as_str());
+        if got != Some(expected) {
+            missing.push(format!("[{sec}] {key} = \"{expected}\""));
         }
     }
     (missing.is_empty(), missing)
 }
 
-fn parse_toml_sections_light(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
-    let mut map: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-    let mut current = String::new();
-    for raw_line in text.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            current = line[1..line.len() - 1].trim().to_string();
-            map.entry(current.clone()).or_default();
-            continue;
-        }
-        if let Some((k, v)) = line.split_once('=') {
-            map.entry(current.clone())
-                .or_default()
-                .insert(k.trim().to_string(), v.trim().to_string());
-        }
-    }
-    map
+/// Validates TOML strictly via `toml_edit::Document` so invalid syntax always fails closed.
+fn validate_strict_toml(text: &str) -> Result<(), String> {
+    parse_toml_document_strict(text).map(|_| ())
 }
 
-/// Validates basic TOML structure without requiring `toml_edit` in the core crate.
-/// Rejects malformed lines like `[[broken` or unclosed brackets so we never wipe a broken file.
-fn validate_basic_toml(text: &str) -> Result<(), String> {
-    let mut in_multiline = false;
-    for (idx, raw_line) in text.lines().enumerate() {
-        let line = raw_line.trim();
-        if line.contains("\"\"\"") {
-            let count = line.matches("\"\"\"").count();
-            if count % 2 == 1 {
-                in_multiline = !in_multiline;
-            }
-            continue;
-        }
-        if in_multiline {
-            continue;
-        }
-        let no_comment = line.split('#').next().unwrap_or("").trim();
-        if no_comment.is_empty() {
-            continue;
-        }
-        if no_comment.starts_with('[') {
-            let valid_table = (no_comment.starts_with("[[") && no_comment.ends_with("]]"))
-                || (no_comment.ends_with(']') && !no_comment.starts_with("[["));
-            if !valid_table || no_comment.contains('=') {
-                return Err(format!(
-                    "config.toml 第 {} 行格式异常，已暂停写入以避免损坏原配置。",
-                    idx + 1
-                ));
-            }
-        }
-    }
-    if in_multiline {
-        return Err("config.toml 存在未闭合的多行字符串，已暂停写入。".to_string());
-    }
-    Ok(())
-}
-
-/// Upserts `[section] key = value_literal` cleanly while preserving unrelated lines & order.
+/// Upserts `[section] key = value_literal` using `toml_edit` while preserving comments & formatting.
 pub fn upsert_toml_key(text: &str, section: &str, key: &str, value_literal: &str) -> String {
-    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let target_header = format!("[{section}]");
-    let mut sec_start: Option<usize> = None;
-    let mut sec_end = lines.len();
-
-    for (i, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if trimmed == target_header {
-            sec_start = Some(i);
-            continue;
-        }
-        if sec_start.is_some() && trimmed.starts_with('[') && trimmed.ends_with(']') {
-            sec_end = i;
-            break;
+    let mut doc = text.parse::<Document>().unwrap_or_else(|_| Document::new());
+    if !doc.contains_key(section) {
+        doc.insert(section, Item::Table(Table::new()));
+    }
+    if let Some(tbl) = doc.get_mut(section).and_then(|i| i.as_table_mut()) {
+        if value_literal == "false" {
+            tbl.insert(key, toml_value(false));
+        } else if value_literal == "true" {
+            tbl.insert(key, toml_value(true));
+        } else {
+            let trimmed = value_literal.trim().trim_matches('"');
+            tbl.insert(key, toml_value(trimmed));
         }
     }
+    doc.to_string()
+}
 
-    let entry_line = format!("{key} = {value_literal}");
-    if let Some(start) = sec_start {
-        for line in &mut lines[(start + 1)..sec_end] {
-            let trimmed = line.split('#').next().unwrap_or("").trim();
-            if let Some((k, _)) = trimmed.split_once('=') {
-                if k.trim() == key {
-                    *line = entry_line;
-                    return ensure_trailing_newline(lines.join("\n"));
-                }
-            }
-        }
-        lines.insert(sec_end, entry_line);
+fn apply_codex_telemetry_to_toml(existing: &str) -> Result<String, String> {
+    let mut doc = if existing.trim().is_empty() {
+        Document::new()
     } else {
-        if !lines.is_empty() && !lines.last().unwrap().trim().is_empty() {
-            lines.push(String::new());
-        }
-        lines.push(target_header);
-        lines.push(entry_line);
-    }
-
-    ensure_trailing_newline(lines.join("\n"))
-}
-
-fn ensure_trailing_newline(mut s: String) -> String {
-    if !s.is_empty() && !s.ends_with('\n') {
-        s.push('\n');
-    }
-    s
-}
-
-fn apply_codex_telemetry_to_toml(existing: &str) -> String {
-    let mut out = existing.to_string();
+        parse_toml_document_strict(existing)?
+    };
     for (sec, key, val) in [
-        ("analytics", "enabled", "false"),
-        ("feedback", "enabled", "false"),
-        ("otel", "log_user_prompt", "false"),
-        ("otel", "exporter", "\"none\""),
-        ("otel", "metrics_exporter", "\"none\""),
-        ("otel", "trace_exporter", "\"none\""),
+        ("analytics", "enabled", false),
+        ("feedback", "enabled", false),
+        ("otel", "log_user_prompt", false),
     ] {
-        out = upsert_toml_key(&out, sec, key, val);
+        if !doc.contains_key(sec) {
+            doc.insert(sec, Item::Table(Table::new()));
+        }
+        let tbl = doc
+            .get_mut(sec)
+            .and_then(|i| i.as_table_mut())
+            .ok_or_else(|| format!("config.toml [{sec}] 不是表结构，已拒绝覆盖。"))?;
+        tbl.insert(key, toml_value(val));
     }
-    out
+    if !doc.contains_key("otel") {
+        doc.insert("otel", Item::Table(Table::new()));
+    }
+    let otel_tbl = doc
+        .get_mut("otel")
+        .and_then(|i| i.as_table_mut())
+        .ok_or_else(|| "config.toml [otel] 不是表结构，已拒绝覆盖。".to_string())?;
+    otel_tbl.insert("exporter", toml_value("none"));
+    otel_tbl.insert("metrics_exporter", toml_value("none"));
+    otel_tbl.insert("trace_exporter", toml_value("none"));
+    Ok(doc.to_string())
 }
 
 fn apply_claude_telemetry_to_json(root: &mut Value) -> Result<(), String> {
@@ -441,6 +428,12 @@ fn missing_ignore_lines(path: &Path) -> Vec<String> {
         .collect()
 }
 
+fn normalize_opt_str(v: Option<&str>) -> Option<String> {
+    v.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 fn load_pending_plans(app_privacy_dir: &Path) -> Vec<PrivacyChangePlan> {
     let path = app_privacy_dir.join(PENDING_PLANS_FILE);
     let Ok(raw) = fs::read_to_string(path) else {
@@ -453,7 +446,7 @@ fn save_pending_plans(app_privacy_dir: &Path, plans: &[PrivacyChangePlan]) -> Re
     let path = app_privacy_dir.join(PENDING_PLANS_FILE);
     let bytes = serde_json::to_vec_pretty(plans)
         .map_err(|e| format!("无法保存改动计划：{e}"))?;
-    atomic_write_bytes(&path, &bytes)
+    atomic_write_bytes_no_bak(&path, &bytes)
 }
 
 pub fn load_operations_at(app_privacy_dir: &Path) -> Vec<PrivacyOperationRecord> {
@@ -471,7 +464,43 @@ fn save_operations_at(
     let path = app_privacy_dir.join(CHANGE_JOURNAL_FILE);
     let bytes = serde_json::to_vec_pretty(records)
         .map_err(|e| format!("无法保存操作记录：{e}"))?;
-    atomic_write_bytes(&path, &bytes)
+    atomic_write_bytes_no_bak(&path, &bytes)
+}
+
+pub fn load_backup_manifest_at(app_privacy_dir: &Path) -> Vec<ManagedBackupRecord> {
+    let path = app_privacy_dir.join(BACKUP_MANIFEST_FILE);
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_backup_manifest_at(
+    app_privacy_dir: &Path,
+    entries: &[ManagedBackupRecord],
+) -> Result<(), String> {
+    let path = app_privacy_dir.join(BACKUP_MANIFEST_FILE);
+    let bytes = serde_json::to_vec_pretty(entries)
+        .map_err(|e| format!("无法保存备份清单：{e}"))?;
+    atomic_write_bytes_no_bak(&path, &bytes)
+}
+
+fn register_managed_backup(
+    app_privacy_dir: &Path,
+    rec: ManagedBackupRecord,
+) -> Result<(), String> {
+    let mut entries = load_backup_manifest_at(app_privacy_dir);
+    entries.retain(|e| e.backup_path != rec.backup_path);
+    entries.insert(0, rec);
+    save_backup_manifest_at(app_privacy_dir, &entries)
+}
+
+fn is_under_app_backups_dir(app_privacy_dir: &Path, candidate: &Path) -> bool {
+    let backups_root = app_privacy_dir.join(BACKUPS_DIR_NAME);
+    match (fs::canonicalize(&backups_root), fs::canonicalize(candidate)) {
+        (Ok(root), Ok(cand)) => cand.starts_with(&root),
+        _ => candidate.starts_with(&backups_root),
+    }
 }
 
 pub fn append_operation_at(
@@ -495,10 +524,68 @@ pub fn build_change_plan_at(
     workspace_path: Option<&Path>,
     hook_mode: &str,
 ) -> Result<PrivacyChangePlan, String> {
+    build_change_plan_with_account_at(
+        app_privacy_dir,
+        scope,
+        None,
+        requested_actions,
+        home,
+        hook_dir,
+        workspace_path,
+        hook_mode,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_change_plan_with_account_at(
+    app_privacy_dir: &Path,
+    scope: &str,
+    account_id: Option<&str>,
+    requested_actions: &[String],
+    home: &Path,
+    hook_dir: &Path,
+    workspace_path: Option<&Path>,
+    hook_mode: &str,
+) -> Result<PrivacyChangePlan, String> {
+    build_change_plan_full_at(
+        app_privacy_dir,
+        scope,
+        account_id,
+        requested_actions,
+        home,
+        dirs::config_dir().as_deref(),
+        hook_dir,
+        workspace_path,
+        hook_mode,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_change_plan_full_at(
+    app_privacy_dir: &Path,
+    scope: &str,
+    account_id: Option<&str>,
+    requested_actions: &[String],
+    home: &Path,
+    config_dir: Option<&Path>,
+    hook_dir: &Path,
+    workspace_path: Option<&Path>,
+    hook_mode: &str,
+) -> Result<PrivacyChangePlan, String> {
     let norm_scope = normalize_scope(scope);
+    let norm_account = normalize_opt_str(account_id);
     let norm_mode = normalize_hook_mode(hook_mode);
     let want_codex = norm_scope == "all" || norm_scope == "codex";
     let want_claude = norm_scope == "all" || norm_scope == "claude_manager";
+    let managed_script_path = hook_dir.join(HOOK_SCRIPT_NAME);
+    let policy_path = hook_dir.join(DLP_POLICY_FILE);
+
+    let want_uninstall_hooks = requested_actions
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("uninstall_hooks"));
+    let want_fingerprint = requested_actions
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("fingerprint"));
 
     let valid_ws = workspace_path
         .filter(|p| !p.as_os_str().is_empty())
@@ -509,8 +596,318 @@ pub fn build_change_plan_at(
 
     let mut targets = Vec::new();
 
+    // --- Single-client Per-Account Software Device Fingerprint (never broadcasts!) ---
+    if want_fingerprint {
+        match normalize_fingerprint_target(&norm_scope) {
+            None => {
+                targets.push(PlannedTargetChange {
+                    target_id: "fingerprint_unsupported".to_string(),
+                    client: norm_scope.clone(),
+                    scope_note: "应用层软件标识（仅支持单个受支持客户端）".to_string(),
+                    title: "应用账号专属软件指纹".to_string(),
+                    file_path: "(不支持当前所选范围)".to_string(),
+                    action_kind: "blocked".to_string(),
+                    existed_before: false,
+                    before_sha256: None,
+                    summary: "当前所选客户端不支持应用层软件指纹写入。".to_string(),
+                    diff_preview: Vec::new(),
+                    preserved_items: Vec::new(),
+                    post_verify_hint: String::new(),
+                    blocked_reason: Some(
+                        "当前所选客户端不支持应用层软件指纹写入（请选择具体支持的单个客户端，或改用 Windows Sandbox 沙盒）。".to_string(),
+                    ),
+                    selected_default: false,
+                });
+            }
+            Some(norm_target) => {
+                let display_name = fingerprint_target_display_name(norm_target);
+                let profiles_path = app_privacy_dir.join(FINGERPRINT_PROFILES_FILE);
+                let profile_opt = norm_account.as_deref().and_then(|acc_id| {
+                    let exact_key = make_account_key(&norm_scope, acc_id);
+                    let norm_key = make_account_key(norm_target, acc_id);
+                    list_profiles_at(&profiles_path).into_iter().find(|p| {
+                        p.account_key == exact_key
+                            || p.account_key == norm_key
+                            || (p.account_id == acc_id
+                                && normalize_fingerprint_target(&p.platform_id) == Some(norm_target))
+                    })
+                });
+                if let Some(profile) = profile_opt {
+                    match resolve_fingerprint_target_path(norm_target, home, config_dir) {
+                        Err(err) => {
+                            targets.push(PlannedTargetChange {
+                                target_id: format!("fingerprint_{norm_target}"),
+                                client: norm_target.to_string(),
+                                scope_note: format!("仅限 {display_name} · 账号专属软件标识"),
+                                title: format!("应用 {display_name} 专属软件指纹"),
+                                file_path: "(未检测到配置文件)".to_string(),
+                                action_kind: "blocked".to_string(),
+                                existed_before: false,
+                                before_sha256: None,
+                                summary: "未检测到可写入的客户端配置。".to_string(),
+                                diff_preview: Vec::new(),
+                                preserved_items: Vec::new(),
+                                post_verify_hint: String::new(),
+                                blocked_reason: Some(err),
+                                selected_default: false,
+                            });
+                        }
+                        Ok((_, target_path)) => {
+                            let existed = target_path.exists();
+                            let before_bytes = fs::read(&target_path).ok();
+                            let before_sha = before_bytes.as_deref().map(sha256_hex);
+                            let file_name = target_path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("config");
+                            match compute_fingerprint_file_bytes(&profile, norm_target, &target_path) {
+                                Err(err) => {
+                                    targets.push(PlannedTargetChange {
+                                        target_id: format!("fingerprint_{norm_target}"),
+                                        client: norm_target.to_string(),
+                                        scope_note: format!("仅限 {display_name} · 账号专属软件标识"),
+                                        title: format!("应用账号专属软件指纹 · {file_name}"),
+                                        file_path: target_path.display().to_string(),
+                                        action_kind: "blocked".to_string(),
+                                        existed_before: existed,
+                                        before_sha256: before_sha,
+                                        summary: "配置文件解析失败，已暂停写入。".to_string(),
+                                        diff_preview: Vec::new(),
+                                        preserved_items: Vec::new(),
+                                        post_verify_hint: "请先修复文件语法后重新预览。".to_string(),
+                                        blocked_reason: Some(err),
+                                        selected_default: false,
+                                    });
+                                }
+                                Ok((next_bytes, diff_preview, preserved_items)) => {
+                                    let already_same = before_bytes.as_deref() == Some(next_bytes.as_slice());
+                                    targets.push(PlannedTargetChange {
+                                        target_id: format!("fingerprint_{norm_target}"),
+                                        client: norm_target.to_string(),
+                                        scope_note: format!(
+                                            "仅限 {display_name} · 账号专属软件标识（不修改系统 MachineGuid 或物理网卡 MAC）"
+                                        ),
+                                        title: format!("应用账号专属软件指纹 · {file_name}"),
+                                        file_path: target_path.display().to_string(),
+                                        action_kind: if already_same {
+                                            "no_change"
+                                        } else if existed {
+                                            "merge_update"
+                                        } else {
+                                            "create"
+                                        }
+                                        .to_string(),
+                                        existed_before: existed,
+                                        before_sha256: before_sha,
+                                        summary: if already_same {
+                                            format!("{display_name} 当前已使用该账号的专属软件指纹，无需重复写入。")
+                                        } else {
+                                            format!("将把账号「{}」的固定软件指纹写入 {display_name}，不影响其他客户端。", profile.account_label)
+                                        },
+                                        diff_preview,
+                                        preserved_items,
+                                        post_verify_hint: "若该客户端正在运行，必须完全关闭并重启后新指纹才会生效。".to_string(),
+                                        blocked_reason: None,
+                                        selected_default: !already_same,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    targets.push(PlannedTargetChange {
+                        target_id: format!("fingerprint_{norm_target}"),
+                        client: norm_target.to_string(),
+                        scope_note: format!("仅限 {display_name} · 账号专属软件标识"),
+                        title: format!("应用 {display_name} 专属软件指纹"),
+                        file_path: "(尚未生成指纹)".to_string(),
+                        action_kind: "blocked".to_string(),
+                        existed_before: false,
+                        before_sha256: None,
+                        summary: "请先为该账号生成专属软件指纹。".to_string(),
+                        diff_preview: Vec::new(),
+                        preserved_items: Vec::new(),
+                        post_verify_hint: String::new(),
+                        blocked_reason: Some("请先为该账号生成专属软件指纹，再预览并应用。".to_string()),
+                        selected_default: false,
+                    });
+                }
+            }
+        }
+    }
+
+    // --- Uninstall Hooks via Change Plan (preserves user same-named scripts & backs up!) ---
+    if want_uninstall_hooks {
+        if want_codex {
+            let hooks_path = home.join(".codex").join("hooks.json");
+            let existed = hooks_path.exists();
+            match inspect_json_object_file(&hooks_path) {
+                Err(err) => targets.push(PlannedTargetChange {
+                    target_id: "codex_hooks_uninstall".to_string(),
+                    client: "codex".to_string(),
+                    scope_note: "仅限 Codex · 用户级设置".to_string(),
+                    title: "移除松松发送前检查 · hooks.json".to_string(),
+                    file_path: hooks_path.display().to_string(),
+                    action_kind: "blocked".to_string(),
+                    existed_before: existed,
+                    before_sha256: sha256_file(&hooks_path).ok().flatten(),
+                    summary: "配置文件解析失败，已暂停卸载。".to_string(),
+                    diff_preview: Vec::new(),
+                    preserved_items: Vec::new(),
+                    post_verify_hint: "请先修复 JSON 语法后重试。".to_string(),
+                    blocked_reason: Some(err),
+                    selected_default: false,
+                }),
+                Ok((_, before_sha)) => {
+                    let (registered, _, other_count, _) =
+                        inspect_json_hook_entries(Some(&hooks_path), &managed_script_path);
+                    targets.push(PlannedTargetChange {
+                        target_id: "codex_hooks_uninstall".to_string(),
+                        client: "codex".to_string(),
+                        scope_note: "仅限 Codex · 用户级设置".to_string(),
+                        title: "移除松松发送前检查 · hooks.json".to_string(),
+                        file_path: hooks_path.display().to_string(),
+                        action_kind: if registered { "merge_update" } else { "no_change" }.to_string(),
+                        existed_before: existed,
+                        before_sha256: before_sha,
+                        summary: if registered {
+                            "仅移除指向松松受管脚本的检查条目，卸载后可从「操作与恢复」还原。".to_string()
+                        } else {
+                            "未检测到松松受管检查条目，无需改动。".to_string()
+                        },
+                        diff_preview: if registered {
+                            vec![format!("- UserPromptSubmit: {}", managed_script_path.display())]
+                        } else {
+                            Vec::new()
+                        },
+                        preserved_items: if other_count > 0 {
+                            vec![format!("保留已有的 {other_count} 条用户检查（含同名自建脚本）及顺序")]
+                        } else {
+                            vec!["保留其他 hooks.json 字段".to_string()]
+                        },
+                        post_verify_hint: "移除后 Codex 不再执行松松发送前检查，建议重新运行 /hooks 确认。".to_string(),
+                        blocked_reason: None,
+                        selected_default: registered,
+                    });
+                }
+            }
+        }
+        if want_claude {
+            let claude_path = home.join(".claude").join("settings.json");
+            let existed = claude_path.exists();
+            match inspect_json_object_file(&claude_path) {
+                Err(err) => targets.push(PlannedTargetChange {
+                    target_id: "claude_hooks_uninstall".to_string(),
+                    client: "claude_manager".to_string(),
+                    scope_note: "仅限 Claude Code · 用户级设置".to_string(),
+                    title: "移除松松发送前检查 · settings.json".to_string(),
+                    file_path: claude_path.display().to_string(),
+                    action_kind: "blocked".to_string(),
+                    existed_before: existed,
+                    before_sha256: sha256_file(&claude_path).ok().flatten(),
+                    summary: "配置文件解析失败，已暂停卸载。".to_string(),
+                    diff_preview: Vec::new(),
+                    preserved_items: Vec::new(),
+                    post_verify_hint: "请先修复 JSON 语法后重试。".to_string(),
+                    blocked_reason: Some(err),
+                    selected_default: false,
+                }),
+                Ok((_, before_sha)) => {
+                    let (registered, _, other_count, _) =
+                        inspect_json_hook_entries(Some(&claude_path), &managed_script_path);
+                    targets.push(PlannedTargetChange {
+                        target_id: "claude_hooks_uninstall".to_string(),
+                        client: "claude_manager".to_string(),
+                        scope_note: "仅限 Claude Code · 用户级设置".to_string(),
+                        title: "移除松松发送前检查 · settings.json".to_string(),
+                        file_path: claude_path.display().to_string(),
+                        action_kind: if registered { "merge_update" } else { "no_change" }.to_string(),
+                        existed_before: existed,
+                        before_sha256: before_sha,
+                        summary: if registered {
+                            "仅移除指向松松受管脚本的检查条目，卸载后可从「操作与恢复」还原。".to_string()
+                        } else {
+                            "未检测到松松受管检查条目，无需改动。".to_string()
+                        },
+                        diff_preview: if registered {
+                            vec![format!("- UserPromptSubmit: {}", managed_script_path.display())]
+                        } else {
+                            Vec::new()
+                        },
+                        preserved_items: if other_count > 0 {
+                            vec![format!("保留已有的 {other_count} 条用户检查（含同名自建脚本）及顺序")]
+                        } else {
+                            vec!["保留其他 settings.json 字段".to_string()]
+                        },
+                        post_verify_hint: "移除后 Claude Code 不再执行松松发送前检查。".to_string(),
+                        blocked_reason: None,
+                        selected_default: registered,
+                    });
+                }
+            }
+        }
+    }
+
+    // --- Shared hook script & default policy (explicitly included in preview when changing!) ---
+    let want_install_hooks = !want_uninstall_hooks
+        && (want_codex || want_claude)
+        && has_action(requested_actions, "hooks");
+    if want_install_hooks {
+        let script_bytes = powershell_hook_script_content().as_bytes();
+        let script_exists = managed_script_path.exists();
+        let existing_script_bytes = fs::read(&managed_script_path).ok();
+        let script_same = existing_script_bytes.as_deref() == Some(script_bytes);
+        if !script_same {
+            let shared_scope_note =
+                "共享组件 · Codex 与 Claude Code 共用此脚本（任一客户端引用时都会受影响）"
+                    .to_string();
+            targets.push(PlannedTargetChange {
+                target_id: "shared_hook_script".to_string(),
+                client: "shared".to_string(),
+                scope_note: shared_scope_note,
+                title: if script_exists {
+                    "更新共享检查脚本 · dlp-pre-send-hook.ps1".to_string()
+                } else {
+                    "安装共享检查脚本 · dlp-pre-send-hook.ps1".to_string()
+                },
+                file_path: managed_script_path.display().to_string(),
+                action_kind: if script_exists { "merge_update" } else { "create" }.to_string(),
+                existed_before: script_exists,
+                before_sha256: existing_script_bytes.as_deref().map(sha256_hex),
+                summary: if script_exists {
+                    "脚本内容有更新；更新后所有引用此脚本的客户端都需要重新验证。".to_string()
+                } else {
+                    "在松松受控目录安装本地 DLP 拦截脚本（不写入系统目录）。".to_string()
+                },
+                diff_preview: vec![format!("+ {}", managed_script_path.display())],
+                preserved_items: vec!["不修改用户项目中的同名脚本".to_string()],
+                post_verify_hint: "共享脚本更新后，已记录的人工验证会自动标记为需重验。".to_string(),
+                blocked_reason: None,
+                selected_default: true,
+            });
+        }
+        if !policy_path.exists() {
+            targets.push(PlannedTargetChange {
+                target_id: "shared_dlp_policy".to_string(),
+                client: "shared".to_string(),
+                scope_note: "共享组件 · 8 类规则与白名单配置".to_string(),
+                title: "初始化默认防泄密规则 · dlp-policy.json".to_string(),
+                file_path: policy_path.display().to_string(),
+                action_kind: "create".to_string(),
+                existed_before: false,
+                before_sha256: None,
+                summary: "首次安装时创建默认 8 类规则配置（仅存 SHA-256 指纹，不存明文例外）。".to_string(),
+                diff_preview: vec![format!("+ {}", policy_path.display())],
+                preserved_items: Vec::new(),
+                post_verify_hint: "可在「防泄密规则」页调整每条规则为阻止、提示并放行或关闭。".to_string(),
+                blocked_reason: None,
+                selected_default: true,
+            });
+        }
+    }
+
     // --- Codex Targets ---
-    if want_codex && has_action(requested_actions, "hooks") {
+    if want_codex && !want_uninstall_hooks && has_action(requested_actions, "hooks") {
         let hooks_path = home.join(".codex").join("hooks.json");
         let existed = hooks_path.exists();
         match inspect_json_object_file(&hooks_path) {
@@ -531,9 +928,10 @@ pub fn build_change_plan_at(
                 selected_default: false,
             }),
             Ok((_, before_sha)) => {
-                let (registered, _, other_count, _) = inspect_json_hook_entries(Some(&hooks_path));
+                let (registered, _, other_count, _) =
+                    inspect_json_hook_entries(Some(&hooks_path), &managed_script_path);
                 let preserved = if other_count > 0 {
-                    vec![format!("保留已有的 {other_count} 条 UserPromptSubmit 检查及顺序")]
+                    vec![format!("保留已有的 {other_count} 条 UserPromptSubmit 检查（含同名自建脚本）及顺序")]
                 } else {
                     vec!["仅新增松松检查条目，不改动其他字段".to_string()]
                 };
@@ -556,7 +954,7 @@ pub fn build_change_plan_at(
                         "写入松松发送前检查；应用后还需到 Codex 审查并验证。".to_string()
                     },
                     diff_preview: vec![
-                        format!("+ UserPromptSubmit: {} ({})", hook_dir.join("dlp-pre-send-hook.ps1").display(), norm_mode),
+                        format!("+ UserPromptSubmit: {} ({})", managed_script_path.display(), norm_mode),
                     ],
                     preserved_items: preserved,
                     post_verify_hint: "应用后请在 Codex 中执行 /hooks 审查并信任，再用无害合成样例验证。".to_string(),
@@ -567,7 +965,7 @@ pub fn build_change_plan_at(
         }
     }
 
-    if want_codex && has_action(requested_actions, "telemetry") {
+    if want_codex && !want_uninstall_hooks && has_action(requested_actions, "telemetry") {
         let cfg_path = home.join(".codex").join("config.toml");
         let existed = cfg_path.exists();
         if existed {
@@ -590,7 +988,7 @@ pub fn build_change_plan_at(
                 }),
                 Ok(text) => {
                     let sha = sha256_hex(text.as_bytes());
-                    if let Err(err) = validate_basic_toml(&text) {
+                    if let Err(err) = validate_strict_toml(&text) {
                         targets.push(PlannedTargetChange {
                             target_id: "codex_telemetry".to_string(),
                             client: "codex".to_string(),
@@ -659,7 +1057,7 @@ pub fn build_change_plan_at(
 
     // --- Claude Code Targets (strictly scoped: NEVER included when scope == "codex") ---
     let claude_settings_path = home.join(".claude").join("settings.json");
-    if want_claude {
+    if want_claude && !want_uninstall_hooks {
         let want_c_hooks = has_action(requested_actions, "hooks");
         let want_c_tel = has_action(requested_actions, "telemetry");
         let want_c_deny = has_action(requested_actions, "file_deny");
@@ -687,7 +1085,7 @@ pub fn build_change_plan_at(
                 Ok((root_opt, before_sha)) => {
                     if want_c_hooks {
                         let (reg, _, other_count, _) =
-                            inspect_json_hook_entries(Some(&claude_settings_path));
+                            inspect_json_hook_entries(Some(&claude_settings_path), &managed_script_path);
                         targets.push(PlannedTargetChange {
                             target_id: "claude_hooks".to_string(),
                             client: "claude_manager".to_string(),
@@ -707,10 +1105,10 @@ pub fn build_change_plan_at(
                                 "向 hooks.UserPromptSubmit 写入松松发送前检查。".to_string()
                             },
                             diff_preview: vec![
-                                format!("+ UserPromptSubmit: {} ({})", hook_dir.join("dlp-pre-send-hook.ps1").display(), norm_mode),
+                                format!("+ UserPromptSubmit: {} ({})", managed_script_path.display(), norm_mode),
                             ],
                             preserved_items: if other_count > 0 {
-                                vec![format!("保留已有的 {other_count} 条 UserPromptSubmit 检查及顺序")]
+                                vec![format!("保留已有的 {other_count} 条 UserPromptSubmit 检查（含同名自建脚本）及顺序")]
                             } else {
                                 vec!["保留其他全部 settings.json 配置".to_string()]
                             },
@@ -785,8 +1183,9 @@ pub fn build_change_plan_at(
     }
 
     // --- Shared Workspace Targets (explicit project dir ONLY — never home dir!) ---
-    let want_ws = has_action(requested_actions, "file_deny")
-        || has_action(requested_actions, "antiprobe");
+    let want_ws = !want_uninstall_hooks
+        && (has_action(requested_actions, "file_deny")
+            || has_action(requested_actions, "antiprobe"));
     if want_ws && (want_codex || want_claude) && !requested_actions.is_empty() {
         let only_explicit_ws = requested_actions
             .iter()
@@ -930,6 +1329,7 @@ pub fn build_change_plan_at(
         plan_id: format!("plan-{}", Uuid::new_v4().simple()),
         created_at: Utc::now().timestamp(),
         scope: norm_scope.clone(),
+        account_id: norm_account,
         workspace_path: valid_ws.map(|p| p.display().to_string()),
         hook_mode: norm_mode.to_string(),
         requested_actions: requested_actions.to_vec(),
@@ -965,7 +1365,7 @@ fn create_unique_backup(
     let bytes = fs::read(src_path)
         .map_err(|e| format!("无法读取原文件以创建备份 {}：{e}", src_path.display()))?;
     let sha = sha256_hex(&bytes);
-    atomic_write_bytes(&dest, &bytes)?;
+    atomic_write_bytes_no_bak(&dest, &bytes)?;
     Ok((dest.display().to_string(), sha))
 }
 
@@ -982,6 +1382,7 @@ fn build_sanitized_conflict_diff(expected_after_sha: &str, current_sha: Option<&
 
 /// Applies a previously confirmed `PrivacyChangePlan` strictly within `expected_scope`.
 /// Merges multiple edits targeting the same file into ONE atomic transaction with ONE unique backup.
+/// Pre-flight validates ALL selected targets BEFORE writing any file (including shared script).
 pub fn apply_change_plan_at(
     app_privacy_dir: &Path,
     hook_dir: &Path,
@@ -990,15 +1391,73 @@ pub fn apply_change_plan_at(
     selected_target_ids: &[String],
     retention_days: u32,
 ) -> Result<PrivacyOperationRecord, String> {
+    apply_change_plan_with_context_at(
+        app_privacy_dir,
+        hook_dir,
+        plan_id,
+        expected_scope,
+        None,
+        None,
+        selected_target_ids,
+        retention_days,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_change_plan_with_context_at(
+    app_privacy_dir: &Path,
+    hook_dir: &Path,
+    plan_id: &str,
+    expected_scope: &str,
+    expected_account_id: Option<&str>,
+    expected_workspace_path: Option<&str>,
+    selected_target_ids: &[String],
+    retention_days: u32,
+) -> Result<PrivacyOperationRecord, String> {
+    apply_change_plan_full_at(
+        app_privacy_dir,
+        hook_dir,
+        plan_id,
+        expected_scope,
+        expected_account_id,
+        expected_workspace_path,
+        selected_target_ids,
+        retention_days,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_change_plan_full_at(
+    app_privacy_dir: &Path,
+    hook_dir: &Path,
+    plan_id: &str,
+    expected_scope: &str,
+    expected_account_id: Option<&str>,
+    expected_workspace_path: Option<&str>,
+    selected_target_ids: &[String],
+    retention_days: u32,
+) -> Result<PrivacyOperationRecord, String> {
     let norm_expected_scope = normalize_scope(expected_scope);
-    let plans = load_pending_plans(app_privacy_dir);
-    let plan = plans
-        .into_iter()
-        .find(|p| p.plan_id == plan_id)
-        .ok_or_else(|| "预览计划已失效或不存在，请重新生成预览。".to_string())?;
+    let mut all_plans = load_pending_plans(app_privacy_dir);
+    let pos = all_plans
+        .iter()
+        .position(|p| p.plan_id == plan_id)
+        .ok_or_else(|| "预览计划已失效或已使用过，请重新生成预览。".to_string())?;
+    let plan = all_plans[pos].clone();
 
     if plan.scope != norm_expected_scope {
         return Err("当前所选范围已变化，原预览计划已失效，请重新预览后再应用。".to_string());
+    }
+    if let Some(exp_acc) = normalize_opt_str(expected_account_id) {
+        if plan.account_id.as_deref() != Some(exp_acc.as_str()) {
+            return Err("当前所选账号已变化，原预览计划已失效，请重新预览后再应用。".to_string());
+        }
+    }
+    if expected_workspace_path.is_some() {
+        let exp_ws = normalize_opt_str(expected_workspace_path);
+        if plan.workspace_path != exp_ws {
+            return Err("当前项目目录已变化，原预览计划已失效，请重新预览后再应用。".to_string());
+        }
     }
 
     let selected_set: BTreeSet<&str> = selected_target_ids.iter().map(String::as_str).collect();
@@ -1012,18 +1471,15 @@ pub fn apply_change_plan_at(
         return Err("请至少勾选一项要应用的改动。".to_string());
     }
 
+    // Consume the plan immediately so it is strictly single-use (even on replay after restart).
+    all_plans.remove(pos);
+    save_pending_plans(app_privacy_dir, &all_plans)?;
+
     let op_id = format!("op-{}", Uuid::new_v4().simple());
     let now = Utc::now().timestamp();
     let eff_retention = retention_days.max(1);
     let backup_expires_at = now.saturating_add(i64::from(eff_retention) * 86_400);
-
-    // Ensure shared hook script & policy exist if any hook target is chosen.
-    if chosen
-        .iter()
-        .any(|t| t.target_id == "codex_hooks" || t.target_id == "claude_hooks")
-    {
-        ensure_hook_script_and_policy(hook_dir)?;
-    }
+    let managed_script_path = hook_dir.join(HOOK_SCRIPT_NAME);
 
     // Group selected targets by exact file_path so same-file changes merge atomically.
     let mut grouped: Vec<(String, Vec<&PlannedTargetChange>)> = Vec::new();
@@ -1037,7 +1493,24 @@ pub fn apply_change_plan_at(
 
     let hook_cmd = build_hook_command(hook_dir, &plan.hook_mode);
     let enhanced = plan.hook_mode == "enhanced";
-    let mut records = Vec::new();
+
+    struct PreparedGroup<'a> {
+        file_path_str: String,
+        target_path: PathBuf,
+        joined_ids: String,
+        client: String,
+        joined_titles: String,
+        existed_before: bool,
+        live_sha: Option<String>,
+        new_bytes: Option<Vec<u8>>,
+        skip: bool,
+        error: Option<String>,
+        _marker: std::marker::PhantomData<&'a ()>,
+    }
+
+    // Phase 1: PRE-FLIGHT validate & compute ALL target bytes BEFORE writing anything to disk!
+    let mut prepared: Vec<PreparedGroup<'_>> = Vec::new();
+    let mut any_preflight_failed = false;
 
     for (file_path_str, group) in grouped {
         let first = group[0];
@@ -1053,113 +1526,107 @@ pub fn apply_change_plan_at(
             .join("；");
 
         if let Some(blocked) = group.iter().find(|t| t.action_kind == "blocked") {
-            records.push(OperationTargetRecord {
-                target_id: joined_ids,
+            any_preflight_failed = true;
+            prepared.push(PreparedGroup {
+                file_path_str,
+                target_path: PathBuf::new(),
+                joined_ids,
                 client: first.client.clone(),
-                title: joined_titles,
-                file_path: file_path_str,
+                joined_titles,
                 existed_before: first.existed_before,
-                before_sha256: first.before_sha256.clone(),
-                after_sha256: None,
-                backup_path: None,
-                backup_sha256: None,
-                backup_expires_at: None,
-                apply_status: "failed".to_string(),
+                live_sha: first.before_sha256.clone(),
+                new_bytes: None,
+                skip: false,
                 error: blocked.blocked_reason.clone(),
-                restore_status: None,
-                restored_at: None,
-                conflict_diff: None,
+                _marker: std::marker::PhantomData,
             });
             continue;
         }
 
         if group.iter().all(|t| t.action_kind == "no_change") {
-            records.push(OperationTargetRecord {
-                target_id: joined_ids,
+            prepared.push(PreparedGroup {
+                file_path_str,
+                target_path: PathBuf::new(),
+                joined_ids,
                 client: first.client.clone(),
-                title: joined_titles,
-                file_path: file_path_str,
+                joined_titles,
                 existed_before: first.existed_before,
-                before_sha256: first.before_sha256.clone(),
-                after_sha256: first.before_sha256.clone(),
-                backup_path: None,
-                backup_sha256: None,
-                backup_expires_at: None,
-                apply_status: "skipped".to_string(),
+                live_sha: first.before_sha256.clone(),
+                new_bytes: None,
+                skip: true,
                 error: None,
-                restore_status: None,
-                restored_at: None,
-                conflict_diff: None,
+                _marker: std::marker::PhantomData,
             });
             continue;
         }
 
         let target_path = PathBuf::from(&file_path_str);
-        // Re-verify live SHA-256 against plan snapshot before creating backup or writing.
         let live_sha = match sha256_file(&target_path) {
             Ok(s) => s,
             Err(e) => {
-                records.push(OperationTargetRecord {
-                    target_id: joined_ids,
+                any_preflight_failed = true;
+                prepared.push(PreparedGroup {
+                    file_path_str,
+                    target_path,
+                    joined_ids,
                     client: first.client.clone(),
-                    title: joined_titles,
-                    file_path: file_path_str,
+                    joined_titles,
                     existed_before: first.existed_before,
-                    before_sha256: first.before_sha256.clone(),
-                    after_sha256: None,
-                    backup_path: None,
-                    backup_sha256: None,
-                    backup_expires_at: None,
-                    apply_status: "failed".to_string(),
+                    live_sha: first.before_sha256.clone(),
+                    new_bytes: None,
+                    skip: false,
                     error: Some(e),
-                    restore_status: None,
-                    restored_at: None,
-                    conflict_diff: None,
+                    _marker: std::marker::PhantomData,
                 });
                 continue;
             }
         };
 
         if live_sha != first.before_sha256 {
-            records.push(OperationTargetRecord {
-                target_id: joined_ids,
+            any_preflight_failed = true;
+            prepared.push(PreparedGroup {
+                file_path_str,
+                target_path,
+                joined_ids,
                 client: first.client.clone(),
-                title: joined_titles,
-                file_path: file_path_str,
+                joined_titles,
                 existed_before: live_sha.is_some(),
-                before_sha256: first.before_sha256.clone(),
-                after_sha256: None,
-                backup_path: None,
-                backup_sha256: None,
-                backup_expires_at: None,
-                apply_status: "failed".to_string(),
-                error: Some("预览后文件已被外部修改，已跳过写入，请重新预览。".to_string()),
-                restore_status: None,
-                restored_at: None,
-                conflict_diff: None,
+                live_sha,
+                new_bytes: None,
+                skip: false,
+                error: Some("预览后文件已被外部修改，已中止整批写入，请重新预览。".to_string()),
+                _marker: std::marker::PhantomData,
             });
             continue;
         }
 
         let existed_before = target_path.exists();
-
-        // Compute new file bytes BEFORE creating backup so parse/merge errors leave disk untouched.
         let new_bytes_res: Result<Vec<u8>, String> = (|| {
-            if group.iter().any(|t| t.target_id == "codex_hooks") {
+            if group.iter().any(|t| t.target_id == "shared_hook_script") {
+                Ok(powershell_hook_script_content().as_bytes().to_vec())
+            } else if group.iter().any(|t| t.target_id == "shared_dlp_policy") {
+                serde_json::to_vec_pretty(&default_dlp_policy())
+                    .map_err(|e| format!("序列化默认规则失败：{e}"))
+            } else if group
+                .iter()
+                .any(|t| t.target_id == "codex_hooks_uninstall" || t.target_id == "claude_hooks_uninstall")
+            {
+                let (opt, _) = inspect_json_object_file(&target_path)?;
+                let mut val = opt.ok_or_else(|| "配置文件不存在，无法卸载。".to_string())?;
+                remove_songsong_hook_from_json_value(&mut val, &managed_script_path)?;
+                serde_json::to_vec_pretty(&val).map_err(|e| format!("序列化失败：{e}"))
+            } else if group.iter().any(|t| t.target_id == "codex_hooks") {
                 let (opt, _) = inspect_json_object_file(&target_path)?;
                 let mut val = opt.unwrap_or_else(|| json!({}));
-                merge_songsong_hook_into_json_value(&mut val, &hook_cmd, false)?;
+                merge_songsong_hook_into_json_value(&mut val, &managed_script_path, &hook_cmd, false)?;
                 serde_json::to_vec_pretty(&val).map_err(|e| format!("序列化失败：{e}"))
             } else if group.iter().any(|t| t.target_id == "codex_telemetry") {
                 let existing = if existed_before {
-                    let text = fs::read_to_string(&target_path)
-                        .map_err(|e| format!("读取失败：{e}"))?;
-                    validate_basic_toml(&text)?;
-                    text
+                    fs::read_to_string(&target_path).map_err(|e| format!("读取失败：{e}"))?
                 } else {
                     String::new()
                 };
-                Ok(apply_codex_telemetry_to_toml(&existing).into_bytes())
+                Ok(apply_codex_telemetry_to_toml(&existing)?.into_bytes())
             } else if group.iter().any(|t| {
                 matches!(
                     t.target_id.as_str(),
@@ -1171,7 +1638,12 @@ pub fn apply_change_plan_at(
                 for t in &group {
                     match t.target_id.as_str() {
                         "claude_hooks" => {
-                            merge_songsong_hook_into_json_value(&mut val, &hook_cmd, enhanced)?;
+                            merge_songsong_hook_into_json_value(
+                                &mut val,
+                                &managed_script_path,
+                                &hook_cmd,
+                                enhanced,
+                            )?;
                         }
                         "claude_telemetry" => {
                             apply_claude_telemetry_to_json(&mut val)?;
@@ -1204,47 +1676,153 @@ pub fn apply_change_plan_at(
                 Ok(next.into_bytes())
             } else if group.iter().any(|t| t.target_id == "codex_antiprobe") {
                 Ok(ANTIPROBE_RULES_CONTENT.as_bytes().to_vec())
+            } else if let Some(fp_target) = group.iter().find(|t| t.target_id.starts_with("fingerprint_")) {
+                let norm_target = fp_target
+                    .target_id
+                    .strip_prefix("fingerprint_")
+                    .unwrap_or_default();
+                let acc_id = plan
+                    .account_id
+                    .as_deref()
+                    .ok_or_else(|| "缺少账号标识，无法应用专属软件指纹。".to_string())?;
+                let profiles_path = app_privacy_dir.join(FINGERPRINT_PROFILES_FILE);
+                let exact_key = make_account_key(&plan.scope, acc_id);
+                let norm_key = make_account_key(norm_target, acc_id);
+                let profile = list_profiles_at(&profiles_path)
+                    .into_iter()
+                    .find(|p| {
+                        p.account_key == exact_key
+                            || p.account_key == norm_key
+                            || (p.account_id == acc_id
+                                && normalize_fingerprint_target(&p.platform_id) == Some(norm_target))
+                    })
+                    .ok_or_else(|| "未找到该账号的专属软件指纹档案，请先重新生成。".to_string())?;
+                let (bytes, _, _) = compute_fingerprint_file_bytes(&profile, norm_target, &target_path)?;
+                Ok(bytes)
             } else {
                 Err("未知的目标修改项，已中止。".to_string())
             }
         })();
 
-        let new_bytes = match new_bytes_res {
-            Ok(b) => b,
+        match new_bytes_res {
+            Ok(b) => prepared.push(PreparedGroup {
+                file_path_str,
+                target_path,
+                joined_ids,
+                client: first.client.clone(),
+                joined_titles,
+                existed_before,
+                live_sha,
+                new_bytes: Some(b),
+                skip: false,
+                error: None,
+                _marker: std::marker::PhantomData,
+            }),
             Err(e) => {
-                records.push(OperationTargetRecord {
-                    target_id: joined_ids,
+                any_preflight_failed = true;
+                prepared.push(PreparedGroup {
+                    file_path_str,
+                    target_path,
+                    joined_ids,
                     client: first.client.clone(),
-                    title: joined_titles,
-                    file_path: file_path_str,
+                    joined_titles,
                     existed_before,
-                    before_sha256: live_sha,
-                    after_sha256: None,
-                    backup_path: None,
-                    backup_sha256: None,
-                    backup_expires_at: None,
-                    apply_status: "failed".to_string(),
+                    live_sha,
+                    new_bytes: None,
+                    skip: false,
                     error: Some(e),
-                    restore_status: None,
-                    restored_at: None,
-                    conflict_diff: None,
+                    _marker: std::marker::PhantomData,
                 });
-                continue;
             }
-        };
+        }
+    }
 
-        // Create unique backup BEFORE writing if the file existed.
-        let (backup_path, backup_sha256, exp) = if existed_before {
-            match create_unique_backup(app_privacy_dir, &op_id, &target_path) {
-                Ok((bp, bsha)) => (Some(bp), Some(bsha), Some(backup_expires_at)),
+    // If ANY dependent target failed pre-flight (e.g., drifted client config or corrupt file),
+    // abort BEFORE writing shared scripts or any other target — zero side effects!
+    let mut records = Vec::new();
+    if any_preflight_failed {
+        for p in prepared {
+            records.push(OperationTargetRecord {
+                target_id: p.joined_ids,
+                client: p.client,
+                title: p.joined_titles,
+                file_path: p.file_path_str,
+                existed_before: p.existed_before,
+                before_sha256: p.live_sha,
+                after_sha256: None,
+                backup_path: None,
+                backup_sha256: None,
+                backup_expires_at: None,
+                apply_status: if p.error.is_some() { "failed" } else { "skipped" }.to_string(),
+                error: p.error.or_else(|| Some("同批存在失败项，已中止写入以保持一致。".to_string())),
+                restore_status: None,
+                restored_at: None,
+                conflict_diff: None,
+            });
+        }
+        let op_record = PrivacyOperationRecord {
+            op_id,
+            timestamp: now,
+            kind: "apply".to_string(),
+            scope: plan.scope.clone(),
+            title: format!("修改 {} 配置（已中止）", scope_label(&plan.scope)),
+            summary: "预检发现冲突或异常，已中止整批写入，未改动任何文件（含共享脚本）。".to_string(),
+            status: "failed".to_string(),
+            source_op_id: None,
+            items: records,
+        };
+        append_operation_at(app_privacy_dir, op_record.clone())?;
+        return Ok(op_record);
+    }
+
+    // Phase 2: All targets validated -> create app-managed backups & atomically write (NO sidecar .bak).
+    for p in prepared {
+        if p.skip {
+            records.push(OperationTargetRecord {
+                target_id: p.joined_ids,
+                client: p.client,
+                title: p.joined_titles,
+                file_path: p.file_path_str,
+                existed_before: p.existed_before,
+                before_sha256: p.live_sha.clone(),
+                after_sha256: p.live_sha,
+                backup_path: None,
+                backup_sha256: None,
+                backup_expires_at: None,
+                apply_status: "skipped".to_string(),
+                error: None,
+                restore_status: None,
+                restored_at: None,
+                conflict_diff: None,
+            });
+            continue;
+        }
+        let new_bytes = p.new_bytes.expect("validated bytes present");
+        let (backup_path, backup_sha256, exp) = if p.existed_before {
+            match create_unique_backup(app_privacy_dir, &op_id, &p.target_path) {
+                Ok((bp, bsha)) => {
+                    let _ = register_managed_backup(
+                        app_privacy_dir,
+                        ManagedBackupRecord {
+                            backup_path: bp.clone(),
+                            op_id: op_id.clone(),
+                            target_id: p.joined_ids.clone(),
+                            source_file_path: p.file_path_str.clone(),
+                            sha256: bsha.clone(),
+                            created_at: now,
+                            expires_at: backup_expires_at,
+                        },
+                    );
+                    (Some(bp), Some(bsha), Some(backup_expires_at))
+                }
                 Err(e) => {
                     records.push(OperationTargetRecord {
-                        target_id: joined_ids,
-                        client: first.client.clone(),
-                        title: joined_titles,
-                        file_path: file_path_str,
+                        target_id: p.joined_ids,
+                        client: p.client,
+                        title: p.joined_titles,
+                        file_path: p.file_path_str,
                         existed_before: true,
-                        before_sha256: live_sha,
+                        before_sha256: p.live_sha,
                         after_sha256: None,
                         backup_path: None,
                         backup_sha256: None,
@@ -1262,16 +1840,20 @@ pub fn apply_change_plan_at(
             (None, None, None)
         };
 
-        match atomic_write_bytes(&target_path, &new_bytes) {
+        if let Some(parent) = p.target_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+
+        match atomic_write_bytes_no_bak(&p.target_path, &new_bytes) {
             Ok(()) => {
                 let after_sha = sha256_hex(&new_bytes);
                 records.push(OperationTargetRecord {
-                    target_id: joined_ids,
-                    client: first.client.clone(),
-                    title: joined_titles,
-                    file_path: file_path_str,
-                    existed_before,
-                    before_sha256: live_sha,
+                    target_id: p.joined_ids,
+                    client: p.client,
+                    title: p.joined_titles,
+                    file_path: p.file_path_str,
+                    existed_before: p.existed_before,
+                    before_sha256: p.live_sha,
                     after_sha256: Some(after_sha),
                     backup_path,
                     backup_sha256,
@@ -1285,12 +1867,12 @@ pub fn apply_change_plan_at(
             }
             Err(e) => {
                 records.push(OperationTargetRecord {
-                    target_id: joined_ids,
-                    client: first.client.clone(),
-                    title: joined_titles,
-                    file_path: file_path_str,
-                    existed_before,
-                    before_sha256: live_sha,
+                    target_id: p.joined_ids,
+                    client: p.client,
+                    title: p.joined_titles,
+                    file_path: p.file_path_str,
+                    existed_before: p.existed_before,
+                    before_sha256: p.live_sha,
                     after_sha256: None,
                     backup_path,
                     backup_sha256,
@@ -1317,6 +1899,13 @@ pub fn apply_change_plan_at(
         "applied"
     };
 
+    // Record applied fingerprint target paths back onto the profile when succeeded.
+    let fp_applied_files: Vec<String> = records
+        .iter()
+        .filter(|r| r.apply_status == "applied" && r.target_id.starts_with("fingerprint_"))
+        .map(|r| r.file_path.clone())
+        .collect();
+
     let op_record = PrivacyOperationRecord {
         op_id,
         timestamp: now,
@@ -1328,12 +1917,32 @@ pub fn apply_change_plan_at(
         } else if applied_count == 0 {
             "所选项目无需修改，未写入任何文件。".to_string()
         } else {
-            format!("已写入 {applied_count} 份配置文件（均已逐文件绑定独立备份）。")
+            format!("已写入 {applied_count} 份配置文件（均已在应用受控目录逐文件备份）。")
         },
         status: status.to_string(),
         source_op_id: None,
         items: records,
     };
+
+    if !fp_applied_files.is_empty() {
+        if let Some(ref acc_id) = plan.account_id {
+            let profiles_path = app_privacy_dir.join(FINGERPRINT_PROFILES_FILE);
+            let exact_key = make_account_key(&plan.scope, acc_id);
+            let norm_opt = normalize_fingerprint_target(&plan.scope);
+            let matched_key = list_profiles_at(&profiles_path)
+                .into_iter()
+                .find(|p| {
+                    p.account_key == exact_key
+                        || (p.account_id == *acc_id
+                            && norm_opt.is_some()
+                            && normalize_fingerprint_target(&p.platform_id) == norm_opt)
+                })
+                .map(|p| p.account_key);
+            if let Some(key) = matched_key {
+                let _ = mark_profile_applied_at(&profiles_path, &key, &fp_applied_files);
+            }
+        }
+    }
 
     append_operation_at(app_privacy_dir, op_record.clone())?;
     Ok(op_record)
@@ -1483,7 +2092,7 @@ pub fn restore_operation_at(
                     continue;
                 }
             }
-            atomic_write_bytes(&target_path, &backup_bytes)?;
+            atomic_write_bytes_no_bak(&target_path, &backup_bytes)?;
             item.restore_status = Some("restored".to_string());
             item.restored_at = Some(now);
             item.conflict_diff = None;
@@ -1554,7 +2163,9 @@ pub fn restore_operation_at(
         "failed"
     };
 
-    let summary = if conflict_count > 0 {
+    let summary = if conflict_count > 0 && missing_count > 0 {
+        format!("已恢复 {ok_count} 项，另 {conflict_count} 项后来被改过已保留，{missing_count} 项备份不可用。")
+    } else if conflict_count > 0 {
         format!("已恢复 {ok_count} 项，另 {conflict_count} 项后来被改过，松松保留了现有内容。")
     } else if missing_count > 0 {
         format!("已恢复 {ok_count} 项，{missing_count} 项备份不可用。")
@@ -1587,6 +2198,7 @@ pub fn get_backup_retention_summary_at(
     app_privacy_dir: &Path,
     retention_days: u32,
 ) -> BackupRetentionSummary {
+    let manifest = load_backup_manifest_at(app_privacy_dir);
     let journal = load_operations_at(app_privacy_dir);
     let now = Utc::now().timestamp();
     let mut seen = BTreeSet::new();
@@ -1594,6 +2206,23 @@ pub fn get_backup_retention_summary_at(
     let mut total_bytes = 0u64;
     let mut expired_count = 0usize;
 
+    for rec in &manifest {
+        if !seen.insert(rec.backup_path.clone()) {
+            continue;
+        }
+        let p = Path::new(&rec.backup_path);
+        if is_under_app_backups_dir(app_privacy_dir, p) {
+            if let Ok(meta) = fs::metadata(p) {
+                backup_count += 1;
+                total_bytes = total_bytes.saturating_add(meta.len());
+                if rec.expires_at < now {
+                    expired_count += 1;
+                }
+            }
+        }
+    }
+
+    // Legacy fallback: count journal-tracked backups not yet recorded in manifest
     for op in &journal {
         if op.kind != "apply" {
             continue;
@@ -1604,11 +2233,13 @@ pub fn get_backup_retention_summary_at(
                     continue;
                 }
                 let p = Path::new(bp);
-                if let Ok(meta) = fs::metadata(p) {
-                    backup_count += 1;
-                    total_bytes = total_bytes.saturating_add(meta.len());
-                    if item.backup_expires_at.is_some_and(|exp| exp < now) {
-                        expired_count += 1;
+                if is_under_app_backups_dir(app_privacy_dir, p) {
+                    if let Ok(meta) = fs::metadata(p) {
+                        backup_count += 1;
+                        total_bytes = total_bytes.saturating_add(meta.len());
+                        if item.backup_expires_at.is_some_and(|exp| exp < now) {
+                            expired_count += 1;
+                        }
                     }
                 }
             }
@@ -1623,42 +2254,73 @@ pub fn get_backup_retention_summary_at(
     }
 }
 
-pub fn cleanup_backups_at(app_privacy_dir: &Path, expired_only: bool) -> Result<usize, String> {
+pub fn cleanup_backups_at(
+    app_privacy_dir: &Path,
+    expired_only: bool,
+) -> Result<BackupCleanupResult, String> {
+    let mut manifest = load_backup_manifest_at(app_privacy_dir);
     let mut journal = load_operations_at(app_privacy_dir);
     let now = Utc::now().timestamp();
-    let mut removed = 0usize;
+    let mut removed_count = 0usize;
+    let mut failed_paths: Vec<String> = Vec::new();
+    let mut removed_set: BTreeSet<String> = BTreeSet::new();
 
+    // Only remove files strictly owned by our manifest AND located inside app_privacy_dir/backups/.
+    let mut kept_manifest = Vec::new();
+    for rec in manifest.drain(..) {
+        let should_remove = if expired_only { rec.expires_at < now } else { true };
+        if !should_remove {
+            kept_manifest.push(rec);
+            continue;
+        }
+        let p = Path::new(&rec.backup_path);
+        if !is_under_app_backups_dir(app_privacy_dir, p) {
+            failed_paths.push(rec.backup_path.clone());
+            kept_manifest.push(rec);
+            continue;
+        }
+        if !p.exists() {
+            removed_set.insert(rec.backup_path);
+            continue;
+        }
+        match fs::remove_file(p) {
+            Ok(()) => {
+                removed_count += 1;
+                removed_set.insert(rec.backup_path);
+            }
+            Err(_) => {
+                failed_paths.push(rec.backup_path.clone());
+                // Preserve manifest reference so user can retry cleanup later!
+                kept_manifest.push(rec);
+            }
+        }
+    }
+    save_backup_manifest_at(app_privacy_dir, &kept_manifest)?;
+
+    // Also update matching journal entries only when the physical file was actually removed.
     for op in &mut journal {
         if op.kind != "apply" {
             continue;
         }
         for item in &mut op.items {
-            let should_remove = if expired_only {
-                item.backup_expires_at.is_some_and(|exp| exp < now)
-            } else {
-                true
-            };
-            if !should_remove {
-                continue;
-            }
             if let Some(ref bp) = item.backup_path {
-                let p = Path::new(bp);
-                if p.is_file() && fs::remove_file(p).is_ok() {
-                    removed += 1;
-                }
-            }
-            if item.backup_path.is_some() {
-                item.backup_path = None;
-                item.backup_sha256 = None;
-                if item.restore_status.is_none() {
-                    item.restore_status = Some("backup_missing".to_string());
+                if removed_set.contains(bp) {
+                    item.backup_path = None;
+                    item.backup_sha256 = None;
+                    if item.restore_status.is_none() {
+                        item.restore_status = Some("backup_missing".to_string());
+                    }
                 }
             }
         }
     }
-
     save_operations_at(app_privacy_dir, &journal)?;
-    Ok(removed)
+
+    Ok(BackupCleanupResult {
+        removed_count,
+        failed_count: failed_paths.len(),
+        failed_paths,
+    })
 }
 
 #[cfg(test)]
@@ -1689,7 +2351,9 @@ mod tests {
         )
         .expect("build plan");
 
-        assert!(plan.targets.iter().all(|t| t.client == "codex"));
+        // Shared hook script & default policy are explicitly shown as "shared"; Claude Code is NEVER included.
+        assert!(plan.targets.iter().all(|t| t.client == "codex" || t.client == "shared"));
+        assert!(!plan.targets.iter().any(|t| t.client == "claude_manager"));
         let ids: Vec<String> = plan.targets.iter().map(|t| t.target_id.clone()).collect();
 
         // Switching scope to claude_manager MUST reject the codex plan
@@ -1714,6 +2378,7 @@ mod tests {
 
         // File 1: hooks.json does NOT exist (created)
         // File 2: config.toml DOES exist (backed up)
+        // Plus shared_hook_script + shared_dlp_policy (created)
         let cfg_path = home.join(".codex").join("config.toml");
         let original_toml = "model = \"gpt-5-codex\"\n";
         fs::write(&cfg_path, original_toml).unwrap();
@@ -1729,8 +2394,10 @@ mod tests {
         )
         .unwrap();
         let ids: Vec<String> = plan.targets.iter().map(|t| t.target_id.clone()).collect();
+        assert!(ids.contains(&"shared_hook_script".to_string()));
         let op = apply_change_plan_at(&app_dir, &hook_dir, &plan.plan_id, "codex", &ids, 30).unwrap();
-        assert_eq!(op.items.len(), 2);
+        assert!(op.items.iter().any(|i| i.target_id == "codex_hooks"));
+        assert!(op.items.iter().any(|i| i.target_id == "codex_telemetry"));
 
         // Manually edit config.toml AFTER apply -> must be preserved during restore!
         let manual_toml = format!("{}# user edit\n", fs::read_to_string(&cfg_path).unwrap());
@@ -1760,6 +2427,218 @@ mod tests {
         assert_eq!(rst2.status, "restored");
         assert!(!home.join(".codex").join("hooks.json").exists());
         assert_eq!(fs::read_to_string(&cfg_path).unwrap(), manual_toml);
+    }
+
+    #[test]
+    fn user_sidecar_bak_untouched_and_cleanup_only_removes_manifest_backups() {
+        let dir = tempdir().expect("tempdir");
+        let app_dir = dir.path().join("app");
+        let hook_dir = app_dir.join("hooks");
+        let home = dir.path().join("home");
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        let cfg = home.join(".codex").join("config.toml");
+        let user_bak = home.join(".codex").join("config.toml.bak");
+        fs::write(&cfg, "model = \"orig\"\n").unwrap();
+        fs::write(&user_bak, "USER-OWNED-BACKUP-DO-NOT-TOUCH").unwrap();
+
+        let plan = build_change_plan_at(
+            &app_dir,
+            "codex",
+            &["telemetry".to_string()],
+            &home,
+            &hook_dir,
+            None,
+            "standard",
+        )
+        .unwrap();
+        let ids: Vec<String> = plan.targets.iter().map(|t| t.target_id.clone()).collect();
+        let _op = apply_change_plan_at(&app_dir, &hook_dir, &plan.plan_id, "codex", &ids, 30).unwrap();
+
+        // Pre-existing user .bak MUST be byte-for-byte identical
+        assert_eq!(fs::read_to_string(&user_bak).unwrap(), "USER-OWNED-BACKUP-DO-NOT-TOUCH");
+        let summary = get_backup_retention_summary_at(&app_dir, 30);
+        assert_eq!(summary.backup_count, 1);
+
+        let cleaned = cleanup_backups_at(&app_dir, false).unwrap();
+        assert_eq!(cleaned.removed_count, 1);
+        assert_eq!(cleaned.failed_count, 0);
+        assert_eq!(fs::read_to_string(&user_bak).unwrap(), "USER-OWNED-BACKUP-DO-NOT-TOUCH");
+    }
+
+    #[test]
+    fn manifest_tracks_backups_beyond_100_journal_cap() {
+        let dir = tempdir().expect("tempdir");
+        let app_dir = dir.path().join("app");
+        let src = dir.path().join("cfg.toml");
+        fs::write(&src, "model = \"x\"\n").unwrap();
+        let (bp, sha) = create_unique_backup(&app_dir, "old-op", &src).unwrap();
+        let now = Utc::now().timestamp();
+        register_managed_backup(
+            &app_dir,
+            ManagedBackupRecord {
+                backup_path: bp.clone(),
+                op_id: "old-op".to_string(),
+                target_id: "codex_telemetry".to_string(),
+                source_file_path: src.display().to_string(),
+                sha256: sha,
+                created_at: now - 1000,
+                expires_at: now + 86_400,
+            },
+        )
+        .unwrap();
+        // Push 105 dummy journal entries to evict "old-op" from the 100-entry journal
+        for i in 0..105 {
+            append_operation_at(
+                &app_dir,
+                PrivacyOperationRecord {
+                    op_id: format!("dummy-{i}"),
+                    timestamp: now + i,
+                    kind: "readonly_check".to_string(),
+                    scope: "codex".to_string(),
+                    title: "check".to_string(),
+                    summary: "ok".to_string(),
+                    status: "readonly".to_string(),
+                    source_op_id: None,
+                    items: Vec::new(),
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(load_operations_at(&app_dir).len(), 100);
+        let summary = get_backup_retention_summary_at(&app_dir, 30);
+        assert_eq!(summary.backup_count, 1);
+        let res = cleanup_backups_at(&app_dir, false).unwrap();
+        assert_eq!(res.removed_count, 1);
+        assert!(!Path::new(&bp).exists());
+    }
+
+    #[test]
+    fn single_use_plan_context_binding_and_preflight_abort_protect_shared_script() {
+        let dir = tempdir().expect("tempdir");
+        let app_dir = dir.path().join("app");
+        let hook_dir = app_dir.join("hooks");
+        let home = dir.path().join("home");
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        let hooks_path = home.join(".codex").join("hooks.json");
+        fs::write(&hooks_path, "{}").unwrap();
+
+        let plan = build_change_plan_with_account_at(
+            &app_dir,
+            "codex",
+            Some("acc-1"),
+            &["hooks".to_string()],
+            &home,
+            &hook_dir,
+            None,
+            "standard",
+        )
+        .unwrap();
+        let ids: Vec<String> = plan.targets.iter().map(|t| t.target_id.clone()).collect();
+
+        // Account mismatch rejected
+        assert!(apply_change_plan_with_context_at(
+            &app_dir,
+            &hook_dir,
+            &plan.plan_id,
+            "codex",
+            Some("acc-2"),
+            None,
+            &ids,
+            30
+        )
+        .is_err());
+
+        // Drift client hooks.json after preview -> preflight aborts AND shared script is NOT created!
+        fs::write(&hooks_path, r#"{"hooks":{}}"#).unwrap();
+        let op = apply_change_plan_with_context_at(
+            &app_dir,
+            &hook_dir,
+            &plan.plan_id,
+            "codex",
+            Some("acc-1"),
+            None,
+            &ids,
+            30,
+        )
+        .unwrap();
+        assert_eq!(op.status, "failed");
+        assert!(!hook_dir.join(HOOK_SCRIPT_NAME).exists());
+
+        // Replay of consumed plan_id MUST fail (single-use)
+        assert!(apply_change_plan_with_context_at(
+            &app_dir,
+            &hook_dir,
+            &plan.plan_id,
+            "codex",
+            Some("acc-1"),
+            None,
+            &ids,
+            30
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn uninstall_via_plan_preserves_user_same_named_script_and_restores() {
+        let dir = tempdir().expect("tempdir");
+        let app_dir = dir.path().join("app");
+        let hook_dir = app_dir.join("hooks");
+        let home = dir.path().join("home");
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        let hooks_path = home.join(".codex").join("hooks.json");
+        let user_script = r"C:\my-tools\dlp-pre-send-hook.ps1";
+        fs::write(
+            &hooks_path,
+            serde_json::to_string_pretty(&json!({
+                "hooks": {
+                    "UserPromptSubmit": [{
+                        "hooks": [{ "type": "command", "command": user_script }]
+                    }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Install Songsong hook alongside user's same-named script
+        let install_plan = build_change_plan_at(
+            &app_dir,
+            "codex",
+            &["hooks".to_string()],
+            &home,
+            &hook_dir,
+            None,
+            "standard",
+        )
+        .unwrap();
+        let inst_ids: Vec<String> = install_plan.targets.iter().map(|t| t.target_id.clone()).collect();
+        apply_change_plan_at(&app_dir, &hook_dir, &install_plan.plan_id, "codex", &inst_ids, 30).unwrap();
+
+        // Uninstall via plan
+        let un_plan = build_change_plan_at(
+            &app_dir,
+            "codex",
+            &["uninstall_hooks".to_string()],
+            &home,
+            &hook_dir,
+            None,
+            "standard",
+        )
+        .unwrap();
+        let un_ids: Vec<String> = un_plan.targets.iter().map(|t| t.target_id.clone()).collect();
+        let un_op = apply_change_plan_at(&app_dir, &hook_dir, &un_plan.plan_id, "codex", &un_ids, 30).unwrap();
+        assert_eq!(un_op.status, "applied");
+
+        let after_uninstall = fs::read_to_string(&hooks_path).unwrap();
+        assert!(after_uninstall.contains("my-tools"), "user same-named script must stay!");
+        assert!(!after_uninstall.contains(&hook_dir.display().to_string()));
+
+        // Restore the uninstall op -> Songsong hook returns cleanly!
+        let rst = restore_operation_at(&app_dir, &un_op.op_id, None, false).unwrap();
+        assert_eq!(rst.status, "restored");
+        let after_restore = fs::read_to_string(&hooks_path).unwrap();
+        assert!(after_restore.contains(HOOK_SCRIPT_NAME));
+        assert!(after_restore.contains("my-tools"));
     }
 
     #[test]
@@ -1832,5 +2711,126 @@ mod tests {
         let (b2, _) = create_unique_backup(&app_dir, "op1", &src).unwrap();
         assert_ne!(b1, b2);
         assert!(Path::new(&b1).is_file() && Path::new(&b2).is_file());
+    }
+
+    #[test]
+    fn fingerprint_plan_only_touches_selected_client_and_restores_cleanly() {
+        use crate::privacy_fingerprint::upsert_generated_profile_at;
+
+        let dir = tempdir().expect("tempdir");
+        let app_dir = dir.path().join("app");
+        let hook_dir = app_dir.join("hooks");
+        let home = dir.path().join("home");
+        let cfg = dir.path().join("cfg");
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        let codex_id = home.join(".codex").join("installation_id");
+        fs::write(&codex_id, "orig-codex-id").unwrap();
+
+        let cursor_storage = cfg
+            .join("Cursor")
+            .join("User")
+            .join("globalStorage")
+            .join("storage.json");
+        fs::create_dir_all(cursor_storage.parent().unwrap()).unwrap();
+        let orig_cursor = r#"{"theme":"dark","telemetry.machineId":"host-orig"}"#;
+        fs::write(&cursor_storage, orig_cursor).unwrap();
+
+        fs::create_dir_all(&app_dir).unwrap();
+        let profile = upsert_generated_profile_at(
+            &app_dir.join(FINGERPRINT_PROFILES_FILE),
+            "cursor",
+            "acc-c1",
+            "Cursor User 1",
+        )
+        .unwrap();
+
+        let plan = build_change_plan_full_at(
+            &app_dir,
+            "cursor",
+            Some("acc-c1"),
+            &["fingerprint".to_string()],
+            &home,
+            Some(&cfg),
+            &hook_dir,
+            None,
+            "standard",
+        )
+        .unwrap();
+        assert_eq!(plan.targets.len(), 1);
+        assert_eq!(plan.targets[0].target_id, "fingerprint_cursor");
+        assert_eq!(plan.targets[0].action_kind, "merge_update");
+
+        let ids: Vec<String> = plan.targets.iter().map(|t| t.target_id.clone()).collect();
+        let op = apply_change_plan_full_at(&app_dir, &hook_dir, &plan.plan_id, "cursor", Some("acc-c1"), None, &ids, 30).unwrap();
+        assert_eq!(op.status, "applied");
+
+        // Codex untouched & NO sidecar .bak beside Cursor storage.json!
+        assert_eq!(fs::read_to_string(&codex_id).unwrap(), "orig-codex-id");
+        assert!(!cursor_storage.with_file_name("storage.json.bak").exists());
+        let updated: Value = serde_json::from_str(&fs::read_to_string(&cursor_storage).unwrap()).unwrap();
+        assert_eq!(updated["telemetry.machineId"], profile.machine_id);
+        assert_eq!(updated["theme"], "dark");
+
+        // Restore restores original Cursor storage.json byte-for-byte
+        let rst = restore_operation_at(&app_dir, &op.op_id, None, false).unwrap();
+        assert_eq!(rst.status, "restored");
+        assert_eq!(fs::read_to_string(&cursor_storage).unwrap(), orig_cursor);
+    }
+
+    #[test]
+    fn fingerprint_plan_blocks_corrupt_storage_json_and_all_scope() {
+        use crate::privacy_fingerprint::upsert_generated_profile_at;
+
+        let dir = tempdir().expect("tempdir");
+        let app_dir = dir.path().join("app");
+        let hook_dir = app_dir.join("hooks");
+        let home = dir.path().join("home");
+        let cfg = dir.path().join("cfg");
+        fs::create_dir_all(&app_dir).unwrap();
+
+        // Scope "all" MUST be blocked (no broadcasting across all clients!)
+        let all_plan = build_change_plan_full_at(
+            &app_dir,
+            "all",
+            Some("acc-1"),
+            &["fingerprint".to_string()],
+            &home,
+            Some(&cfg),
+            &hook_dir,
+            None,
+            "standard",
+        )
+        .unwrap();
+        assert_eq!(all_plan.targets[0].action_kind, "blocked");
+
+        // Corrupt JSON MUST be blocked and preserved untouched
+        let cursor_storage = cfg
+            .join("Cursor")
+            .join("User")
+            .join("globalStorage")
+            .join("storage.json");
+        fs::create_dir_all(cursor_storage.parent().unwrap()).unwrap();
+        fs::write(&cursor_storage, "{broken json").unwrap();
+        upsert_generated_profile_at(
+            &app_dir.join(FINGERPRINT_PROFILES_FILE),
+            "cursor",
+            "acc-c1",
+            "Cursor User 1",
+        )
+        .unwrap();
+        let bad_plan = build_change_plan_full_at(
+            &app_dir,
+            "cursor",
+            Some("acc-c1"),
+            &["fingerprint".to_string()],
+            &home,
+            Some(&cfg),
+            &hook_dir,
+            None,
+            "standard",
+        )
+        .unwrap();
+        assert_eq!(bad_plan.targets[0].action_kind, "blocked");
+        assert_eq!(fs::read_to_string(&cursor_storage).unwrap(), "{broken json");
     }
 }

@@ -508,7 +508,7 @@ pub fn run() {
         }))
         .setup(move |app| {
             modules::qoder_oauth::set_account_proxy_resolver(modules::platform_account_proxy::qoder_request_proxy);
-            info!("Cockpit Tools 启动...");
+            info!("Privacy Cockpit 启动...");
             let current_exe = std::env::current_exe()
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|err| format!("unknown: {}", err));
@@ -865,9 +865,11 @@ pub fn run() {
                 match config.close_behavior {
                     CloseWindowBehavior::Minimize => {
                         api.prevent_close();
+                        modules::mascot_perch_window::hide_perch_window(window.app_handle());
                         let _ = minimize_or_hide_main_window_on_close(window, &config);
                     }
                     CloseWindowBehavior::Quit => {
+                        modules::mascot_perch_window::close_perch_window(window.app_handle());
                         modules::floating_card_window::request_app_exit();
                         info!("[Window] 用户选择退出应用");
                         window.app_handle().exit(0);
@@ -890,19 +892,23 @@ pub fn run() {
                     modules::main_window_state::capture_and_save_from_window_handle_debounced(
                         window,
                     );
+                    modules::mascot_perch_window::sync_with_main_window(window.app_handle());
                 }
             }
             #[cfg(target_os = "windows")]
             WindowEvent::Focused(true) if window.label() == "main" => {
                 modules::process_memory::sync_main_webview_memory_target(window.app_handle());
+                modules::mascot_perch_window::sync_with_main_window(window.app_handle());
             }
             #[cfg(target_os = "macos")]
             WindowEvent::Focused(_) if window.label() == "main" => {
                 modules::process_memory::sync_main_webview_memory_target(window.app_handle());
+                modules::mascot_perch_window::sync_with_main_window(window.app_handle());
             }
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            modules::mascot_perch_window::sync_mascot_perch,
             commands::codex_pelican::codex_pelican_start,
             commands::codex_pelican::codex_pelican_monitor_list,
             commands::codex_pelican::codex_pelican_monitor_set,
@@ -1352,6 +1358,8 @@ pub fn run() {
             commands::codex::codex_oauth_open_incognito_window,
             commands::codex::codex_oauth_browser_proxy_supported,
             commands::codex::codex_oauth_open_incognito_browser,
+            commands::codex::oauth_open_incognito_browser,
+            commands::codex::oauth_open_incognito_window,
             commands::codex::codex_oauth_login_completed,
             commands::codex::codex_oauth_submit_callback_url,
             commands::codex::codex_oauth_login_cancel,
@@ -2144,6 +2152,8 @@ pub fn run() {
             commands::agent_data_manager::agent_data_delete_backup,
             commands::agent_data_manager::agent_data_list_audit_logs,
             commands::agent_data_manager::agent_data_open_path,
+            commands::agent_data_manager::self_app_scan_storage,
+            commands::agent_data_manager::self_app_clean_targets,
             // Profiling Index Commands (M1)
             commands::profiling_index::profiling_query_index,
             commands::profiling_index::profiling_get_index_status,
@@ -2165,6 +2175,7 @@ pub fn run() {
                 ..
             } if label == "main" => {
                 modules::process_memory::reset_main_webview_visibility_cache();
+                modules::mascot_perch_window::close_perch_window(app_handle);
                 modules::floating_card_window::resume_requested_main_window_restore(app_handle);
             }
             RunEvent::ExitRequested { api, .. } => {

@@ -10,6 +10,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
+  formatExactInt,
   formatLargeNumber,
   formatPctSafe,
   formatTokensSafe,
@@ -19,6 +20,7 @@ import {
 } from '../utils/profilingFormat';
 
 export const PROFILING_PROGRESS_EVENT = 'profiling:index-progress';
+export const UNASSIGNED_PROJECT_KEY = '__unassigned__';
 
 export interface AnnotatedMetric<T> {
   value: T | null;
@@ -32,6 +34,8 @@ export interface ProfilingQueryRequest {
   rangeDays: 7 | 30 | 90;
   project?: string | null;
   model?: string | null;
+  startDay?: string | null;
+  endDay?: string | null;
 }
 
 export interface ProfilingSyncRequest {
@@ -195,8 +199,10 @@ export interface SessionSummaryRow {
   sessionId: string;
   titleRedacted: string;
   primaryProject: string | null;
+  matchedProject?: string | null;
   projectTrust?: ProjectTrust;
   primaryModel: string | null;
+  matchedModel?: string | null;
   startedAtMs: number | null;
   endedAtMs: number | null;
   activeDurationMs: number;
@@ -210,6 +216,8 @@ export interface SessionSummaryRow {
   lifetimeTotalTokens?: number;
   lifetimeTurns?: number;
   isCrossWindow?: boolean;
+  isFilteredSubset?: boolean;
+  isChildThread?: boolean;
   cacheHitPct: number;
   estimatedUsd: number;
   dataFidelity: DataFidelity;
@@ -232,6 +240,8 @@ export interface DiagnosticRow {
 export interface WindowAggregates {
   activeDays: AnnotatedMetric<number>;
   sessions: AnnotatedMetric<number>;
+  mainSessions?: AnnotatedMetric<number>;
+  childSessions?: AnnotatedMetric<number>;
   prompts: AnnotatedMetric<number>;
   turns: AnnotatedMetric<number>;
   totalTokens: AnnotatedMetric<number>;
@@ -253,6 +263,7 @@ export interface WindowAggregates {
   toolSucceeded?: AnnotatedMetric<number>;
   toolErrors: AnnotatedMetric<number>;
   toolUnknown?: AnnotatedMetric<number>;
+  orphanToolResults?: number;
   toolOutcomeCoveragePct?: AnnotatedMetric<number>;
   toolErrorRatePct: AnnotatedMetric<number>;
   avgToolCallsPerPrompt: AnnotatedMetric<number>;
@@ -368,20 +379,32 @@ export function buildProfilingCacheKey(
   const agent = (req.agentId || 'all').trim() || 'all';
   const project = (req.project || 'all').trim() || 'all';
   const model = (req.model || 'all').trim() || 'all';
-  return `${agent}|${req.rangeDays}|${project}|${model}|s${schemaVersion}|m${metricVersion}`;
+  const rangePart = req.startDay && req.endDay ? `|${req.startDay}~${req.endDay}` : '';
+  return `${agent}|${req.rangeDays}|${project}|${model}${rangePart}|s${schemaVersion}|m${metricVersion}`;
 }
 
 export function isProfilingResponseForScope(
   resp: ProfilingQueryResponse | null,
-  scope: { agentId: string; rangeDays: number; project: string; model: string },
+  scope: {
+    agentId: string;
+    rangeDays: number;
+    project: string;
+    model: string;
+    startDay?: string | null;
+    endDay?: string | null;
+  },
 ): resp is ProfilingQueryResponse {
   if (!resp) return false;
-  return (
+  const baseMatch =
     resp.agentId === scope.agentId &&
     resp.rangeDays === scope.rangeDays &&
     (resp.projectFilter ?? 'all') === scope.project &&
-    (resp.modelFilter ?? 'all') === scope.model
-  );
+    (resp.modelFilter ?? 'all') === scope.model;
+  if (!baseMatch) return false;
+  if (scope.startDay && scope.endDay) {
+    return resp.windowStartDay === scope.startDay && resp.windowEndDay === scope.endDay;
+  }
+  return true;
 }
 
 export function isTauriRuntime(): boolean {
@@ -395,10 +418,14 @@ const queryCache = new Map<string, ProfilingQueryResponse>();
 const MAX_CACHE_ENTRIES = 64;
 
 export function getCachedProfilingQuery(req: ProfilingQueryRequest): ProfilingQueryResponse | null {
+  if (req.startDay || req.endDay) {
+    // Drilldown queries always query SQLite directly so outer cache stays clean.
+    return null;
+  }
   const baseKey = buildProfilingCacheKey(req);
   const direct = queryCache.get(baseKey);
   if (direct) return direct;
-  const prefix = `${(req.agentId || 'all').trim()}|${req.rangeDays}|${(req.project || 'all').trim()}|${(req.model || 'all').trim()}|`;
+  const prefix = `${(req.agentId || 'all').trim()}|${req.rangeDays}|${(req.project || 'all').trim()}|${(req.model || 'all').trim()}|s`;
   for (const [k, v] of queryCache.entries()) {
     if (k.startsWith(prefix)) return v;
   }
@@ -452,7 +479,9 @@ export async function queryProfilingIndex(
     invoke<ProfilingQueryResponse>('profiling_query_index', { request: req }),
 ): Promise<ProfilingQueryResponse> {
   const resp = await fetcher(request);
-  setCachedProfilingQuery(resp);
+  if (!request.startDay && !request.endDay) {
+    setCachedProfilingQuery(resp);
+  }
   return resp;
 }
 
@@ -500,10 +529,20 @@ export interface KeyChangeInsight {
   targetView: ProfilingViewId;
 }
 
+export interface OverviewDiscovery {
+  id: string;
+  title: string;
+  detail: string;
+  tone: 'accent' | 'ok' | 'warn' | 'muted';
+  targetView: ProfilingViewId;
+  actionLabel: string;
+}
+
 export interface SeriesBucketPoint extends DailyPoint {
   label: string;
   startDay: string;
   endDay: string;
+  dayCount: number;
 }
 
 /**
@@ -521,6 +560,7 @@ export function aggregateWeeklySeries(points: DailyPoint[]): SeriesBucketPoint[]
       label: `${first.day.slice(5)}~${last.day.slice(5)}`,
       startDay: first.day,
       endDay: last.day,
+      dayCount: slice.length,
       sessions: 0,
       prompts: 0,
       turns: 0,
@@ -592,30 +632,41 @@ export function buildFactualOverviewSummary(
     };
   }
 
-  let totalWeight = 0;
-  let nightWeight = 0;
+  // Strictly separate HUMAN prompt schedule from AI background turns (never fallback prompts -> turns!)
+  let totalPrompts = 0;
+  let nightPrompts = 0;
+  let totalTurns = 0;
+  let nightTurns = 0;
   for (const cell of resp.hourWeekdayMatrix) {
-    const w = cell.prompts > 0 ? cell.prompts : cell.turns;
-    totalWeight += w;
-    if (cell.hour >= 19 || cell.hour <= 2) nightWeight += w;
+    totalPrompts += cell.prompts;
+    totalTurns += cell.turns;
+    if (cell.hour >= 19 || cell.hour <= 2) {
+      nightPrompts += cell.prompts;
+      nightTurns += cell.turns;
+    }
   }
-  const nightSharePct = totalWeight > 0 ? (nightWeight / totalWeight) * 100 : null;
+  const nightSharePct = totalPrompts > 0 ? (nightPrompts / totalPrompts) * 100 : null;
+  const aiNightTurnSharePct = totalTurns > 0 ? (nightTurns / totalTurns) * 100 : null;
 
   const bySessions = [...activeAgents].sort((a, b) => b.sessions - a.sessions);
   const leadAgent = bySessions[0];
   const bullets: OverviewCrossInsight[] = [];
 
-  // Title anchored on dominant habit (agent + time preference)
+  // Title anchored on real user prompt rhythm (clean grammar for both `all` and single Agent)
   const timePhrase =
     nightSharePct !== null && nightSharePct >= 50
-      ? '并习惯在夜间（19:00–03:00）集中协作'
+      ? '夜间（19:00–03:00）发指令较集中'
       : nightSharePct !== null && nightSharePct >= 30
-        ? '晚间交互活跃度偏高'
-        : '主要集中在日间时段协作';
+        ? '晚间发指令活跃度较高'
+        : nightSharePct !== null
+          ? '发指令主要集中在日间时段'
+          : aiNightTurnSharePct !== null && aiNightTurnSharePct >= 50
+            ? 'AI 在夜间持续运行轮次较多'
+            : `近 ${resp.rangeDays} 天协作记录摘要`;
   const title =
     resp.agentId === 'all' && leadAgent
       ? `你以 ${resolveAgentLabel(leadAgent.agentId)} 为日常主力，${timePhrase}`
-      : `${resolveAgentLabel(resp.agentId)} · ${timePhrase}`;
+      : `${resolveAgentLabel(resp.agentId)}：${timePhrase}`;
 
   // Bullet 1: Explicit session share vs token share distinction
   if (resp.agentId === 'all' && leadAgent && totalSessionsFromAgents > 0) {
@@ -624,7 +675,7 @@ export function buildFactualOverviewSummary(
       totalTokensFromAgents > 0 ? (leadAgent.totalTokens / totalTokensFromAgents) * 100 : 0;
     bullets.push({
       label: '日常主力',
-      text: `${resolveAgentLabel(leadAgent.agentId)} 承担了 ${leadSessShare.toFixed(1)}% 的会话（${leadAgent.sessions} / ${totalSessionsFromAgents} 场），占总 Token 消耗的 ${leadTokShare.toFixed(1)}%。`,
+      text: `${resolveAgentLabel(leadAgent.agentId)} 承担了 ${leadSessShare.toFixed(1)}% 的会话（${leadAgent.sessions} / ${totalSessionsFromAgents} 场），占总 Token 处理量的 ${leadTokShare.toFixed(1)}%。`,
       tone: 'accent',
     });
   }
@@ -648,17 +699,23 @@ export function buildFactualOverviewSummary(
     }
   }
 
-  // Bullet 3: Autonomy / Cache cross-metric relation
+  // Bullet 3: Human prompt schedule vs AI background turns (no conflation)
   const avgTools = resp.current.avgToolCallsPerPrompt.value;
   const cacheHit = resp.current.cacheHitPct.value;
   if (avgTools !== null && avgTools > 0) {
+    const scheduleText =
+      nightSharePct !== null && aiNightTurnSharePct !== null && aiNightTurnSharePct - nightSharePct >= 15
+        ? `（你夜间发指令 ${nightSharePct.toFixed(0)}%，AI 夜间运行 ${aiNightTurnSharePct.toFixed(0)}% 轮次）`
+        : nightSharePct !== null
+          ? `（仅按你的发指令时间统计，夜间约 ${nightSharePct.toFixed(0)}%）`
+          : '';
     const cacheText =
       cacheHit !== null && cacheHit > 0
-        ? `；同时缓存命中率达 ${formatPctSafe(cacheHit, 1)}，高轮次会话显著依赖上下文复用`
+        ? `；缓存读取命中 ${formatPctSafe(cacheHit, 1)}`
         : '';
     bullets.push({
       label: '协作深度',
-      text: `平均每条指令触发 ${avgTools.toFixed(1)} 次工具调用${nightSharePct !== null ? `（夜间交互约 ${nightSharePct.toFixed(0)}%）` : ''}${cacheText}。`,
+      text: `平均每条指令触发 ${avgTools.toFixed(1)} 次工具调用${scheduleText}${cacheText}。`,
       tone: 'ok',
     });
   }
@@ -689,6 +746,149 @@ export function buildFactualOverviewSummary(
   }
 
   return { title, bullets: bullets.slice(0, 4) };
+}
+
+/**
+ * Distill at most 3 high-signal, clickable discoveries strictly grounded in current-window facts.
+ * Never pads with empty filler when evidence is insufficient.
+ */
+export function buildOverviewDiscoveries(
+  resp: ProfilingQueryResponse,
+  resolveAgentLabel: (id: string) => string,
+): OverviewDiscovery[] {
+  const candidates: Array<{ score: number; item: OverviewDiscovery }> = [];
+  const sessions = resp.current.sessions.value ?? 0;
+  if (sessions === 0) return [];
+
+  // 1. Human vs AI off-hours execution split
+  let totalPrompts = 0;
+  let nightPrompts = 0;
+  let totalTurns = 0;
+  let nightTurns = 0;
+  for (const c of resp.hourWeekdayMatrix) {
+    totalPrompts += c.prompts;
+    totalTurns += c.turns;
+    if (c.hour >= 19 || c.hour <= 2) {
+      nightPrompts += c.prompts;
+      nightTurns += c.turns;
+    }
+  }
+  if (totalPrompts >= 5 && totalTurns >= 20) {
+    const pNight = (nightPrompts / totalPrompts) * 100;
+    const tNight = (nightTurns / totalTurns) * 100;
+    if (tNight - pNight >= 15) {
+      candidates.push({
+        score: 88 + (tNight - pNight),
+        item: {
+          id: 'ai-night-bg',
+          title: '存在让 AI 跨夜间连续运行的行为',
+          detail: `你仅在夜间发出 ${pNight.toFixed(0)}% 的指令，但 AI 有 ${tNight.toFixed(0)}% 的执行轮次落在 19:00–03:00。`,
+          tone: 'accent',
+          targetView: 'habits',
+          actionLabel: '查看作息分布',
+        },
+      });
+    }
+  }
+
+  // 2. Top-2 project concentration
+  const assignedProjects = resp.byProject.filter((p) => !p.isUnassigned && p.project !== UNASSIGNED_PROJECT_KEY);
+  const totalTok = resp.byProject.reduce((s, p) => s + p.tokens, 0);
+  if (assignedProjects.length >= 3 && totalTok > 0) {
+    const top2 = assignedProjects.slice(0, 2);
+    const share = (top2.reduce((s, p) => s + p.tokens, 0) / totalTok) * 100;
+    if (share >= 60) {
+      candidates.push({
+        score: 82 + (share - 60) * 0.5,
+        item: {
+          id: 'project-focus',
+          title: `投入高度集中在 ${top2[0].project} 等 2 个项目`,
+          detail: `前两大项目占当前范围 Token 处理量的 ${share.toFixed(1)}%。`,
+          tone: 'ok',
+          targetView: 'projects',
+          actionLabel: '查看项目活动',
+        },
+      });
+    }
+  }
+
+  // 3. Cross-agent division anomaly (prompts share vs tool share)
+  if (resp.agentId === 'all' && resp.byAgent.length >= 2) {
+    const totP = resp.byAgent.reduce((s, a) => s + a.prompts, 0);
+    const totT = resp.byAgent.reduce((s, a) => s + a.toolCalls, 0);
+    if (totP >= 20 && totT >= 50) {
+      const highTool = resp.byAgent
+        .map((a) => ({ a, pPct: (a.prompts / totP) * 100, tPct: (a.toolCalls / totT) * 100 }))
+        .filter((x) => x.pPct >= 5 && x.tPct - x.pPct >= 12)
+        .sort((x, y) => (y.tPct - y.pPct) - (x.tPct - x.pPct))[0];
+      if (highTool) {
+        candidates.push({
+          score: 80 + (highTool.tPct - highTool.pPct),
+          item: {
+            id: 'agent-tool-intensity',
+            title: `${resolveAgentLabel(highTool.a.agentId)} 记录了更高的单指令调用强度`,
+            detail: `仅占 ${highTool.pPct.toFixed(1)}% 用户指令，却记录了 ${highTool.tPct.toFixed(1)}% 的工具调用（各平台日志粒度可能不同）。`,
+            tone: 'accent',
+            targetView: 'collab',
+            actionLabel: '对比协作方式',
+          },
+        });
+      }
+    }
+  }
+
+  // 4. Priority diagnostics worth reviewing
+  const priorityDiag = resp.diagnostics.filter((d) => d.kind === 'repeated_failure' || d.kind === 'high_abort_rate');
+  if (priorityDiag.length > 0) {
+    const uniqSessions = new Set(priorityDiag.map((d) => d.fileKey)).size;
+    candidates.push({
+      score: 92,
+      item: {
+        id: 'priority-review',
+        title: `${uniqSessions} 场会话出现连续失败或高频中止`,
+        detail: `共检测到 ${priorityDiag.length} 条优先复盘线索，可结合原始统计证据查看是否值得优化。`,
+        tone: 'warn',
+        targetView: 'diagnosis',
+        actionLabel: '去值得复盘',
+      },
+    });
+  }
+
+  // 5. Longest streak
+  if (resp.longestStreakDays >= 7 && candidates.length < 3) {
+    candidates.push({
+      score: 65,
+      item: {
+        id: 'streak-highlight',
+        title: `近 90 天最长连续活跃 ${formatExactInt(resp.longestStreakDays)} 天`,
+        detail: `当前连续活跃 ${formatExactInt(resp.currentStreakDays)} 天，已形成较稳定的协作节奏。`,
+        tone: 'ok',
+        targetView: 'habits',
+        actionLabel: '查看活跃日历',
+      },
+    });
+  }
+
+  // 6. Unpriced models coverage caution
+  if ((resp.current.unpricedModelCount ?? 0) > 0 && (resp.current.unpricedTokens?.value ?? 0) > 0) {
+    const cov = resp.current.pricingCoveragePct?.value ?? 0;
+    candidates.push({
+      score: 76,
+      item: {
+        id: 'pricing-gap',
+        title: `${resp.current.unpricedModelCount} 个模型暂无参考定价`,
+        detail: `当前仅计入已覆盖价格的 ${cov.toFixed(1)}% Token；未覆盖模型不会被按 $0 计算。`,
+        tone: 'muted',
+        targetView: 'usage-cost',
+        actionLabel: '查看计价覆盖',
+      },
+    });
+  }
+
+  return candidates
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3)
+    .map((x) => x.item);
 }
 
 /**

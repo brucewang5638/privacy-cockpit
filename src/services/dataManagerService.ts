@@ -6,6 +6,15 @@ export type DataCategory = 'cache' | 'logs' | 'temp' | 'sessions';
 export type DeleteMode = 'trash' | 'permanent';
 
 export const SCAN_PROGRESS_EVENT = 'agent-data:scan-progress';
+export const SELF_APP_AGENT_ID = 'songsong_desk';
+
+export interface DataDirectorySettings {
+  currentPath: string | null;
+  configuredPath: string | null;
+  environmentOverride: boolean;
+  restartRequired: boolean;
+  error: string | null;
+}
 
 export interface DataBucketSizes {
   cache: number;
@@ -94,11 +103,14 @@ export interface AgentSessionItem {
   agentId: string;
   title: string;
   workspacePath?: string | null;
+  projectName?: string | null;
+  sessionKind?: 'conversation' | 'subagent' | 'swarm' | 'external' | string | null;
+  status?: string | null;
   updatedAtMs?: number | null;
   sizeBytes: number;
   messageCount?: number | null;
   sourcePath: string;
-  storageKind: 'file' | 'directory' | 'sqlite_row' | 'sqlite_db' | string;
+  storageKind: 'conversation' | 'sqlite_row' | string;
   canExport: boolean;
   canDeleteSingle: boolean;
 }
@@ -345,4 +357,35 @@ export async function scanAcpCache(): Promise<AcpStoragePreview | null> {
 
 export async function clearAcpCache(previewId: string, includeRecovery = false): Promise<unknown> {
   return invoke('clear_acp_storage', { previewId, includeRecovery });
+}
+
+export async function getDataDirectorySettings(): Promise<DataDirectorySettings | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<DataDirectorySettings>('get_data_directory_settings');
+}
+
+export async function setDataDirectory(path: string | null): Promise<DataDirectorySettings> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览环境，请在桌面端修改数据存储目录。');
+  }
+  return invoke<DataDirectorySettings>('set_data_directory', { path });
+}
+
+export async function openSelfDataFolder(): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览环境，无法打开系统文件管理器。');
+  }
+  return invoke('open_data_folder');
+}
+
+export async function scanSelfAppStorage(): Promise<AgentStorageEntry | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<AgentStorageEntry>('self_app_scan_storage');
+}
+
+export async function cleanSelfAppTargets(targetIds: string[]): Promise<AgentCleanupReport> {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览环境，请在桌面端执行本机缓存清理。');
+  }
+  return invoke<AgentCleanupReport>('self_app_clean_targets', { targetIds });
 }

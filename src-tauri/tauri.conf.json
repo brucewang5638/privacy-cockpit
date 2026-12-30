@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "隐私工作台 · Privacy Cockpit",
+        "title": "Privacy Cockpit",
         "width": 1280,
         "height": 800,
         "minWidth": 900,
@@ -27,7 +27,7 @@
       },
       {
         "label": "floating-card",
-        "title": "隐私工作台 · Privacy Cockpit",
+        "title": "Privacy Cockpit",
         "create": false,
         "width": 250,
         "height": 290,

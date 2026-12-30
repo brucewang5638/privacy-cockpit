@@ -53,7 +53,7 @@ interface FlyingRocket {
 }
 
 const APP_DISPLAY_NAME =
-  import.meta.env.VITE_COCKPIT_TOOLS_PROFILE === 'dev' ? 'Cockpit Tools Dev' : 'Cockpit Tools';
+  import.meta.env.VITE_COCKPIT_TOOLS_PROFILE === 'dev' ? 'Privacy Cockpit Dev' : 'Privacy Cockpit';
 
 function renderEntryIcon(entry: SideNavEntry, size: number) {
   if (entry.kind === 'api-relay') {

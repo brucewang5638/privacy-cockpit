@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -67,6 +68,8 @@ import {
   type SnapshotItemBefore,
 } from './extensionSnapshots';
 
+import { Modal } from '../ui/Modal';
+
 const SAVED_REPOS_KEY = 'cockpit.extensions.skillRepos';
 
 function readFavoriteRepos(): string[] {
@@ -99,41 +102,20 @@ function ModalShell({
   children: React.ReactNode;
 }) {
   return (
-    <div
-      className="ss-vault-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !busy) onClose();
-      }}
+    <Modal
+      open
+      title={title}
+      size={wide ? 'md' : undefined}
+      busy={busy}
+      error={error ? displayError(error) : undefined}
+      onClose={onClose}
+      footer={footer}
+      className={wide ? 'ex-modal-wide' : undefined}
+      bodyClassName="ex-modal-body"
+      footerClassName="ex-modal-foot"
     >
-      <div
-        className={`ss-vault-modal${wide ? ' ex-modal-wide' : ''}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-      >
-        <header className="ss-vault-modal-head">
-          <strong>{title}</strong>
-          <button
-            type="button"
-            className="dt-btn-ghost dt-btn-icon"
-            aria-label="关闭"
-            disabled={busy}
-            onClick={onClose}
-          >
-            <X size={14} />
-          </button>
-        </header>
-        <div className="ss-vault-modal-body ex-modal-body">
-          {error && (
-            <div className="dt-notice is-error" role="alert">
-              <span>{error}</span>
-            </div>
-          )}
-          {children}
-        </div>
-        {footer && <footer className="ex-modal-foot">{footer}</footer>}
-      </div>
-    </div>
+      {children}
+    </Modal>
   );
 }
 
@@ -200,8 +182,8 @@ function TransferPreviewTable({
         <div className="ex-local-note">
           <Info size={13} style={{ flexShrink: 0, marginTop: 1 }} />
           <span>
-            不搬运密钥与授权：已自动剥离敏感环境变量/请求头（
-            {plan.strippedSecretSummary.join('、')}），添加后请在目标工具内单独授权。
+            已去掉密钥和登录信息（
+            {plan.strippedSecretSummary.join('、')}）。添加后请重新授权。
           </span>
         </div>
       )}
@@ -262,7 +244,7 @@ function TransferPreviewTable({
                         <label className="ex-replace-opt">
                           <input
                             type="checkbox"
-                            className="ex-checkbox"
+                            className="dt-checkbox"
                             checked={replaceUids.has(entry.uid)}
                             onChange={() => onToggleReplace(entry.uid)}
                           />
@@ -582,12 +564,12 @@ function TransferResultView({
             {failed.length > 0
               ? `部分完成：成功 ${added.length} 项，失败 ${failed.length} 项，跳过 ${skipped.length} 项`
               : unverified.length > 0
-                ? `已提交 ${added.length} 项写入，其中 ${unverified.length} 项回读未确认，请检查目标文件`
+                ? `已提交 ${added.length} 项，另有 ${unverified.length} 项未能确认，请检查目标文件`
                 : `已向 ${result.destSummary} 添加 ${added.length} 项能力`}
           </strong>
           {result.reloadTargets.length > 0 && (
             <p>
-              请在 {result.reloadTargets.join('、')} 内确认已加载新能力（未支持热刷新的工具需重启）。
+              请在 {result.reloadTargets.join('、')} 查看结果。若看不到，请重启对应软件。
             </p>
           )}
         </div>
@@ -626,17 +608,17 @@ function TransferResultView({
                     {item.state === 'added'
                       ? item.verifiedOnReadback
                         ? ` 已写入 ${item.entry.targetLabel} 并回读确认`
-                        : ` 已提交写入 ${item.entry.targetLabel}，但回读未检测到配置，请检查目标文件`
+                        : ` 已提交到 ${item.entry.targetLabel}，但没读到设置，请检查文件`
                       : item.state === 'replaced'
                         ? item.verifiedOnReadback
                           ? ` 已按来源版本替换并回读确认`
-                          : ` 已提交替换 ${item.entry.targetLabel}，但回读未检测到变更，请检查目标文件`
+                          : ` 已提交到 ${item.entry.targetLabel}，但没读到变化，请检查文件`
                         : item.state === 'failed'
                           ? ` 写入 ${item.entry.targetLabel} 失败`
                           : ` 原已存在或无需重复写入`}
                   </span>
                   {item.errorMessage && (
-                    <span className="ex-error-text">{item.errorMessage}</span>
+                    <span className="ex-error-text">{displayError(item.errorMessage)}</span>
                   )}
                 </div>
               </div>
@@ -644,7 +626,7 @@ function TransferResultView({
                 {(item.state === 'added' || item.state === 'replaced') && onOpenUsage && (
                   <button
                     type="button"
-                    className="dt-btn ex-mini-btn"
+                    className="dt-btn"
                     onClick={() => {
                       onOpenUsage(item.entry.uid);
                       onClose();
@@ -656,7 +638,7 @@ function TransferResultView({
                 {item.state === 'failed' && (
                   <button
                     type="button"
-                    className="dt-btn ex-mini-btn"
+                    className="dt-btn"
                     disabled={busy}
                     onClick={() => onRetryFailed(item.entry)}
                   >
@@ -684,7 +666,7 @@ function TransferResultView({
             <AlertTriangle size={14} />
             <strong>
               {postMods.length > 0
-                ? `检测到 ${postMods.length} 处配置在变更后又被修改过，确认仍要恢复？`
+                ? `有 ${postMods.length} 处设置后来改过。恢复会覆盖这些修改，仍要继续吗？`
                 : '确认撤回本次新增/替换的配置？'}
             </strong>
           </div>
@@ -696,14 +678,14 @@ function TransferResultView({
           <div className="ex-inline-actions" style={{ justifyContent: 'flex-end' }}>
             <button
               type="button"
-              className="dt-btn ex-mini-btn"
+              className="dt-btn"
               onClick={() => setRestoreConfirm(false)}
             >
               取消
             </button>
             <button
               type="button"
-              className="dt-btn-primary ex-mini-btn"
+              className="dt-btn-primary"
               disabled={busy}
               onClick={() => onRestoreSnapshot(result.snapshot!)}
             >
@@ -718,7 +700,7 @@ function TransferResultView({
           {result.snapshot && added.length > 0 && !restoreConfirm && (
             <button
               type="button"
-              className="dt-btn ex-mini-btn"
+              className="dt-btn"
               disabled={busy}
               onClick={() => setRestoreConfirm(true)}
             >
@@ -803,7 +785,7 @@ export function NativeMcpEditorModal({
     if (mode === 'json') {
       const parsed = parseMcpJson(jsonText);
       if (!parsed) {
-        setLocalError('JSON 格式无法识别，请输入包含单个服务定义的 mcpServers 对象。');
+        setLocalError('请检查 JSON。mcpServers 中只能有一个服务。');
         return;
       }
       setName(parsed.name || name);
@@ -822,10 +804,10 @@ export function NativeMcpEditorModal({
     if (typeof spec === 'string') {
       setLocalError(
         spec === 'command'
-          ? 'STDIO 模式必须填写启动命令（command）。'
+          ? '本机启动（STDIO）需要填写启动命令。'
           : spec === 'url'
-            ? 'HTTP/SSE 模式必须填写服务地址（URL）。'
-            : '环境变量或请求头格式错误，请按 KEY=VALUE 每行一条填写。',
+            ? '远程连接（HTTP/SSE）需要填写服务地址。'
+            : '请每行填写一个 KEY=VALUE。',
       );
       return;
     }
@@ -919,7 +901,7 @@ export function NativeMcpEditorModal({
         <label className="ex-field">
           <span>粘贴 mcpServers JSON 片段</span>
           <textarea
-            className="ex-textarea ex-mono"
+            className="dt-textarea ex-textarea ex-mono"
             rows={10}
             spellCheck={false}
             value={jsonText}
@@ -937,7 +919,7 @@ export function NativeMcpEditorModal({
               <span>服务名称（Server ID）</span>
               <input
                 type="text"
-                className="ex-input"
+                className="dt-input ex-input"
                 disabled={Boolean(editor.name || created)}
                 value={name}
                 placeholder="例如 github / blender"
@@ -969,7 +951,7 @@ export function NativeMcpEditorModal({
             <span>{isLocal ? '本机启动参数（STDIO）' : '服务地址与认证（HTTP/SSE）'}</span>
             <button
               type="button"
-              className="dt-btn-ghost ex-mini-btn"
+              className="dt-btn-ghost"
               onClick={() => setShowSecrets((v) => !v)}
             >
               {showSecrets ? <EyeOff size={12} /> : <Eye size={12} />}
@@ -984,7 +966,7 @@ export function NativeMcpEditorModal({
                   <span>启动命令（Command）</span>
                   <input
                     type="text"
-                    className="ex-input ex-mono"
+                    className="dt-input ex-input ex-mono"
                     value={fields.command}
                     placeholder="npx / uvx / node"
                     onChange={(e) => patch({ command: e.target.value })}
@@ -994,7 +976,7 @@ export function NativeMcpEditorModal({
                   <span>工作目录（可选）</span>
                   <input
                     type="text"
-                    className="ex-input ex-mono"
+                    className="dt-input ex-input ex-mono"
                     value={fields.cwd}
                     placeholder="留空默认当前目录"
                     onChange={(e) => patch({ cwd: e.target.value })}
@@ -1004,7 +986,7 @@ export function NativeMcpEditorModal({
               <label className="ex-field">
                 <span>启动参数（Args，每行一个）</span>
                 <textarea
-                  className="ex-textarea ex-mono"
+                  className="dt-textarea ex-textarea ex-mono"
                   rows={2}
                   value={fields.args}
                   placeholder={'-y\n@modelcontextprotocol/server-filesystem'}
@@ -1014,7 +996,7 @@ export function NativeMcpEditorModal({
               <label className="ex-field">
                 <span>环境变量（KEY=VALUE，每行一条）</span>
                 <textarea
-                  className="ex-textarea ex-mono"
+                  className="dt-textarea ex-textarea ex-mono"
                   rows={3}
                   readOnly={!showSecrets && Boolean(fields.env)}
                   value={!showSecrets && fields.env ? '••••••••' : fields.env}
@@ -1029,7 +1011,7 @@ export function NativeMcpEditorModal({
                 <span>服务 URL</span>
                 <input
                   type="text"
-                  className="ex-input ex-mono"
+                  className="dt-input ex-input ex-mono"
                   value={fields.url}
                   placeholder="https://example.com/mcp"
                   onChange={(e) => patch({ url: e.target.value })}
@@ -1039,7 +1021,7 @@ export function NativeMcpEditorModal({
                 <span>Bearer Token 环境变量名（可选）</span>
                 <input
                   type="text"
-                  className="ex-input ex-mono"
+                  className="dt-input ex-input ex-mono"
                   value={fields.bearerTokenEnvVar}
                   placeholder="例如 GITHUB_TOKEN"
                   onChange={(e) => patch({ bearerTokenEnvVar: e.target.value })}
@@ -1048,7 +1030,7 @@ export function NativeMcpEditorModal({
               <label className="ex-field">
                 <span>请求头 Headers（KEY=VALUE，每行一条）</span>
                 <textarea
-                  className="ex-textarea ex-mono"
+                  className="dt-textarea ex-textarea ex-mono"
                   rows={3}
                   readOnly={!showSecrets && Boolean(fields.headers)}
                   value={!showSecrets && fields.headers ? '••••••••' : fields.headers}
@@ -1069,7 +1051,7 @@ export function NativeMcpEditorModal({
                     <label key={site.targetId} className="ex-check-chip">
                       <input
                         type="checkbox"
-                        className="ex-checkbox"
+                        className="dt-checkbox"
                         checked={checked}
                         onChange={() => toggleTarget(site.targetId)}
                       />
@@ -1081,7 +1063,7 @@ export function NativeMcpEditorModal({
               </div>
               {targetIds.length === 0 && (
                 <span className="ex-evidence-text">
-                  未选择目标工具：将仅保存到本机库，尚未添加到任何 AI 工具。
+                  未选软件，只会保存到本机库。
                 </span>
               )}
             </div>
@@ -1146,7 +1128,7 @@ export function NativeSkillImportModal({
         if (ok) onClose();
       }
     } catch (err) {
-      setLocalMsg(String(err));
+      setLocalMsg(displayError(err));
     }
   };
 
@@ -1156,7 +1138,7 @@ export function NativeSkillImportModal({
       localStorage.setItem(SAVED_REPOS_KEY, JSON.stringify(next));
       setRepos(next);
     } catch (err) {
-      setLocalMsg(String(err));
+      setLocalMsg(displayError(err));
     }
   };
 
@@ -1175,7 +1157,7 @@ export function NativeSkillImportModal({
       const list = await api.searchSkills(val, isRepo);
       if (seqRef.current === id) setResults(list);
     } catch (err) {
-      if (seqRef.current === id) setLocalMsg(String(err));
+      if (seqRef.current === id) setLocalMsg(displayError(err));
     } finally {
       if (seqRef.current === id) setLoading(false);
     }
@@ -1220,7 +1202,7 @@ export function NativeSkillImportModal({
       {tab === 'local' ? (
         <div className="ex-local-import">
           <p className="dt-row-desc">
-            从本机目录或 ZIP 压缩包导入包含 <code>SKILL.md</code> 的技能到本机库，再按需添加到指定 AI 工具。
+            选择含 <code>SKILL.md</code> 的文件夹或 ZIP 文件。导入后可添加到 AI 软件。
           </p>
           <div className="ex-inline-actions">
             <button
@@ -1249,7 +1231,7 @@ export function NativeSkillImportModal({
             <div className="ex-local-note">
               <Info size={13} style={{ flexShrink: 0, marginTop: 1 }} />
               <span>
-                点击「搜索」后，才会向外部技能市场（skills.sh）发送关键词：「{query.trim()}」。
+                点「搜索」会把「{query.trim()}」发给外部市场 skills.sh。
               </span>
             </div>
           )}
@@ -1263,7 +1245,7 @@ export function NativeSkillImportModal({
           >
             <input
               type="search"
-              className="ex-input"
+              className="dt-input ex-input"
               value={query}
               placeholder={isRepo ? '例如 anthropics/skills' : '输入关键词后点击搜索…'}
               onChange={(e) => {
@@ -1349,7 +1331,7 @@ export function NativeSkillImportModal({
                       </button>
                       <button
                         type="button"
-                        className="dt-btn ex-mini-btn"
+                        className="dt-btn"
                         disabled={busy}
                         onClick={() => {
                           void save(() => api.installRemoteSkill(sk), true).then((ok) => {
@@ -1621,7 +1603,7 @@ export function ImportFromAgentModal({
         !runResult ? (
           <div className="ex-modal-foot-split">
             <span className="ex-evidence-text">
-              仅本次添加。保留目标已有设置，来源账号授权和密钥不随配置复制。
+              保留原设置。不会复制登录信息或密钥。
             </span>
             <div className="ex-inline-actions">
               <button type="button" className="dt-btn" disabled={busy || running} onClick={onClose}>
@@ -1673,7 +1655,7 @@ export function ImportFromAgentModal({
             {allDestCandidates.length > 1 && (
               <button
                 type="button"
-                className="dt-btn-ghost ex-mini-btn"
+                className="dt-btn-ghost"
                 onClick={() => setShowDestPicker((v) => !v)}
               >
                 {showDestPicker ? '收起目标' : '更换目标'}
@@ -1689,7 +1671,7 @@ export function ImportFromAgentModal({
                   <label key={site.targetId} className="ex-check-chip">
                     <input
                       type="checkbox"
-                      className="ex-checkbox"
+                      className="dt-checkbox"
                       checked={checked}
                       onChange={() => toggleDest(site.targetId)}
                     />
@@ -1706,7 +1688,7 @@ export function ImportFromAgentModal({
             <label className="ex-inline-actions" style={{ fontWeight: 400, cursor: 'pointer' }}>
               <input
                 type="checkbox"
-                className="ex-checkbox"
+                className="dt-checkbox"
                 checked={onlyMissing}
                 onChange={(e) => setOnlyMissing(e.currentTarget.checked)}
               />
@@ -1736,21 +1718,21 @@ export function ImportFromAgentModal({
           <div className="ex-search-form">
             <input
               type="search"
-              className="ex-input"
+              className="dt-input ex-input"
               value={search}
               placeholder="筛选技能或 MCP 服务…"
               onChange={(e) => setSearch(e.target.value)}
             />
             <button
               type="button"
-              className="dt-btn ex-mini-btn"
+              className="dt-btn"
               onClick={() => setSelectedUids(candidateItems.map((i) => i.uid))}
             >
               全选当前
             </button>
             <button
               type="button"
-              className="dt-btn-ghost ex-mini-btn"
+              className="dt-btn-ghost"
               onClick={() => setSelectedUids([])}
             >
               清空
@@ -1769,7 +1751,7 @@ export function ImportFromAgentModal({
                   <label key={item.uid} className="ex-pick-row">
                     <input
                       type="checkbox"
-                      className="ex-checkbox"
+                      className="dt-checkbox"
                       checked={checked}
                       onChange={() => toggleUid(item.uid)}
                     />
@@ -2023,7 +2005,7 @@ export function NativeDeployModal({
 
   return (
     <ModalShell
-      title={`${replace ? '查看差异并同步' : '添加到其他工具'}（${items.length} 项）`}
+      title={`${replace ? '查看差异并同步' : '同步到其他工具'}（${items.length} 项）`}
       wide
       busy={busy || running}
       error={error}
@@ -2032,7 +2014,7 @@ export function NativeDeployModal({
         !runResult ? (
           <div className="ex-modal-foot-split">
             <span className="ex-evidence-text">
-              仅本次添加。保留目标已有设置，密钥不随配置复制。
+              保留原设置，不复制密钥。
             </span>
             <div className="ex-inline-actions">
               <button type="button" className="dt-btn" disabled={busy || running} onClick={onClose}>
@@ -2070,7 +2052,7 @@ export function NativeDeployModal({
         <div className="ex-form-stack">
           {sourceCandidates.length > 1 && (
             <div className="ex-field">
-              <span>选择基准版本（默认保留目标现有配置，勾选开关才替换）</span>
+              <span>选择要使用的版本。只有勾选后才会替换。</span>
               <div className="ex-source-list">
                 {sourceCandidates.map((cand) => (
                   <label key={cand.id} className="ex-source-opt">
@@ -2124,14 +2106,14 @@ export function NativeDeployModal({
               <div className="ex-inline-actions">
                 <button
                   type="button"
-                  className="dt-btn-ghost ex-mini-btn"
+                  className="dt-btn-ghost"
                   onClick={() => setSelectedIds(selectableTargets.map((t) => t.targetId))}
                 >
                   全选
                 </button>
                 <button
                   type="button"
-                  className="dt-btn-ghost ex-mini-btn"
+                  className="dt-btn-ghost"
                   disabled={selectedIds.length === 0}
                   onClick={() => setSelectedIds([])}
                 >
@@ -2155,7 +2137,7 @@ export function NativeDeployModal({
                   <label key={site.targetId} className="ex-check-chip">
                     <input
                       type="checkbox"
-                      className="ex-checkbox"
+                      className="dt-checkbox"
                       checked={checked}
                       onChange={() => toggleTarget(site.targetId)}
                     />
@@ -2242,7 +2224,7 @@ export function NativeRemoveConfirmModal({
           </button>
           <button
             type="button"
-            className="dt-btn-primary ex-danger-solid"
+            className="dt-btn-primary dt-danger"
             disabled={busy}
             onClick={() => void confirm()}
           >
@@ -2254,8 +2236,8 @@ export function NativeRemoveConfirmModal({
     >
       <p className="ex-desc-text">
         {site
-          ? `将从 ${label} 移除该${isMcp ? ' MCP 服务配置' : '技能目录'}；本机库和其他 AI 工具的独立副本不受影响。`
-          : `将从本机库删除该${isMcp ? ' MCP 服务定义' : '技能副本'}，已添加到各个 AI 工具的现有配置不会被自动删除。`}
+          ? `将从 ${label} 移除${isMcp ? ' MCP 服务配置' : '技能目录'}。本机库和其他软件的独立副本会保留。`
+          : `将从本机库删除${isMcp ? ' MCP 服务定义' : '技能副本'}。其他软件里已有的设置会保留。`}
       </p>
       {impacted.length > 1 && (
         <div className="dm-warn-box">

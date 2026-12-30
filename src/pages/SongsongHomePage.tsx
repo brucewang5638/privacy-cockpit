@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { isPrivacyModeEnabledByDefault, maskSensitiveValue } from '../utils/privacy';
+import { displayError } from '../utils/displayError';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import {
   ChevronRight,
+  FolderOpen,
   Plus,
   Puzzle,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   Users,
 } from 'lucide-react';
@@ -13,22 +18,20 @@ import { PLATFORM_PAGE_MAP, type PlatformId } from '../types/platform';
 import { getPlatformLabel } from '../utils/platformMeta';
 import { useVaultAccounts, useVaultProviders } from '../services/songsongVaultService';
 import { useExtensionCoverage } from '../services/extensionCoverageService';
-import { useAccountPrivacyStore } from '../stores/useAccountPrivacyStore';
+import { usePrivacyOverview } from '../stores/usePrivacyOverviewStore';
 import { useAgentTreeStore } from '../stores/useAgentTreeStore';
-import {
-  applyTelemetryHardening,
-  deployAntiprobeRules,
-  getGlobalProxyConfig,
-  isTauriRuntime,
-  scanPrivacyAudit,
-  type PrivacyAuditReport,
-} from '../services/privacyShieldService';
-import {
-  getAmbientState,
-  subscribeAmbient,
-  type AmbientState,
-} from '../services/songsongAmbient';
+import { useSelfPrivacyStore } from '../stores/useSelfPrivacyStore';
+import { useReturnTaskStore } from '../stores/useReturnTaskStore';
+import { isTauriRuntime } from '../services/privacyShieldService';
 import { SongsongMascot } from '../components/mascot/SongsongMascot';
+import type { MascotQuickActionId } from '../components/mascot/mascotContext';
+import { PreSendTextChecker } from '../components/privacy/PreSendTextChecker';
+import {
+  DEFAULT_DLP_ACTIONS,
+  normalizeLegacyDlpAction,
+  type DlpAction,
+  type DlpCategoryId,
+} from '../services/privacyDlpService';
 import {
   emitMascotBusy,
   emitMascotFeedback,
@@ -47,48 +50,52 @@ interface SongsongHomePageProps {
 
 export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
   const { t } = useTranslation();
-  const [ambient, setAmbient] = useState<AmbientState>(getAmbientState);
-  const [report, setReport] = useState<PrivacyAuditReport | null>(null);
-  const [proxyEnabled, setProxyEnabled] = useState(false);
-  const [proxyUrl, setProxyUrl] = useState('');
   const [loading, setLoading] = useState(true);
-  const [protecting, setProtecting] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const checkerButton = useRef<HTMLButtonElement>(null);
+  const [textCheckerOpen, setTextCheckerOpen] = useState(false);
 
   const accountsApi = useVaultAccounts('all');
   const providersApi = useVaultProviders('all');
   const extensionCoverage = useExtensionCoverage();
-  const privacyProfiles = useAccountPrivacyStore((s) => s.profiles);
+  const { privacy, refresh: refreshOverview } = usePrivacyOverview(accountsApi.items);
   const setSelectedAgent = useAgentTreeStore((s) => s.setSelectedAgent);
+  const dlpCategoryActions = useSelfPrivacyStore((s) => s.dlpCategoryActions);
+  const setReturnTask = useReturnTaskStore((s) => s.setReturnTask);
 
-  useEffect(() => subscribeAmbient(setAmbient), []);
+  const resolvedDlpActions = useMemo<Record<DlpCategoryId, DlpAction>>(() => {
+    const out = { ...DEFAULT_DLP_ACTIONS };
+    if (dlpCategoryActions) {
+      for (const key of Object.keys(out) as DlpCategoryId[]) {
+        if (dlpCategoryActions[key]) {
+          out[key] = normalizeLegacyDlpAction(dlpCategoryActions[key]);
+        }
+      }
+    }
+    return out;
+  }, [dlpCategoryActions]);
+
 
   const loadSnapshot = useCallback(async (withFeedback = false) => {
     setLoading(true);
-    if (withFeedback) emitMascotBusy('正在检查账号与隐私状态…');
+    if (withFeedback) emitMascotBusy('正在重新检查隐私防护…');
     try {
-      const [audit, proxyCfg] = await Promise.all([
-        scanPrivacyAudit(),
-        getGlobalProxyConfig(),
-      ]);
-      setReport(audit);
-      setProxyEnabled(proxyCfg.enabled);
-      setProxyUrl(proxyCfg.url);
+      await refreshOverview();
       if (withFeedback) {
         emitMascotFeedback(
-          audit.backendConnected ? 'nod' : 'attention',
-          audit.backendConnected
-            ? '状态已更新。'
-            : '当前为浏览器预览，桌面端才会读取真实状态。',
+          isTauriRuntime() ? 'nod' : 'attention',
+          isTauriRuntime()
+            ? '隐私防护检查已更新。'
+            : '请在桌面应用中查看本机状态。',
         );
       }
     } catch (err) {
-      setNotice({ text: `检查失败：${String(err)}`, error: true });
+      setNotice({ text: `检查失败：${displayError(err)}`, error: true });
       if (withFeedback) emitMascotIdle();
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [refreshOverview]);
 
   useEffect(() => {
     void loadSnapshot(false);
@@ -105,12 +112,12 @@ export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
       buildWorkbenchModel({
         tauriLive,
         loading,
-        accounts: accountsApi.items,
+        // 与账号中心遵守同一隐藏设置，避免工作台卡片重新显示完整邮箱。
+        accounts: isPrivacyModeEnabledByDefault()
+          ? accountsApi.items.map((item) => ({ ...item, label: maskSensitiveValue(item.label, true) }))
+          : accountsApi.items,
         providersCount: providersApi.providers.length,
-        report,
-        proxyEnabled,
-        proxyUrl,
-        privacyProfiles,
+        privacy,
         extensionCoverage,
         platformLabel: labelForPlatform,
       }),
@@ -119,58 +126,77 @@ export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
       extensionCoverage,
       labelForPlatform,
       loading,
-      privacyProfiles,
+      privacy,
       providersApi.providers.length,
-      proxyEnabled,
-      proxyUrl,
-      report,
       tauriLive,
     ],
   );
 
-  const handleOneClickProtect = async () => {
-    setProtecting(true);
-    emitMascotBusy('正在关闭数据收集并部署防探测规则…');
-    const doneSteps: string[] = [];
-    const errors: string[] = [];
+  const handleOpenProtectPreview = () => {
     try {
-      if (!model.telemetryDone) {
-        try {
-          await applyTelemetryHardening();
-          doneSteps.push('已关闭官方数据收集');
-        } catch (err) {
-          errors.push(`关闭数据收集失败：${String(err)}`);
-        }
+      sessionStorage.setItem('songsong.privacy_open_preview', '1');
+    } catch {}
+    setReturnTask({
+      targetPage: 'dashboard',
+      label: '工作台',
+      contextHint: '查看或应用防护改动后，可随时回到工作台继续。',
+    });
+    onNavigate('privacy-shield');
+  };
+
+  const handleOpenPrivacyRulesFromChecker = () => {
+    try {
+      sessionStorage.setItem('songsong.privacy_open_tab', 'redact');
+    } catch {}
+    setReturnTask({
+      targetPage: 'dashboard',
+      label: '工作台',
+      contextHint: '配完客户端自动拦截规则后，可随时回到工作台继续。',
+    });
+    onNavigate('privacy-shield');
+  };
+
+  const handleOpenProject = async () => {
+    if (!isTauriRuntime()) {
+      setReturnTask({
+        targetPage: 'dashboard',
+        label: '工作台',
+        contextHint: '输入项目目录检查后，可随时回到工作台继续。',
+      });
+      onNavigate('privacy-shield');
+      return;
+    }
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: '选择要检查的项目目录',
+      });
+      if (typeof picked === 'string' && picked.trim()) {
+        setLoading(true);
+        await refreshOverview(picked.trim());
+        setNotice({ text: `已按项目目录更新检查：${picked.trim()}` });
       }
-      if (!model.rulesDone) {
-        try {
-          await deployAntiprobeRules(report?.workspace.workspacePath ?? '');
-          doneSteps.push('已部署防探测规则');
-        } catch (err) {
-          errors.push(`部署防探测规则失败：${String(err)}`);
-        }
-      }
-      await loadSnapshot(false);
-      if (errors.length > 0) {
-        setNotice({ text: [...doneSteps, ...errors].join('；'), error: true });
-        emitMascotFeedback('attention', '部分防护未完成，可进入「隐私防护」查看详情。');
-      } else {
-        setNotice({ text: `${doneSteps.join('，')}。原配置已自动备份。` });
-        emitMascotFeedback('success', '一键防护已完成。');
-      }
+    } catch (err) {
+      setNotice({ text: `打开项目目录失败：${displayError(err)}`, error: true });
     } finally {
-      setProtecting(false);
+      setLoading(false);
     }
   };
 
   const executeAction = (target: WorkbenchActionTarget) => {
     if (target.kind === 'add_account') {
+      setReturnTask({
+        targetPage: 'dashboard',
+        label: '工作台',
+        contextHint: '添加账号后，可随时回到工作台继续。',
+      });
       requestOpenVaultAddModal();
       onNavigate('overview');
       return;
     }
     if (target.kind === 'one_click_protect') {
-      void handleOneClickProtect();
+      handleOpenProtectPreview();
       return;
     }
     if (target.kind === 'open_platform') {
@@ -200,6 +226,22 @@ export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
     }
   };
 
+  const handleWorkbenchMascotAction = (actionId: MascotQuickActionId) => {
+    if (actionId === 'check_text') {
+      setTextCheckerOpen(true);
+    } else if (actionId === 'rescan') {
+      void loadSnapshot(true);
+    } else if (actionId === 'open_accounts') {
+      onNavigate('overview');
+    } else if (actionId === 'add_account') {
+      executeAction({ kind: 'add_account' });
+    } else if (actionId === 'open_privacy' || actionId === 'open_leak_help') {
+      onNavigate('privacy-shield');
+    } else if (actionId === 'open_settings') {
+      onNavigate('settings');
+    }
+  };
+
   const renderCardIcon = (id: 'accounts' | 'privacy' | 'extensions') => {
     if (id === 'accounts') return <Users size={14} aria-hidden="true" />;
     if (id === 'privacy') return <ShieldCheck size={14} aria-hidden="true" />;
@@ -215,7 +257,7 @@ export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
     return <RefreshCw size={13} className={loading ? 'spin' : undefined} aria-hidden="true" />;
   };
 
-  const busy = protecting || loading;
+  const busy = loading;
 
   return (
     <div className="dt-page">
@@ -223,13 +265,9 @@ export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
         <div className="dt-toolbar-left">
           <h1 className="dt-toolbar-title">工作台</h1>
           <span className="dt-toolbar-sep" aria-hidden="true" />
-          <span className="dt-status">
-            <span className="dt-dot" style={{ background: ambient.dotColor, opacity: 1 }} />
-            <span>{ambient.shortLabel}</span>
-          </span>
           {!tauriLive && <span className="dt-tag">预览模式</span>}
           {model.lastCheckedText && (
-            <span className="ss-wb-checked-time">上次检查 {model.lastCheckedText}</span>
+            <span className="ss-wb-checked-time">隐私检查 {model.lastCheckedText}</span>
           )}
         </div>
         <div className="dt-toolbar-right">
@@ -242,7 +280,7 @@ export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
             onClick={handlePrimaryButton}
           >
             {renderPrimaryIcon()}
-            <span>{protecting ? '处理中…' : model.primaryAction.label}</span>
+            <span>{model.primaryAction.label}</span>
           </button>
         </div>
       </header>
@@ -257,17 +295,81 @@ export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
           </div>
         )}
 
-        {/* Layer 1: Fact-driven squirrel + single quiet toggle + optional current account line */}
+        {/* Fact-driven workbench companion (136px resting on ledge; animates & greets on click) */}
         <section className="dt-group ss-wb-companion">
           <SongsongMascot
             variant="workbench"
-            size={108}
+            page="dashboard"
+            size={136}
             statusHint={model.squirrelMessage}
+            onQuickAction={handleWorkbenchMascotAction}
           />
           {model.activeAccountSummary && (
             <div className="ss-wb-active-line">{model.activeAccountSummary}</div>
           )}
         </section>
+
+        {/* Zero-friction 3-entry value strip (Principle 01 & Principle 02) */}
+        <section className="dt-section" aria-label="直接开始">
+          <div className="dt-section-head">
+            <h2 className="dt-section-label">直接开始</h2>
+          </div>
+          <div className="ss-wb-quick-grid">
+            <button
+              type="button"
+              className={`dt-group ss-wb-quick-card${textCheckerOpen ? ' is-active' : ''}`}
+              ref={checkerButton}
+              aria-expanded={textCheckerOpen}
+              onClick={() => setTextCheckerOpen((v) => !v)}
+            >
+              <span className="ss-wb-quick-icon" aria-hidden="true">
+                <ShieldAlert size={16} />
+              </span>
+              <span className="ss-wb-quick-copy">
+                <span className="ss-wb-quick-title">检查要发给 AI 的文字</span>
+                <span className="ss-wb-quick-sub">粘贴报错信息，查找可能泄露的密码</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="dt-group ss-wb-quick-card"
+              onClick={() => void handleOpenProject()}
+            >
+              <span className="ss-wb-quick-icon" aria-hidden="true">
+                <FolderOpen size={16} />
+              </span>
+              <span className="ss-wb-quick-copy">
+                <span className="ss-wb-quick-title">检查项目</span>
+                <span className="ss-wb-quick-sub">检查项目里的敏感文件与插件权限</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="dt-group ss-wb-quick-card"
+              onClick={() => executeAction({ kind: 'add_account' })}
+            >
+              <span className="ss-wb-quick-icon" aria-hidden="true">
+                <Users size={16} />
+              </span>
+              <span className="ss-wb-quick-copy">
+                <span className="ss-wb-quick-title">添加账号</span>
+                <span className="ss-wb-quick-sub">可先体验其他功能，稍后再添加</span>
+              </span>
+            </button>
+          </div>
+        </section>
+
+        {textCheckerOpen && (
+          <PreSendTextChecker
+            compact
+            actions={resolvedDlpActions}
+            onOpenPrivacyRules={handleOpenPrivacyRulesFromChecker}
+            onClose={() => {
+              setTextCheckerOpen(false);
+              checkerButton.current?.focus();
+            }}
+          />
+        )}
 
         {/* Layer 2: Exception-first attention list (completely hidden when healthy!) */}
         {model.attentions.length > 0 && (
@@ -296,7 +398,6 @@ export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
                     <button
                       type="button"
                       className="dt-btn"
-                      disabled={protecting && item.action.kind === 'one_click_protect'}
                       onClick={() => executeAction(item.action)}
                     >
                       {item.actionLabel}

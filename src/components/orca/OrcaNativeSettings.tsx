@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { RefreshCw, Settings2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -66,7 +67,7 @@ export function OrcaNativeSettingsPanel({ compact = false }: { compact?: boolean
       const data = await getOrcaNativeSettings();
       if (request.current === version) setSettings(data);
     } catch (err) {
-      if (request.current === version) setError(String(err));
+      if (request.current === version) setError(displayError(err));
     } finally {
       if (request.current === version) setBusy(false);
     }
@@ -95,7 +96,7 @@ export function OrcaNativeSettingsPanel({ compact = false }: { compact?: boolean
         setSaved(true);
       }
     } catch (err) {
-      if (request.current === version) setError(String(err));
+      if (request.current === version) setError(displayError(err));
     } finally {
       if (request.current === version) setBusy(false);
     }
@@ -208,7 +209,7 @@ export function OrcaCommonSettings() {
         if (active) setSettings(data);
       })
       .catch((err) => {
-        if (active) setError(String(err));
+        if (active) setError(displayError(err));
       })
       .finally(() => {
         if (active) setBusy(false);
@@ -228,7 +229,7 @@ export function OrcaCommonSettings() {
       setSettings(next);
       setSavedOffline(!next.runtimeConnected);
     } catch (err) {
-      setError(String(err));
+      setError(displayError(err));
     } finally {
       setBusy(false);
     }

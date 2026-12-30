@@ -3,7 +3,6 @@ import { guideUsed } from '../components/account-guide/model';
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Crosshair, Sparkles } from 'lucide-react';
 import { PlatformOverviewTabsHeader, PlatformOverviewTab } from '../components/platform/PlatformOverviewTabsHeader';
-import { WorkbuddyInstancesContent } from './WorkbuddyInstancesPage';
 import { useWorkbuddyAccountStore } from '../stores/useWorkbuddyAccountStore';
 import { isWorkbuddyAuthError, workbuddyNeedsReauthorization } from '../utils/workbuddyAuth';
 import * as workbuddyService from '../services/workbuddyService';
@@ -244,8 +243,6 @@ export function WorkbuddyAccountsPage() {
       />
       {activeTab === 'sessions' ? (
         <CodebuddySessionManager platform="workbuddy" accounts={store.accounts as any} />
-      ) : activeTab === 'instances' ? (
-        <WorkbuddyInstancesContent accountsForSelect={sorting.accounts} />
       ) : (
         <CodebuddySuiteAccountsSharedView
           accounts={store.accounts}

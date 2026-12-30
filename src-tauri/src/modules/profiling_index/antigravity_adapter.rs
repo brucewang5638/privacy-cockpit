@@ -216,6 +216,9 @@ fn extract_agy_events(
                 });
             }
             if let Some(tcs) = val.get("tool_calls").and_then(Value::as_array) {
+                if tcs.len() > 1 {
+                    out.push(NormalizedEvent::ToolBatchMarker { count: tcs.len() });
+                }
                 for (tc_i, tc) in tcs.iter().enumerate() {
                     let name = tc
                         .get("name")
@@ -300,6 +303,17 @@ fn extract_agy_events(
     }
 }
 
+/// Walk upward from a `transcript.jsonl` path to locate the Antigravity root directory
+/// (the parent of `brain/`), avoiding fragile hardcoded `.ancestors().nth(...)` indices.
+pub fn resolve_antigravity_root_from_transcript(transcript_path: &Path) -> Option<std::path::PathBuf> {
+    for anc in transcript_path.ancestors() {
+        if anc.file_name().and_then(|n| n.to_str()) == Some("brain") {
+            return anc.parent().map(Path::to_path_buf);
+        }
+    }
+    None
+}
+
 pub fn index_antigravity_file(
     conn: &mut Connection,
     file: &DiscoveredFile,
@@ -307,18 +321,7 @@ pub fn index_antigravity_file(
     pause_windows: &[ConsentPauseWindow],
     auth_check: &dyn Fn() -> Result<(), String>,
 ) -> Result<bool, String> {
-    let ws_from_root = file
-        .path
-        .ancestors()
-        .nth(4)
-        .map(load_antigravity_workspace_map)
-        .unwrap_or_default();
-    let conv_id = file
-        .file_key
-        .strip_prefix("antigravity:")
-        .unwrap_or(&file.file_key);
-    let mapped = ws_from_root.get(conv_id).map(|(p, n)| (p.as_str(), n.as_str()));
-    index_antigravity_file_with_workspace(conn, file, mapped, budget, pause_windows, auth_check)
+    index_antigravity_file_with_workspace(conn, file, None, budget, pause_windows, auth_check)
 }
 
 pub fn index_antigravity_file_with_workspace(
@@ -392,13 +395,21 @@ pub fn index_antigravity_file_with_workspace(
         }
     }
 
-    // Priority 2: conversation_summaries.db workspace mapping (`WorkspaceDb`)
-    // Priority 1: explicit workspace path inside transcript (`Explicit`)
+    // Priority 2: conversation_summaries.db workspace mapping (`WorkspaceDb`) — loaded lazily
+    // ONLY when the file actually needs parsing and no project is attached yet!
     if state.primary_project.is_none() {
         if let Some((ws_path, ws_name)) = workspace_hint {
             if !ws_name.trim().is_empty() && ws_name != "(Unassigned)" {
                 state.workspace_root_path = Some(ws_path.to_string());
                 state.touch_primary_project(ws_name, ProjectTrust::WorkspaceDb);
+            }
+        } else if let Some(ag_root) = resolve_antigravity_root_from_transcript(&file.path) {
+            let ws_from_root = load_antigravity_workspace_map(&ag_root);
+            if let Some((ws_path, ws_name)) = ws_from_root.get(&conv_id) {
+                if !ws_name.trim().is_empty() && ws_name != "(Unassigned)" {
+                    state.workspace_root_path = Some(ws_path.clone());
+                    state.touch_primary_project(ws_name, ProjectTrust::WorkspaceDb);
+                }
             }
         }
     }

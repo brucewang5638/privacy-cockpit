@@ -56,7 +56,7 @@ test('Gemini quota bars share the horizontal meter with their percentage in card
   }
   const partial = render({ ...usage, weekly: undefined });
   assert.equal(partial.split('class="ag-quota-bar-track"').length - 1, 1);
-  assert.match(partial, /ag-quota-cell-pct neutral[^>]*>—<\/span>/);
+  assert.match(partial, /ag-quota-cell-pct neutral[^>]*>未知<\/span>/);
 });
 
 test('Gemini does not report a launched client as signed in if the session is rejected or unconfirmed', () => {

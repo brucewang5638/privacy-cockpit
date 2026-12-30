@@ -60,7 +60,6 @@ import {
 import { useProviderAccountsPage } from '../hooks/useProviderAccountsPage';
 import { MultiSelectFilterDropdown, type MultiSelectFilterOption } from '../components/MultiSelectFilterDropdown';
 import { SingleSelectFilterDropdown } from '../components/SingleSelectFilterDropdown';
-import { TraeInstancesContent } from './TraeInstancesPage';
 import { useTraeAccountStore } from '../stores/useTraeAccountStore';
 import * as traeService from '../services/traeService';
 import type { TraePlatformId } from '../services/traeService';
@@ -525,11 +524,6 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
       return sortDirection === 'desc' ? -diff : diff;
     },
     [currentAccountId, sortBy, sortDirection],
-  );
-
-  const sortedAccountsForInstances = useMemo(
-    () => [...accounts].sort(compareAccountsBySort),
-    [accounts, compareAccountsBySort],
   );
 
   const filteredAccounts = useMemo(() => {
@@ -2018,12 +2012,6 @@ export function TraeAccountsPage({ platformId = 'trae' }: TraeAccountsPageProps)
         </>
       )}
 
-      {activeTab === 'instances' && (
-        <TraeInstancesContent
-          platformId={platformId}
-          accountsForSelect={sortedAccountsForInstances}
-        />
-      )}
     </div>
   );
 }

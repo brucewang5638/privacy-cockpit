@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import '../styles/pages/antigravity-token-usage.css';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -440,7 +441,7 @@ export function AntigravityTokenUsagePage({
         }
       } catch (err) {
         if (sVer === syncVersionRef.current) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(displayError(err));
         }
       } finally {
         if (sVer === syncVersionRef.current) {
@@ -480,7 +481,7 @@ export function AntigravityTokenUsagePage({
           : prev,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(displayError(err));
     } finally {
       setRehydrateBusy(false);
     }
@@ -499,7 +500,7 @@ export function AntigravityTokenUsagePage({
       }
     } catch (err) {
       if (seq === detailReqRef.current) {
-        setConvDetailError(err instanceof Error ? err.message : String(err));
+        setConvDetailError(displayError(err));
       }
     } finally {
       if (seq === detailReqRef.current) {

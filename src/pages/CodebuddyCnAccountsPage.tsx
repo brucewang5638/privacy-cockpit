@@ -3,7 +3,6 @@ import { guideUsed } from '../components/account-guide/model';
 import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Crosshair, X } from 'lucide-react';
 import { PlatformOverviewTabsHeader, PlatformOverviewTab } from '../components/platform/PlatformOverviewTabsHeader';
-import { CodebuddyCnInstancesContent } from './CodebuddyCnInstancesPage';
 import { useCodebuddyCnAccountStore } from '../stores/useCodebuddyCnAccountStore';
 import * as codebuddyCnService from '../services/codebuddyCnService';
 import * as jetbrainsService from '../services/jetbrainsService';
@@ -24,7 +23,6 @@ import { CodebuddyLaunchDialog } from '../components/codebuddy/CodebuddyLaunchDi
 import { CodebuddySessionManager } from '../components/codebuddy/CodebuddySessionManager';
 import { emitCurrentAccountChanged } from '../utils/accountSyncEvents';
 import { formatInjectNotice } from '../utils/codebuddyInjectNotice';
-import { compareCurrentAccountFirst } from '../utils/currentAccountSort';
 import { WorkbuddyModelProbeModal } from '../components/workbuddy/WorkbuddyModelProbeModal';
 import { WorkbuddyProbeNotice } from '../components/workbuddy/WorkbuddyProbeNotice';
 import { subscribeWorkbuddyProbeStatus } from '../utils/workbuddyProbeStatus';
@@ -226,19 +224,6 @@ export function CodebuddyCnAccountsPage() {
     }
   }
 
-  const accountsForInstances = useMemo(
-    () =>
-      [...store.accounts].sort((a, b) => {
-        const currentFirstDiff = compareCurrentAccountFirst(a.id, b.id, store.currentAccountId);
-        if (currentFirstDiff !== 0) {
-          return currentFirstDiff;
-        }
-        const diff = b.created_at - a.created_at;
-        return page.sortDirection === 'desc' ? diff : -diff;
-      }),
-    [page.sortDirection, store.accounts, store.currentAccountId],
-  );
-
   const platformConfig = useMemo<
     CodebuddySuiteAccountsPlatformConfig<CodebuddyAccount>
   >(
@@ -293,9 +278,7 @@ export function CodebuddyCnAccountsPage() {
           </button>
         </div>
       )}
-      {activeTab === 'instances' ? (
-        <CodebuddyCnInstancesContent accountsForSelect={accountsForInstances} />
-      ) : activeTab === 'sessions' ? (
+      {activeTab === 'sessions' ? (
         <CodebuddySessionManager platform="cn" accounts={store.accounts as any} />
       ) : (
         <CodebuddySuiteAccountsSharedView

@@ -2,19 +2,20 @@
 .interface-layout-options {
   display: inline-flex;
   max-width: 100%;
-  padding: 3px;
+  padding: 2px;
   gap: 2px;
-  border-radius: var(--radius-md);
-  background: var(--ws-ground);
-  border: 1px solid var(--ws-edge);
+  border-radius: var(--dt-control-radius);
+  background: var(--dt-surface-alt);
+  border: 1px solid var(--dt-border);
 }
 .interface-layout-options .btn {
   min-width: 0;
-  height: 30px;
-  padding-inline: 12px;
+  height: calc(var(--dt-control-height) - 6px);
+  padding-inline: 10px;
   gap: 6px;
-  color: var(--text-secondary);
+  color: var(--dt-fg-2);
   border: 0;
+  border-radius: var(--dt-radius-xs);
   background: transparent;
   box-shadow: none;
 }
@@ -85,8 +86,8 @@
   font: 400 13px/1.45 var(--font-sans);
   color: var(--text-primary);
   background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--dt-border);
+  border-radius: var(--dt-card-radius);
   cursor: pointer;
   overflow-wrap: anywhere;
 }

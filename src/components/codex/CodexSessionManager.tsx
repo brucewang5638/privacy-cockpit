@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { QuickActions } from '../quick-actions/QuickActions';
 import { SessionNavigator } from '../workspace/features/SessionNavigator';
 import { useDurableUiSetting } from '../../hooks/useDurableUiSetting';
@@ -360,14 +361,24 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
   const isZh = i18n.resolvedLanguage?.toLowerCase().startsWith('zh') ?? true;
 
   const visibleSessions = useMemo(
-    () => filterCodexSessionsByKind(sessions, sessionKindFilter),
-    [sessionKindFilter, sessions],
+    // 标题已随列表返回，输入关键词时无需重新遍历本机文件。
+    () => {
+      const query = appliedTitleSearch.toLowerCase();
+      const rows = filterCodexSessionsByKind(sessions, sessionKindFilter);
+      return query ? rows.filter((row) => row.title.toLowerCase().includes(query)) : rows;
+    },
+    [sessionKindFilter, sessions, appliedTitleSearch],
   );
   const groupedSessions = useMemo(() => buildGroups(visibleSessions), [visibleSessions]);
   const allSessionIds = useMemo(
     () => Array.from(new Set(visibleSessions.map((session) => session.sessionId))),
     [visibleSessions],
   );
+  useEffect(() => {
+    // 隐藏的会话不能被下一次批量操作选中。
+    const visible = new Set(allSessionIds);
+    setSelectedIds((ids) => ids.every((id) => visible.has(id)) ? ids : ids.filter((id) => visible.has(id)));
+  }, [allSessionIds]);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedTrashIdSet = useMemo(() => new Set(selectedTrashIds), [selectedTrashIds]);
   const selectedExportIdSet = useMemo(() => new Set(selectedExportIds), [selectedExportIds]);
@@ -593,7 +604,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
       setLoading(true);
       try {
         const nextSessions = await listSessionsAcrossInstances({
-          titleQuery: appliedTitleSearch || null,
+          titleQuery: null,
         });
         const nextGroups = buildGroups(nextSessions);
         const hasInitializedExpandedGroups = hasInitializedExpandedGroupsRef.current;
@@ -602,7 +613,8 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
         setTokenStatsBySessionId({});
         setLoadingTokenGroupCwds([]);
         setLoadedTokenGroupCwds([]);
-        setSelectedIds((prev) => prev.filter((id) => nextSessions.some((item) => item.sessionId === id)));
+        const validIds = new Set(nextSessions.map((row) => row.sessionId));
+        setSelectedIds((prev) => prev.filter((id) => validIds.has(id)));
         setExpandedGroups((prev) => {
           const valid = prev.filter((cwd) => nextGroups.some((group) => group.cwd === cwd));
 
@@ -614,7 +626,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
         });
         hasInitializedExpandedGroupsRef.current = true;
       } catch (error) {
-        setMessage({ text: String(error), tone: 'error' });
+        setMessage({ text: displayError(error), tone: 'error' });
       } finally {
         setLoading(false);
       }
@@ -628,7 +640,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
         loadSessionsPromiseRef.current = null;
       }
     }
-  }, [appliedTitleSearch, listSessionsAcrossInstances]);
+  }, [listSessionsAcrossInstances]);
 
   const loadTokenStatsForGroups = useCallback(
     async (groups: SessionGroup[]) => {
@@ -684,7 +696,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
       setSelectedTrashIds((prev) => prev.filter((id) => nextSessions.some((item) => item.sessionId === id)));
       return nextSessions;
     } catch (error) {
-      setRestoreModalError(String(error));
+      setRestoreModalError(displayError(error));
       return [];
     } finally {
       setLoadingTrash(false);
@@ -843,7 +855,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
       setSyncTargetInstanceId((firstMissingTarget ?? targetCandidates[0])?.id ?? '');
       setShowSyncTargetModal(true);
     } catch (error) {
-      setMessage({ text: String(error), tone: 'error' });
+      setMessage({ text: displayError(error), tone: 'error' });
     }
   };
 
@@ -906,7 +918,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
       setMessage({ text: summary.message });
       await loadSessions();
     } catch (error) {
-      setMessage({ text: String(error), tone: 'error' });
+      setMessage({ text: displayError(error), tone: 'error' });
     } finally {
       setSyncing(false);
     }
@@ -932,7 +944,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
       setSelectedIds([]);
       await loadSessions();
     } catch (error) {
-      setSyncTargetModalError(String(error));
+      setSyncTargetModalError(displayError(error));
     } finally {
       setSyncingToInstance(false);
     }
@@ -947,7 +959,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
         await loadTrashedSessions();
       }
     } catch (error) {
-      setMessage({ text: String(error), tone: 'error' });
+      setMessage({ text: displayError(error), tone: 'error' });
     }
   };
 
@@ -1051,7 +1063,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
         await loadTrashedSessions();
       }
     } catch (error) {
-      setMessage({ text: String(error), tone: 'error' });
+      setMessage({ text: displayError(error), tone: 'error' });
     } finally {
       setDeleting(false);
     }
@@ -1074,7 +1086,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
         setShowRestoreModal(false);
       }
     } catch (error) {
-      setRestoreModalError(String(error));
+      setRestoreModalError(displayError(error));
     } finally {
       setRestoring(false);
     }
@@ -1127,7 +1139,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
         setShowRestoreModal(false);
       }
     } catch (error) {
-      setRestoreModalError(String(error));
+      setRestoreModalError(displayError(error));
     } finally {
       setPurgingTrash(false);
     }
@@ -1162,7 +1174,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
       await loadTrashedSessions();
       setShowRestoreModal(false);
     } catch (error) {
-      setRestoreModalError(String(error));
+      setRestoreModalError(displayError(error));
     } finally {
       setPurgingTrash(false);
     }
@@ -1259,7 +1271,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
       setExportPreview(preview);
       setSelectedExportIds(preview.items.map((item) => item.sessionId));
     } catch (error) {
-      if (exportPreviewActive.current) setExportModalError(String(error));
+      if (exportPreviewActive.current) setExportModalError(displayError(error));
     } finally {
       setLoadingExportPreview(false);
     }
@@ -1353,7 +1365,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
             }
           : current,
       );
-      setMessage({ text: String(error), tone: 'error' });
+      setMessage({ text: displayError(error), tone: 'error' });
     } finally {
       setExporting(false);
     }
@@ -1392,7 +1404,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
       }
       await previewImportPackage(filePath, targetInstanceId);
     } catch (error) {
-      if (importPreviewActive.current) setImportModalError(String(error));
+      if (importPreviewActive.current) setImportModalError(displayError(error));
     } finally {
       setLoadingImportPreview(false);
     }
@@ -1421,7 +1433,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
     try {
       await previewImportPackage(filePath, targetInstanceId);
     } catch (error) {
-      if (importPreviewActive.current) setImportModalError(String(error));
+      if (importPreviewActive.current) setImportModalError(displayError(error));
     } finally {
       setLoadingImportPreview(false);
     }
@@ -1481,7 +1493,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
         }
       }
     } catch (error) {
-      setImportModalError(String(error));
+      setImportModalError(displayError(error));
       setImporting(false);
       return;
     }

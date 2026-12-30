@@ -1247,29 +1247,238 @@ pub fn read_live_antigravity_credential_silent(
     }))
 }
 
-fn read_state_db_refresh_token_from_path_silent(db_path: &std::path::Path) -> Option<String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StateDbAccountObservation {
+    pub(crate) refresh_token: Option<String>,
+    pub(crate) email: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LiveAntigravityDetection {
+    Matched(String),
+    ObservedUnmanaged,
+    NotObserved,
+}
+
+fn read_item_table_string(conn: &rusqlite::Connection, key: &str) -> Option<String> {
+    use rusqlite::OptionalExtension;
+    conn.query_row("SELECT value FROM ItemTable WHERE key = ?", [key], |row| {
+        row.get::<_, String>(0)
+    })
+    .optional()
+    .ok()
+    .flatten()
+    .map(|v| v.trim().to_string())
+    .filter(|v| !v.is_empty())
+}
+
+pub(crate) fn read_state_db_account_observation_silent(
+    db_path: &std::path::Path,
+) -> Option<StateDbAccountObservation> {
     use base64::{engine::general_purpose, Engine as _};
-    use rusqlite::{Connection, OpenFlags, OptionalExtension};
+    use rusqlite::{Connection, OpenFlags};
 
     if !db_path.is_file() {
         return None;
     }
-    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    let state_data: Option<String> = conn
-        .query_row(
-            "SELECT value FROM ItemTable WHERE key = ?",
-            ["antigravityUnifiedStateSync.oauthToken"],
-            |row| row.get(0),
-        )
-        .optional()
-        .ok()
-        .flatten();
-    let encoded = state_data?.trim().to_string();
-    if encoded.is_empty() {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY.union(OpenFlags::SQLITE_OPEN_NO_MUTEX);
+    let conn = Connection::open_with_flags(db_path, flags).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(300));
+
+    // 1. Refresh token: new unified format first, then legacy jetskiStateSync fallback.
+    let refresh_token = read_item_table_string(&conn, "antigravityUnifiedStateSync.oauthToken")
+        .and_then(|encoded| general_purpose::STANDARD.decode(&encoded).ok())
+        .and_then(|blob| crate::utils::protobuf::extract_refresh_token_from_unified_oauth_token(&blob))
+        .or_else(|| {
+            read_item_table_string(&conn, "jetskiStateSync.agentManagerInitState")
+                .and_then(|encoded| general_purpose::STANDARD.decode(&encoded).ok())
+                .and_then(|blob| {
+                    crate::utils::protobuf::extract_refresh_token_from_legacy_agent_init_state(&blob)
+                })
+        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    // 2. Email fallback hints (only used when RT doesn't match directly, e.g. rotated RT).
+    let email = read_item_table_string(&conn, "antigravityUnifiedStateSync.userStatus")
+        .and_then(|encoded| general_purpose::STANDARD.decode(&encoded).ok())
+        .and_then(|blob| crate::utils::protobuf::extract_email_from_unified_user_status(&blob))
+        .or_else(|| read_item_table_string(&conn, "agy.onboarding.lastLoginUsername"))
+        .or_else(|| {
+            read_item_table_string(&conn, "cloudcode.userState").and_then(|raw| {
+                let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+                normalize_non_empty(parsed.pointer("/user/email").and_then(|v| v.as_str()))
+            })
+        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if refresh_token.is_none() && email.is_none() {
         return None;
     }
-    let blob = general_purpose::STANDARD.decode(&encoded).ok()?;
-    crate::utils::protobuf::extract_refresh_token_from_unified_oauth_token(&blob)
+    Some(StateDbAccountObservation {
+        refresh_token,
+        email,
+    })
+}
+
+fn read_state_db_refresh_token_from_path_silent(db_path: &std::path::Path) -> Option<String> {
+    read_state_db_account_observation_silent(db_path).and_then(|obs| obs.refresh_token)
+}
+
+pub(crate) fn read_cli_credential_observations_silent(
+) -> Vec<(String, Option<String>)> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let cli_dir = home.join(".gemini").join("antigravity-cli");
+    if !cli_dir.is_dir() {
+        return Vec::new();
+    }
+    let prefer_unified = cli_dir.join(CLI_UNIFIED_SESSION_FILE).is_file();
+    let files = if prefer_unified {
+        [CLI_UNIFIED_TOKEN_FILE, CLI_TOKEN_FILE]
+    } else {
+        [CLI_TOKEN_FILE, CLI_UNIFIED_TOKEN_FILE]
+    };
+    let mut out = Vec::new();
+    for file_name in files {
+        let path = cli_dir.join(file_name);
+        if let Ok(Some(cred)) = read_antigravity_credential_file(&path) {
+            let email = cred
+                .verified_email()
+                .or_else(|| normalize_non_empty(cred.id_token_email.as_deref()));
+            out.push((cred.refresh_token, email));
+        }
+    }
+    out
+}
+
+pub(crate) fn match_antigravity_observation_to_account(
+    accounts: &[Account],
+    preferred_ids: &[&str],
+    refresh_token: Option<&str>,
+    email: Option<&str>,
+) -> Option<String> {
+    if let Some(rt) = refresh_token.map(str::trim).filter(|s| !s.is_empty()) {
+        for pref in preferred_ids {
+            if let Some(acc) = accounts.iter().find(|a| a.id == *pref) {
+                if acc.token.refresh_token.trim() == rt {
+                    return Some(acc.id.clone());
+                }
+            }
+        }
+        if let Some(acc) = accounts
+            .iter()
+            .find(|a| !a.token.refresh_token.trim().is_empty() && a.token.refresh_token.trim() == rt)
+        {
+            return Some(acc.id.clone());
+        }
+    }
+
+    if let Some(addr) = email.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut matches = accounts
+            .iter()
+            .filter(|a| a.email.trim().eq_ignore_ascii_case(addr));
+        if let Some(first) = matches.next() {
+            if matches.next().is_none() {
+                return Some(first.id.clone());
+            }
+        }
+    }
+
+    None
+}
+
+fn state_db_candidates_for_target(is_ide_target: bool) -> Vec<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if is_ide_target {
+        if let Ok(ide_dir) = crate::modules::antigravity_paths::ide_user_data_dir() {
+            let db = crate::modules::antigravity_paths::profile_state_db(&ide_dir);
+            if db.is_file() {
+                candidates.push(db);
+            }
+        }
+        // IDE 未登录或登录了未导入账号时，不能借用另一个客户端的登录态。
+        return candidates;
+    }
+    let ide_dir = crate::modules::antigravity_paths::ide_user_data_dir().ok();
+    for dir in crate::modules::antigravity_paths::all_antigravity_user_data_dirs() {
+        if ide_dir.as_ref() == Some(&dir) { continue; }
+        let db = crate::modules::antigravity_paths::profile_state_db(&dir);
+        if db.is_file() && !candidates.contains(&db) {
+            candidates.push(db);
+        }
+    }
+    candidates
+}
+
+pub(crate) fn detect_live_antigravity_account_id(
+    is_ide_target: bool,
+    preferred_ids: &[&str],
+    accounts: &[Account],
+) -> LiveAntigravityDetection {
+    let mut observed_any = false;
+
+    if !is_ide_target {
+        // 1. System keyring / desktop fallback / legacy desktop DB (never probed for IDE target).
+        if let Ok(Some(source)) = read_live_antigravity_credential_source_silent() {
+            observed_any = true;
+            let (rt, email) = match source {
+                LiveAntigravityCredentialSource::System(cred, _) => {
+                    let email = cred
+                        .verified_email()
+                        .or_else(|| normalize_non_empty(cred.id_token_email.as_deref()));
+                    (Some(cred.refresh_token), email)
+                }
+                LiveAntigravityCredentialSource::StateDb { refresh_token, .. } => {
+                    (Some(refresh_token), None)
+                }
+            };
+            if let Some(id) = match_antigravity_observation_to_account(
+                accounts,
+                preferred_ids,
+                rt.as_deref(),
+                email.as_deref(),
+            ) {
+                return LiveAntigravityDetection::Matched(id);
+            }
+        }
+
+        // 2. Antigravity CLI (~/.gemini/antigravity-cli/) credentials.
+        for (rt, email) in read_cli_credential_observations_silent() {
+            observed_any = true;
+            if let Some(id) = match_antigravity_observation_to_account(
+                accounts,
+                preferred_ids,
+                Some(rt.as_str()),
+                email.as_deref(),
+            ) {
+                return LiveAntigravityDetection::Matched(id);
+            }
+        }
+    }
+
+    // 3. state.vscdb candidates (primary for IDE target; fallback for classic/overview).
+    for db_path in state_db_candidates_for_target(is_ide_target) {
+        if let Some(obs) = read_state_db_account_observation_silent(&db_path) {
+            observed_any = true;
+            if let Some(id) = match_antigravity_observation_to_account(
+                accounts,
+                preferred_ids,
+                obs.refresh_token.as_deref(),
+                obs.email.as_deref(),
+            ) {
+                return LiveAntigravityDetection::Matched(id);
+            }
+        }
+    }
+
+    if observed_any {
+        LiveAntigravityDetection::ObservedUnmanaged
+    } else {
+        LiveAntigravityDetection::NotObserved
+    }
 }
 
 fn agy_powertools_candidate_dirs() -> Vec<std::path::PathBuf> {
@@ -2122,5 +2331,83 @@ mod instance_credential_tests {
         assert!(cli.join(CLI_TOKEN_FILE).is_file());
         assert!(!cli.join(CLI_UNIFIED_TOKEN_FILE).exists());
         assert!(!cli.join(CLI_UNIFIED_SESSION_FILE).exists());
+    }
+
+    #[test]
+    fn state_db_observation_reads_unified_legacy_and_email_fallbacks() {
+        use base64::{engine::general_purpose, Engine as _};
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Unified oauthToken + userStatus
+        let unified_db = dir.path().join("unified.vscdb");
+        let conn = rusqlite::Connection::open(&unified_db).unwrap();
+        conn.execute("CREATE TABLE ItemTable (key TEXT UNIQUE, value TEXT)", []).unwrap();
+        let oauth = crate::utils::protobuf::create_oauth_info("at", "rt-unified", 1_700_000_000);
+        let oauth_topic = crate::utils::protobuf::create_unified_topic_entry("oauthTokenInfoSentinelKey", &oauth);
+        conn.execute(
+            "INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.oauthToken', ?)",
+            [general_purpose::STANDARD.encode(oauth_topic)],
+        ).unwrap();
+        let user_status = crate::utils::protobuf::create_minimal_user_status_payload("alice@example.com");
+        let status_topic = crate::utils::protobuf::create_unified_topic_entry("userStatusSentinelKey", &user_status);
+        conn.execute(
+            "INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.userStatus', ?)",
+            [general_purpose::STANDARD.encode(status_topic)],
+        ).unwrap();
+        drop(conn);
+
+        let obs = read_state_db_account_observation_silent(&unified_db).unwrap();
+        assert_eq!(obs.refresh_token.as_deref(), Some("rt-unified"));
+        assert_eq!(obs.email.as_deref(), Some("alice@example.com"));
+
+        // 2. Legacy jetskiStateSync + cloudcode.userState
+        let legacy_db = dir.path().join("legacy.vscdb");
+        let conn = rusqlite::Connection::open(&legacy_db).unwrap();
+        conn.execute("CREATE TABLE ItemTable (key TEXT UNIQUE, value TEXT)", []).unwrap();
+        let legacy_oauth = crate::utils::protobuf::create_oauth_info("at", "rt-legacy", 1_700_000_000);
+        let legacy_blob = crate::utils::protobuf::encode_len_delim_field(6, &legacy_oauth);
+        conn.execute(
+            "INSERT INTO ItemTable VALUES ('jetskiStateSync.agentManagerInitState', ?)",
+            [general_purpose::STANDARD.encode(legacy_blob)],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO ItemTable VALUES ('cloudcode.userState', ?)",
+            [r#"{"user":{"email":"bob@example.com"}}"#],
+        ).unwrap();
+        drop(conn);
+
+        let obs_legacy = read_state_db_account_observation_silent(&legacy_db).unwrap();
+        assert_eq!(obs_legacy.refresh_token.as_deref(), Some("rt-legacy"));
+        assert_eq!(obs_legacy.email.as_deref(), Some("bob@example.com"));
+
+        // 3. Matching prefers refresh_token, falls back to unique email only
+        let mut a1 = account_with_id_token(None);
+        a1.id = "acc-1".into();
+        a1.email = "alice@example.com".into();
+        a1.token.refresh_token = "rt-1".into();
+        let mut a2 = account_with_id_token(None);
+        a2.id = "acc-2".into();
+        a2.email = "alice@example.com".into();
+        a2.token.refresh_token = "rt-2".into();
+        let mut a3 = account_with_id_token(None);
+        a3.id = "acc-3".into();
+        a3.email = "bob@example.com".into();
+        a3.token.refresh_token = "rt-3".into();
+        let accounts = vec![a1, a2, a3];
+
+        assert_eq!(
+            match_antigravity_observation_to_account(&accounts, &[], Some("rt-2"), Some("bob@example.com")).as_deref(),
+            Some("acc-2")
+        );
+        // Rotated RT with unique email matches acc-3
+        assert_eq!(
+            match_antigravity_observation_to_account(&accounts, &[], Some("rt-rotated"), Some("BOB@example.com")).as_deref(),
+            Some("acc-3")
+        );
+        // Rotated RT with ambiguous duplicate email returns None
+        assert_eq!(
+            match_antigravity_observation_to_account(&accounts, &[], Some("rt-rotated"), Some("alice@example.com")),
+            None
+        );
     }
 }

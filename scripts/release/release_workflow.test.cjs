@@ -32,7 +32,7 @@ test('release workflow enforces version alignment and fail-closed signing gate',
 test('build-matrix and release workflows share host-build-cache and modern action versions', () => {
   assert.match(buildMatrix, /uses: \.\/\.github\/actions\/host-build-cache/);
   assert.match(workflow, /uses: \.\/\.github\/actions\/host-build-cache/);
-  assert.match(buildMatrix, /cargo test --locked .*--package cockpit-tools --lib/);
+  assert.match(buildMatrix, /cargo test --locked .*--package privacy-cockpit --lib/);
   assert.match(buildMatrix, /cargo test --locked .*--package cockpit-core/);
   assert.match(cacheAction, /uses: actions\/cache@v6/);
   assert.doesNotMatch(buildMatrix, /actions\/(checkout|setup-node|cache|upload-artifact|download-artifact)@v4/);

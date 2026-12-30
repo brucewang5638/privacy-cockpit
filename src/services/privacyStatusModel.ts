@@ -141,14 +141,14 @@ export function evaluateAccountNetworkStatus(params: {
         state: 'policy_conflict',
         label: '策略冲突 · 出口相同',
         tone: 'risk',
-        detail: `你设置了「独立出口」策略，但实测出口 ${params.lastTestedIp} 与「${params.sameIpAccounts.join('、')}」相同。`,
+        detail: `你选了独立线路，但测到的 IP ${params.lastTestedIp} 与「${params.sameIpAccounts.join('、')}」相同。`,
       };
     }
     return {
       state: 'shared_normal',
       label: '普通模式 · 共用出口',
       tone: 'info',
-      detail: `当前实测出口 ${params.lastTestedIp} 与「${params.sameIpAccounts.join('、')}」相同；普通模式下属正常信息提示，不判定为安全风险。`,
+      detail: `测到的 IP ${params.lastTestedIp} 与「${params.sameIpAccounts.join('、')}」相同。共用线路时这是正常的。`,
     };
   }
 
@@ -166,8 +166,8 @@ export function evaluateAccountNetworkStatus(params: {
     label: trimmedUrl ? '已保存 · 未验证客户端连接' : '未验证实际出口',
     tone: 'muted',
     detail: trimmedUrl
-      ? '代理地址已保存；仅测通松松自身不代表客户端实际连接已走该代理（且需留意 VS Code/Electron 进程复用）。'
-      : '尚未配置专属代理或未观测实际客户端连接。',
+      ? '已保存代理。松松连通后，还需确认 AI 软件是否用了这个代理。'
+      : '还没设置专用代理，或没看到软件的实际连接。',
   };
 }
 
@@ -186,10 +186,108 @@ export interface PrivacyOverviewConclusion {
   headline: string;
   detail: string;
   primaryLabel: string;
-  primaryAction: 'connect_info' | 'scan' | 'review_mcp' | 'verify_hook' | 'preview_fixes' | 'open_history' | 'rescan';
+  primaryAction:
+    | 'connect_info'
+    | 'scan'
+    | 'review_mcp'
+    | 'verify_hook'
+    | 'preview_fixes'
+    | 'open_history'
+    | 'open_network'
+    | 'rescan';
   pillLabel: string;
   pillTone: TopbarPillTone;
   rows: PrivacyOverviewRowState[];
+}
+
+export type DualSelfTestStatus =
+  | 'idle'
+  | 'passed'
+  | 'timeout'
+  | 'error'
+  | 'false_positive'
+  | 'missed_block';
+
+export interface DualSelfTestEvaluation {
+  status: DualSelfTestStatus;
+  passed: boolean;
+  label: string;
+  detail: string;
+}
+
+/**
+ * Evaluates BOTH synthetic-secret AND benign-prompt hook self-test results strictly.
+ * Timeout (`timedOut` / `exitCode == null`) or script crash (`exitCode === 1`) or
+ * benign false positive (`exitCode === 2`) MUST NEVER be reported as passed.
+ */
+export function evaluateDualSelfTest(
+  secretRes: { blocked: boolean; timedOut: boolean; exitCode?: number | null; message?: string } | null | undefined,
+  benignRes: { blocked: boolean; timedOut: boolean; exitCode?: number | null; message?: string } | null | undefined,
+  apiKeyRuleAction: 'block' | 'warn' | 'off' = 'block',
+): DualSelfTestEvaluation {
+  if (!secretRes || !benignRes) {
+    return {
+      status: 'idle',
+      passed: false,
+      label: '未完成演练',
+      detail: '尚未同时完成敏感样例与普通消息两项测试。',
+    };
+  }
+  if (secretRes.timedOut || benignRes.timedOut || secretRes.exitCode == null || benignRes.exitCode == null) {
+    return {
+      status: 'timeout',
+      passed: false,
+      label: '超时，未完成',
+      detail: '有测试超时或没返回结果，请重试。',
+    };
+  }
+  if (secretRes.exitCode === 1 || benignRes.exitCode === 1) {
+    return {
+      status: 'error',
+      passed: false,
+      label: '脚本错误，未完成',
+      detail: '检查程序出错（代码 1），请检查规则和运行环境。',
+    };
+  }
+  if (benignRes.blocked || benignRes.exitCode === 2) {
+    return {
+      status: 'false_positive',
+      passed: false,
+      label: '普通消息被误拦',
+      detail: '普通消息被误拦，请检查规则和例外。',
+    };
+  }
+  const secretShouldBlock = apiKeyRuleAction === 'block';
+  if (secretShouldBlock && !secretRes.blocked && secretRes.exitCode !== 2) {
+    return {
+      status: 'missed_block',
+      passed: false,
+      label: '未拦截敏感样例',
+      detail: `已设为拦截，但假密钥仍被放行（代码 ${secretRes.exitCode}）。`,
+    };
+  }
+  if (!secretShouldBlock && benignRes.exitCode === 0) {
+    return {
+      status: 'passed',
+      passed: true,
+      label: '按当前规则放行',
+      detail: `当前设置为「${apiKeyRuleAction === 'off' ? '关闭' : '提示并放行'}」，消息会原样发出。`,
+    };
+  }
+  if (secretRes.exitCode === 2 && benignRes.exitCode === 0) {
+    return {
+      status: 'passed',
+      passed: true,
+      label: '仅本地自测通过',
+      detail: '本机测试已拦下假密钥、放行普通消息。还需在 AI 软件中确认。',
+    };
+  }
+  return {
+    status: 'error',
+    passed: false,
+    label: '结果异常，未完成',
+    detail: `收到非预期退出码（敏感=${secretRes.exitCode}，普通=${benignRes.exitCode}）。`,
+  };
 }
 
 export interface EvaluatePrivacyOverviewInput {
@@ -200,11 +298,16 @@ export interface EvaluatePrivacyOverviewInput {
   hookOtherCount: number;
   hookParseError: boolean;
   hookSelfTestPassed: boolean;
+  hookSelfTestStatus?: DualSelfTestStatus;
   hookClientVerified: boolean;
   hookVerificationStale: boolean;
   hookSupported: boolean;
   workspaceSelected: boolean;
   exposedFilesCount: number;
+  fileUnreadableEntries?: number;
+  fileCheckFailed?: boolean;
+  fileTruncated?: boolean;
+  fileDepthLimited?: boolean;
   claudeDenyConfigured: boolean;
   codexIgnorePresent: boolean;
   telemetryTotal: number;
@@ -215,6 +318,7 @@ export interface EvaluatePrivacyOverviewInput {
   mcpHighRiskCount: number;
   mcpMediumRiskCount: number;
   networkObserved: boolean;
+  proxyConfigured?: boolean;
   networkObservedConnections: number;
   networkPolicyConflictCount: number;
   networkUnsupportedSocksCount: number;
@@ -237,7 +341,7 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
   if (!input.backendConnected) {
     return {
       headline: '未连接桌面端，无法确认本机保护状态。',
-      detail: '可以浏览说明与规则样式，但松松不会在未连接时推断风险数量、网络状态或保护结论。',
+      detail: '这里只能预览。请在桌面应用中检查本机风险。',
       primaryLabel: '查看连接说明',
       primaryAction: 'connect_info',
       pillLabel: '未连接桌面端',
@@ -252,7 +356,30 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
     };
   }
 
+  const isCodexScope = input.selectedAgent === 'codex';
+  const isClaudeScope = input.selectedAgent === 'claude_manager';
+  const isUnsupportedScope =
+    input.selectedAgent !== 'all' && !isCodexScope && !isClaudeScope;
+  // Strict isolation: NEVER let Claude's permissions.deny bleed into Codex or unsupported agents!
+  const effectiveClaudeDeny = !isCodexScope && !isUnsupportedScope && input.claudeDenyConfigured;
+  const fileScanIncomplete =
+    Boolean(input.fileCheckFailed) ||
+    (input.fileUnreadableEntries ?? 0) > 0 ||
+    Boolean(input.fileTruncated) ||
+    Boolean(input.fileDepthLimited);
+
   // Row 1: Pre-send DLP hook
+  const selfTestLabelSuffix =
+    input.hookSelfTestStatus === 'false_positive'
+      ? '（本地演练出现误拦）'
+      : input.hookSelfTestStatus === 'timeout'
+        ? '（本地演练超时未完成）'
+        : input.hookSelfTestStatus === 'error'
+          ? '（本地演练脚本报错）'
+          : input.hookSelfTestStatus === 'missed_block'
+            ? '（本地演练未拦截敏感样例）'
+            : '';
+
   const hookRow: PrivacyOverviewRowState = !input.hookSupported
     ? {
         id: 'prompt_hook',
@@ -266,7 +393,7 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
       ? {
           id: 'prompt_hook',
           title: '发送前检查',
-          evidence: `${scopeName} 配置文件格式异常，无法确认当前检查状态。`,
+          evidence: `${scopeName} 设置文件格式有误，请检查后重试。`,
           statusLabel: '检查不全',
           tone: 'warning',
           actionLabel: '看原因',
@@ -280,90 +407,134 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
             tone: 'muted',
             actionLabel: '预览改动',
           }
-        : input.hookVerificationStale
+        : input.hookSelfTestStatus === 'false_positive'
           ? {
               id: 'prompt_hook',
               title: '发送前检查',
-              evidence: '规则或脚本已更新，先前的客户端验证结果已过期。',
-              statusLabel: '已过期',
-              tone: 'warning',
-              actionLabel: '重新验证',
+              evidence: '普通消息被误拦。请检查防泄密规则和例外。',
+              statusLabel: '演练误拦',
+              tone: 'risk',
+              actionLabel: '看依据',
             }
-          : input.hookClientVerified
+          : input.hookSelfTestStatus === 'timeout' || input.hookSelfTestStatus === 'error' || input.hookSelfTestStatus === 'missed_block'
             ? {
                 id: 'prompt_hook',
                 title: '发送前检查',
-                evidence: `已登记脚本${input.hookOtherCount > 0 ? `（保留原有 ${input.hookOtherCount} 条）` : ''}，并已记录客户端验证。`,
-                statusLabel: '已确认',
-                tone: 'safe',
-                actionLabel: '看依据',
-              }
-            : {
-                id: 'prompt_hook',
-                title: '发送前检查',
-                evidence: input.hookSelfTestPassed
-                  ? `脚本自测已通过，仍需在 ${scopeName} 内确认并复测。`
-                  : `已登记脚本${input.hookOtherCount > 0 ? `（保留原有 ${input.hookOtherCount} 条）` : ''}，仍需在 ${scopeName} 内确认并复测。`,
-                statusLabel: '待验证',
+                evidence: `已添加检查规则，但最近一次本地演练未通过${selfTestLabelSuffix}。`,
+                statusLabel: '演练未通过',
                 tone: 'warning',
                 actionLabel: '看依据',
-              };
+              }
+            : input.hookVerificationStale
+              ? {
+                  id: 'prompt_hook',
+                  title: '发送前检查',
+                  evidence: '规则或检查程序已变动，请重新确认。',
+                  statusLabel: '已过期',
+                  tone: 'warning',
+                  actionLabel: '重新验证',
+                }
+              : input.hookClientVerified
+                ? {
+                    id: 'prompt_hook',
+                    title: '发送前检查',
+                    evidence: `已添加检查规则${input.hookOtherCount > 0 ? `（保留原有 ${input.hookOtherCount} 条）` : ''}。你已手动确认，松松未自动验证。`,
+                    statusLabel: '用户已确认',
+                    tone: 'safe',
+                    actionLabel: '看依据',
+                  }
+                : {
+                    id: 'prompt_hook',
+                    title: '发送前检查',
+                    evidence: input.hookSelfTestPassed
+                      ? `仅本地自测通过，仍需在 ${scopeName} 内确认并复测。`
+                      : `已添加检查规则${input.hookOtherCount > 0 ? `（保留原有 ${input.hookOtherCount} 条）` : ''}，仍需在 ${scopeName} 内确认并复测。`,
+                    statusLabel: '待验证',
+                    tone: 'warning',
+                    actionLabel: '看依据',
+                  };
 
-  // Row 2: Sensitive file access
-  const fileRow: PrivacyOverviewRowState = !input.workspaceSelected
+  // Row 2: Sensitive file access (strictly per-agent, surfaces truncated/depthLimited/unreadable)
+  const fileRow: PrivacyOverviewRowState = isUnsupportedScope
     ? {
         id: 'file_access',
         title: '敏感文件访问',
-        evidence: input.claudeDenyConfigured
-          ? '已配置 Claude 读取拒绝规则；未选择项目目录，无法检查项目文件。'
-          : '尚未选择项目目录（不会把用户主目录当作项目目录）。',
-        statusLabel: input.claudeDenyConfigured ? '部分核对' : '未选项目',
-        tone: input.claudeDenyConfigured ? 'info' : 'muted',
-        actionLabel: '选项目',
+        evidence: '这个软件暂时无法自动检查文件读取限制。',
+        statusLabel: '不支持',
+        tone: 'muted',
+        actionLabel: '看范围',
       }
-    : input.exposedFilesCount > 0
+    : !input.workspaceSelected
       ? {
           id: 'file_access',
           title: '敏感文件访问',
-          evidence: `发现 ${input.exposedFilesCount} 个未受读取拒绝规则覆盖的敏感文件。`,
-          statusLabel: '有缺口',
-          tone: 'risk',
-          actionLabel: '看范围',
+          evidence: effectiveClaudeDeny
+            ? '已限制 Claude 读取文件。选一个项目，才能检查其中的文件。'
+            : '请先选择要检查的项目目录。',
+          statusLabel: effectiveClaudeDeny ? '部分核对' : '未选项目',
+          tone: effectiveClaudeDeny ? 'info' : 'muted',
+          actionLabel: '选项目',
         }
-      : input.codexIgnorePresent && !input.claudeDenyConfigured
+      : input.exposedFilesCount > 0
         ? {
             id: 'file_access',
             title: '敏感文件访问',
-            evidence: '已找到一份项目忽略说明（.codexignore），尚未验证硬读取限制。',
-            statusLabel: '仅有提示',
-            tone: 'muted',
+            evidence: `发现 ${input.exposedFilesCount} 个敏感文件缺少读取限制${fileScanIncomplete ? '，且部分目录未扫完' : ''}。`,
+            statusLabel: '有缺口',
+            tone: 'risk',
             actionLabel: '看范围',
           }
-        : input.claudeDenyConfigured
+        : fileScanIncomplete
           ? {
               id: 'file_access',
               title: '敏感文件访问',
-              evidence: '已写入 Claude 内置 Read 拒绝规则（不保证覆盖终端或 MCP）。',
-              statusLabel: '已配置',
-              tone: 'info',
+              evidence: `部分目录${input.fileUnreadableEntries ? `（${input.fileUnreadableEntries} 项不可读）` : ''}${input.fileTruncated ? '超出数量上限' : ''}${input.fileDepthLimited ? '超出扫描深度' : ''}，检查不全。`,
+              statusLabel: '检查不全',
+              tone: 'warning',
               actionLabel: '看范围',
             }
-          : {
-              id: 'file_access',
-              title: '敏感文件访问',
-              evidence: '未配置敏感文件读取限制。',
-              statusLabel: '未开启',
-              tone: 'muted',
-              actionLabel: '看范围',
-            };
+          : input.codexIgnorePresent && !effectiveClaudeDeny
+            ? {
+                id: 'file_access',
+                title: '敏感文件访问',
+                evidence: '已找到 .codexignore。它只提示忽略文件，无法确认是否阻止了读取。',
+                statusLabel: '仅有提示',
+                tone: 'muted',
+                actionLabel: '看范围',
+              }
+            : effectiveClaudeDeny
+              ? {
+                  id: 'file_access',
+                  title: '敏感文件访问',
+                  evidence: '已限制 Claude 的 Read 工具，终端或 MCP 仍可能读取文件。',
+                  statusLabel: '已配置',
+                  tone: 'info',
+                  actionLabel: '看范围',
+                }
+              : {
+                  id: 'file_access',
+                  title: '敏感文件访问',
+                  evidence: '未配置敏感文件读取限制。',
+                  statusLabel: '未开启',
+                  tone: 'muted',
+                  actionLabel: '看范围',
+                };
 
   // Row 3: Optional telemetry
-  const telemetryRow: PrivacyOverviewRowState =
-    input.telemetryTotal === 0
+  const telemetryRow: PrivacyOverviewRowState = isUnsupportedScope
+    ? {
+        id: 'telemetry',
+        title: '可选数据上报',
+        evidence: '当前所选客户端暂未接入遥测开关读取适配器。',
+        statusLabel: '不支持',
+        tone: 'muted',
+        actionLabel: '看范围',
+      }
+    : input.telemetryTotal === 0
       ? {
           id: 'telemetry',
           title: '可选数据上报',
-          evidence: '当前范围内未检测到可核对的官方上报配置文件。',
+          evidence: '没找到可检查的上报设置。',
           statusLabel: '未知',
           tone: 'muted',
           actionLabel: '查看设置',
@@ -372,7 +543,7 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
         ? {
             id: 'telemetry',
             title: '可选数据上报',
-            evidence: `已核对 ${input.telemetryHardened}/${input.telemetryTotal} 项开关为关闭（模型请求仍需联网）。`,
+            evidence: `已关闭 ${input.telemetryHardened}/${input.telemetryTotal} 项。与 AI 对话仍需联网。`,
             statusLabel: '已配置',
             tone: 'info',
             actionLabel: '查看设置',
@@ -381,7 +552,7 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
           ? {
               id: 'telemetry',
               title: '可选数据上报',
-              evidence: `已确认 ${input.telemetryHardened}/${input.telemetryTotal} 项关闭，其余上报设置尚未关闭。`,
+              evidence: `已关闭 ${input.telemetryHardened}/${input.telemetryTotal} 项，其余开关仍然开启。`,
               statusLabel: '部分核对',
               tone: 'info',
               actionLabel: '查看设置',
@@ -395,7 +566,7 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
               actionLabel: '查看设置',
             };
 
-  // Row 4: MCP permissions
+  // Row 4: MCP permissions (NEVER turn green "已检查" if unscanned or unreadable or 0 configs!)
   const mcpRow: PrivacyOverviewRowState = !input.mcpScanned
     ? {
         id: 'mcp',
@@ -405,41 +576,59 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
         tone: 'muted',
         actionLabel: '去检查',
       }
-    : input.mcpUnreadableCount > 0
+    : input.mcpUnreadableCount > 0 && input.mcpHighRiskCount > 0
       ? {
           id: 'mcp',
           title: 'MCP 插件权限',
-          evidence: `已检查 ${input.mcpConfigCount} 份配置，另有 ${input.mcpUnreadableCount} 份无法读取或解析。`,
-          statusLabel: '检查不全',
-          tone: 'warning',
+          evidence: `发现 ${input.mcpHighRiskCount} 个高权限工具，另有 ${input.mcpUnreadableCount} 份设置读不到。`,
+          statusLabel: '存在风险且不全',
+          tone: 'risk',
           actionLabel: '查看原因',
         }
-      : input.mcpHighRiskCount > 0
+      : input.mcpUnreadableCount > 0
         ? {
             id: 'mcp',
             title: 'MCP 插件权限',
-            evidence: `发现 ${input.mcpHighRiskCount} 个插件含明文凭据或过宽目录授权（仅代表权限，非已访问）。`,
-            statusLabel: '存在风险',
-            tone: 'risk',
-            actionLabel: '查看权限',
+            evidence: `已检查 ${input.mcpConfigCount} 份设置，另有 ${input.mcpUnreadableCount} 份读不到。`,
+            statusLabel: '检查不全',
+            tone: 'warning',
+            actionLabel: '查看原因',
           }
-        : input.mcpMediumRiskCount > 0
+        : input.mcpHighRiskCount > 0
           ? {
               id: 'mcp',
               title: 'MCP 插件权限',
-              evidence: `已检查 ${input.mcpConfigCount} 份配置，有 ${input.mcpMediumRiskCount} 个插件含终端或远程接入提醒。`,
-              statusLabel: '需留意',
-              tone: 'warning',
+              evidence: `有 ${input.mcpHighRiskCount} 个工具明文保存了密钥或能读取过多目录。这不代表它们已访问文件。`,
+              statusLabel: '存在风险',
+              tone: 'risk',
               actionLabel: '查看权限',
             }
-          : {
-              id: 'mcp',
-              title: 'MCP 插件权限',
-              evidence: `已检查 ${input.mcpConfigCount} 份配置，暂未发现明文密钥或过宽目录授权。`,
-              statusLabel: '暂未见风险',
-              tone: 'info',
-              actionLabel: '看明细',
-            };
+          : input.mcpMediumRiskCount > 0
+            ? {
+                id: 'mcp',
+                title: 'MCP 插件权限',
+                evidence: `已查 ${input.mcpConfigCount} 份设置，有 ${input.mcpMediumRiskCount} 个工具可用终端或远程连接。`,
+                statusLabel: '需留意',
+                tone: 'warning',
+                actionLabel: '查看权限',
+              }
+            : input.mcpConfigCount === 0
+              ? {
+                  id: 'mcp',
+                  title: 'MCP 插件权限',
+                  evidence: '没找到 MCP 设置，无法检查工具权限。',
+                  statusLabel: '未检测到配置',
+                  tone: 'muted',
+                  actionLabel: '看明细',
+                }
+              : {
+                  id: 'mcp',
+                  title: 'MCP 插件权限',
+                  evidence: `已查 ${input.mcpConfigCount} 份设置，未发现明文密钥或过宽的目录权限。`,
+                  statusLabel: '暂未见风险',
+                  tone: 'info',
+                  actionLabel: '看明细',
+                };
 
   // Row 5: Network egress
   const networkRow: PrivacyOverviewRowState =
@@ -459,7 +648,7 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
         ? {
             id: 'network',
             title: '网络出站',
-            evidence: '尚未对当前客户端做本机连接观测。',
+            evidence: '还没检查这个软件的网络连接。',
             statusLabel: '未知',
             tone: 'muted',
             actionLabel: '去检查',
@@ -468,16 +657,16 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
           ? {
               id: 'network',
               title: '网络出站',
-              evidence: '采样时未观测到活跃 TCP 连接，暂时无法判断实际出口。',
-              statusLabel: '未观测到',
+              evidence: '检查时没有正在使用的连接，无法确认网络出口。',
+              statusLabel: '未发现连接',
               tone: 'muted',
               actionLabel: '去检查',
             }
           : {
               id: 'network',
               title: '网络出站',
-              evidence: `已观测到 ${input.networkObservedConnections} 条本机连接线索（不代表完整公网出口）。`,
-              statusLabel: '已观测线索',
+              evidence: `看到 ${input.networkObservedConnections} 条本机连接，无法确认公网 IP。`,
+              statusLabel: '发现连接',
               tone: 'info',
               actionLabel: '去检查',
             };
@@ -488,7 +677,7 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
   if (!input.scanned) {
     return {
       headline: '可以先检查本机设置。检查不会修改配置。',
-      detail: '松松会只读读取所选范围的设置、插件权限与项目边界。',
+      detail: '松松只读取设置、工具权限和项目规则。',
       primaryLabel: '检查本机',
       primaryAction: 'scan',
       pillLabel: '尚未检查',
@@ -499,7 +688,7 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
   if (input.hasPartialRestoreConflict) {
     return {
       headline: input.conflictSummary || '上次恢复有冲突，松松保留了后来手工修改的内容。',
-      detail: '请到「操作与恢复」逐文件查看差异并决定是否继续处理。',
+      detail: '请到「设置 → 备份与恢复」查看文件差异。',
       primaryLabel: '查看差异',
       primaryAction: 'open_history',
       pillLabel: '恢复待核对',
@@ -512,7 +701,7 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
       headline: '发现网络配置冲突，建议先核对账号代理设置。',
       detail: networkRow.evidence,
       primaryLabel: '去检查网络',
-      primaryAction: 'scan',
+      primaryAction: 'open_network',
       pillLabel: '存在冲突',
       pillTone: 'risk',
       rows,
@@ -520,18 +709,39 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
   }
   if (input.mcpHighRiskCount > 0) {
     return {
-      headline: `发现 ${input.mcpHighRiskCount} 个高权限 MCP 插件，建议核对它是否需要这些权限。`,
-      detail: '此处区分“被授予权限”与“曾经访问”，绝不回显密钥值。',
-      primaryLabel: '查看权限',
+      headline: `发现 ${input.mcpHighRiskCount} 个插件权限较高。`,
+      detail: '先停用不需要的插件，再缩小其他插件能访问的范围。',
+      primaryLabel: '查看处理步骤',
       primaryAction: 'review_mcp',
       pillLabel: `${input.mcpHighRiskCount} 项高风险`,
       pillTone: 'risk',
       rows,
     };
   }
+  if (
+    input.hookSupported &&
+    input.hookInstalled &&
+    (input.hookSelfTestStatus === 'false_positive' ||
+      input.hookSelfTestStatus === 'timeout' ||
+      input.hookSelfTestStatus === 'error' ||
+      input.hookSelfTestStatus === 'missed_block')
+  ) {
+    return {
+      headline:
+        input.hookSelfTestStatus === 'false_positive'
+          ? '本地演练发现普通消息被误拦。'
+          : '发送前检查的本地演练未通过。',
+      detail: hookRow.evidence,
+      primaryLabel: '查看演练结果',
+      primaryAction: 'verify_hook',
+      pillLabel: input.hookSelfTestStatus === 'false_positive' ? '演练误拦' : '演练未通过',
+      pillTone: input.hookSelfTestStatus === 'false_positive' ? 'risk' : 'warning',
+      rows,
+    };
+  }
   if (input.hookSupported && input.hookInstalled && input.hookVerificationStale) {
     return {
-      headline: '规则已更新，先前的验证结果已过期。',
+      headline: '规则已更新，先前的用户确认已过期。',
       detail: `请在 ${scopeName} 内重新审查并用无害样例验证。`,
       primaryLabel: '重新验证',
       primaryAction: 'verify_hook',
@@ -544,8 +754,8 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
     return {
       headline: `还需在 ${scopeName} 确认发送前检查。`,
       detail: input.hookSelfTestPassed
-        ? '脚本自测已通过。请在客户端审查这条规则，再用无害样例验证。'
-        : '已写入配置，但脚本自测与客户端实际拦截都尚未完成验证。',
+        ? '本机自测通过。请在软件中检查规则，再用假密钥测试。'
+        : '设置已保存。请先在本机自测，再到软件里确认拦截效果。',
       primaryLabel: '查看验证步骤',
       primaryAction: 'verify_hook',
       pillLabel: '待验证',
@@ -553,10 +763,10 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
       rows,
     };
   }
-  if (input.mcpUnreadableCount > 0 || input.hookParseError) {
+  if (!input.mcpScanned || input.mcpUnreadableCount > 0 || input.hookParseError || fileScanIncomplete) {
     return {
-      headline: '部分配置无法读取或解析，当前检查不全。',
-      detail: '松松不会把读不到的配置算作“无风险”。请展开对应项查看原因。',
+      headline: '部分配置尚未扫描或无法读取，当前检查不全。',
+      detail: '有些设置没查完。展开对应项目查看原因。',
       primaryLabel: '重新检查',
       primaryAction: 'rescan',
       pillLabel: '检查不全',
@@ -578,7 +788,7 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
   if (input.hookSupported && !input.hookInstalled) {
     return {
       headline: `还未为 ${scopeName} 配置发送前检查。`,
-      detail: '可先预览将修改的文件清单；确认后才会写入并逐文件备份。',
+      detail: '先查看要改的文件。确认后才会备份并修改。',
       primaryLabel: '预览改动',
       primaryAction: 'preview_fixes',
       pillLabel: '待配置',
@@ -586,13 +796,27 @@ export function evaluatePrivacyOverview(input: EvaluatePrivacyOverviewInput): Pr
       rows,
     };
   }
+  if (input.telemetryHardened < input.telemetryTotal && !isUnsupportedScope) {
+    return {
+      headline: '当前客户端仍有可选数据上报设置未关闭。',
+      detail: telemetryRow.evidence, primaryLabel: '预览改动', primaryAction: 'preview_fixes',
+      pillLabel: '上报待核对', pillTone: 'warning', rows,
+    };
+  }
+  if (input.proxyConfigured && !input.networkObservedConnections) {
+    return {
+      headline: '已配置代理，尚未确认客户端实际连接。',
+      detail: networkRow.evidence, primaryLabel: '查看网络', primaryAction: 'open_network',
+      pillLabel: '代理待验证', pillTone: 'warning', rows,
+    };
+  }
   return {
     headline: '在已检查的范围内，暂未发现需处理的问题。',
-    detail: '未观测的运行态项仍保持未知，切换客户端或网络后请重新检查。',
+    detail: '部分状态还不确定。切换软件或网络后请重新检查。',
     primaryLabel: '重新检查',
     primaryAction: 'rescan',
-    pillLabel: input.hookClientVerified ? '已检查' : '待验证',
-    pillTone: input.hookClientVerified ? 'safe' : 'muted',
+    pillLabel: input.hookSupported && input.hookClientVerified ? '用户已确认' : '待验证',
+    pillTone: input.hookSupported && input.hookClientVerified ? 'safe' : 'muted',
     rows,
   };
 }

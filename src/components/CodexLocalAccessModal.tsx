@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { DialogSurface } from './DialogFrame';
 import { useRefreshSafeDraft } from "../hooks/useRefreshSafeDraft";
 import { useApiServiceKeyVisibility } from "./codex/CodexApiServiceFields";
@@ -1733,7 +1734,7 @@ export function CodexLocalAccessModal({
       setCustomRoutingOpen(false);
       setCustomRoutingSelected(new Set());
     } catch (err) {
-      setCustomRoutingError(err instanceof Error ? err.message : String(err));
+      setCustomRoutingError(displayError(err));
     }
   };
 
@@ -1806,7 +1807,7 @@ export function CodexLocalAccessModal({
     try {
       await onUpdateDebugLogs(nextDebugLogs);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(displayError(err));
     }
   };
 
@@ -1897,7 +1898,7 @@ export function CodexLocalAccessModal({
     try {
       await onRefreshStats();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(displayError(err));
     }
   };
 
@@ -2021,7 +2022,7 @@ export function CodexLocalAccessModal({
         messages: apiMessages,
       });
     } catch (err) {
-      setTestDialogError(err instanceof Error ? err.message : String(err));
+      setTestDialogError(displayError(err));
       setTestChatMessages((current) =>
         current.filter((message) => message.id !== assistantMessage.id),
       );

@@ -1,5 +1,5 @@
 import { buildZcodeAccountPresentation } from '../presentation/platformAccountPresentation';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plug, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -24,9 +24,7 @@ import {
   hasZcodeQuotaData,
   type ZcodeAccount,
 } from '../types/zcode';
-import { compareCurrentAccountFirst } from '../utils/currentAccountSort';
 import { isInternationalZcodeAccount } from '../utils/proxyManagementNavigation';
-import { ZcodeInstancesContent } from './ZcodeInstancesPage';
 
 const FLOW_NOTICE_KEY = 'agtools.zcode.flow_notice_collapsed';
 
@@ -84,17 +82,6 @@ export function ZcodeAccountsPage() {
       page.handleRetryOauth();
     }
   }, [oauthProvider, page.addTab, page.handleRetryOauth, page.showAddModal]);
-
-  const accountsForInstances = useMemo(
-    () =>
-      [...store.accounts].sort((left, right) => {
-        const current = compareCurrentAccountFirst(left.id, right.id, store.currentAccountId);
-        if (current !== 0) return current;
-        const diff = right.created_at - left.created_at;
-        return page.sortDirection === 'desc' ? diff : -diff;
-      }),
-    [page.sortDirection, store.accounts, store.currentAccountId],
-  );
 
   const handleExposeToCodex = async (account: ZcodeAccount) => {
     if ((account.auth_mode !== 'api_key' && account.auth_mode !== 'oauth') || codexBindingId) return;
@@ -265,9 +252,6 @@ export function ZcodeAccountsPage() {
   return (
     <div className="ghcp-accounts-page zcode-accounts-page">
       <PlatformOverviewTabsHeader platform="zcode" active={activeTab} onTabChange={setActiveTab} />
-      {activeTab === 'instances' ? (
-        <ZcodeInstancesContent accountsForSelect={accountsForInstances} />
-      ) : (
         <CodebuddySuiteAccountsSharedView
           accounts={store.accounts}
           loading={store.loading}
@@ -275,7 +259,6 @@ export function ZcodeAccountsPage() {
           platformConfig={platformConfig}
           onRefreshAccounts={() => void store.fetchAccounts()}
         />
-      )}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { CheckCircle2, FlaskConical } from 'lucide-react';
+import { FlaskConical } from 'lucide-react';
 import type { PlatformId } from '../../types/platform';
 import { getAgentVerification, isAgentVerified } from '../../utils/platformVerification';
 
@@ -12,20 +12,18 @@ export function AgentVerificationBadge({
   variant = 'compact',
 }: AgentVerificationBadgeProps) {
   const info = getAgentVerification(platformId);
-  const stateClass = info.isVerified ? 'is-verified' : 'is-unverified';
+  if (info.isVerified) {
+    return null;
+  }
 
   if (variant === 'pill') {
     return (
       <span
-        className={`av-badge is-pill ${stateClass}`}
+        className="av-badge is-pill is-unverified"
         title={info.tooltip}
         aria-label={info.pillLabel}
       >
-        {info.isVerified ? (
-          <CheckCircle2 size={11} aria-hidden="true" />
-        ) : (
-          <FlaskConical size={11} aria-hidden="true" />
-        )}
+        <FlaskConical size={11} aria-hidden="true" />
         <span>{info.pillLabel}</span>
       </span>
     );
@@ -33,7 +31,7 @@ export function AgentVerificationBadge({
 
   return (
     <span
-      className={`av-badge is-compact ${stateClass}`}
+      className="av-badge is-compact is-unverified"
       title={info.tooltip}
       aria-label={info.pillLabel}
     >

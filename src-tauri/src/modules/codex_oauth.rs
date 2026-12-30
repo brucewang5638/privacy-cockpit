@@ -1467,6 +1467,115 @@ pub fn open_incognito_oauth_browser(auth_url: &str) -> Result<(), String> {
     }
 }
 
+pub fn validate_global_incognito_url(auth_url: &str) -> Result<Url, String> {
+    let trimmed = auth_url.trim();
+    if trimmed.is_empty() || trimmed.starts_with("https:///") {
+        return Err("OAUTH_INVALID_URL".to_string());
+    }
+    let parsed = Url::parse(trimmed).map_err(|_| "OAUTH_INVALID_URL".to_string())?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none_or(|h| h.trim().is_empty()) {
+        return Err("OAUTH_INVALID_URL".to_string());
+    }
+    Ok(parsed)
+}
+
+pub fn open_global_incognito_oauth_browser(auth_url: &str) -> Result<(), String> {
+    let parsed = validate_global_incognito_url(auth_url)?;
+
+    #[cfg(target_os = "windows")]
+    let kind = {
+        let (_browser, kind) = open_windows_private_browser(parsed.as_str())?;
+        kind
+    };
+
+    #[cfg(target_os = "macos")]
+    let kind = {
+        let (_bundle, kind) = open_macos_private_browser(parsed.as_str())?;
+        kind
+    };
+
+    #[cfg(target_os = "linux")]
+    let kind = {
+        let (_binary, kind) = open_linux_private_browser(parsed.as_str())?;
+        kind
+    };
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    return Err("CODEX_PRIVATE_BROWSER_UNAVAILABLE".to_string());
+
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    {
+        logger::log_info(&format!(
+            "全局 OAuth 系统无痕浏览器已打开: kind={:?}, host={}",
+            kind,
+            parsed.host_str().unwrap_or_default()
+        ));
+        Ok(())
+    }
+}
+
+pub fn open_global_incognito_oauth_window(
+    app: &AppHandle,
+    auth_url: &str,
+    title: Option<&str>,
+) -> Result<(), String> {
+    let parsed = validate_global_incognito_url(auth_url)?;
+    let label = "global-oauth-incognito";
+    if let Some(window) = app.get_webview_window(label) {
+        window.destroy().map_err(|_| "OAuth window reset failed")?;
+    }
+    let window_title = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("OAuth 登录");
+    WebviewWindowBuilder::new(app, label, WebviewUrl::External(parsed))
+        .title(window_title)
+        .inner_size(920.0, 720.0)
+        .min_inner_size(640.0, 560.0)
+        .center()
+        .incognito(true)
+        .on_navigation(|url| {
+            let is_loopback_http = url.scheme() == "http"
+                && matches!(url.host_str(), Some("127.0.0.1" | "localhost"));
+            let allowed = is_loopback_http || matches!(url.scheme(), "https" | "about");
+            if !allowed {
+                logger::log_warn(&format!(
+                    "全局 OAuth 无痕窗口已阻止非 HTTPS 导航: scheme={}",
+                    url.scheme()
+                ));
+            }
+            allowed
+        })
+        .build()
+        .map_err(|error| format!("打开无痕登录窗口失败: {error}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod global_incognito_url_tests {
+    use super::validate_global_incognito_url;
+
+    #[test]
+    fn accepts_https_and_rejects_unsafe_or_empty_urls() {
+        assert!(validate_global_incognito_url("https://accounts.google.com/o/oauth2/auth").is_ok());
+        assert!(validate_global_incognito_url("  https://auth.openai.com/oauth/authorize?x=1  ").is_ok());
+        for bad in [
+            "",
+            "   ",
+            "http://accounts.google.com/o/oauth2/auth",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https:///missing-host",
+            "not-a-url",
+        ] {
+            assert!(
+                validate_global_incognito_url(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+}
+
 fn to_start_response(
     state: &OAuthState,
     proxy: Option<CodexOAuthLoginProxyUse>,

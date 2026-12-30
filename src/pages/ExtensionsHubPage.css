@@ -8,41 +8,6 @@
   animation: ex-spin-kf 0.9s linear infinite;
 }
 
-/* ---------- Underline Sub-Tab Bar (matching DataManagerPage) ---------- */
-.ex-tabs {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 24px;
-  border-bottom: 1px solid var(--dt-border);
-  background: var(--dt-surface);
-  flex-shrink: 0;
-}
-
-.ex-tab-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 9px 12px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--dt-fg-2);
-  font-family: var(--dt-font);
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.ex-tab-btn:hover {
-  color: var(--dt-fg);
-}
-
-.ex-tab-btn.is-active {
-  color: var(--dt-accent);
-  border-bottom-color: var(--dt-accent);
-}
-
 /* ---------- KPI Button ---------- */
 .ex-kpi-btn {
   appearance: none;
@@ -66,42 +31,7 @@
   background: color-mix(in srgb, var(--dt-accent) 10%, var(--dt-surface));
 }
 
-/* Soft Theme-Aware Checkbox (no jarring white square in dark mode) */
-.ex-checkbox {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 15px;
-  height: 15px;
-  margin: 0;
-  border-radius: 4px;
-  border: 1px solid var(--dt-border-strong);
-  background: var(--dt-bg);
-  flex-shrink: 0;
-  cursor: pointer;
-  position: relative;
-  transition: background-color 120ms ease, border-color 120ms ease;
-}
-
-.ex-checkbox:hover {
-  border-color: var(--dt-accent);
-}
-
-.ex-checkbox:checked {
-  background: var(--dt-accent);
-  border-color: var(--dt-accent);
-}
-
-.ex-checkbox:checked::after {
-  content: '';
-  position: absolute;
-  left: 4.5px;
-  top: 1.5px;
-  width: 4px;
-  height: 8px;
-  border: solid #fff;
-  border-width: 0 1.8px 1.8px 0;
-  transform: rotate(42deg);
-}
+/* Soft theme-aware checkbox lives in privacy-theme.css (.dt-checkbox). */
 
 .ex-origin-note {
   padding: 8px 12px;
@@ -156,43 +86,8 @@
   min-width: 180px;
 }
 
-.ex-search-icon {
-  position: absolute;
-  left: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--dt-fg-3);
-  pointer-events: none;
-}
-
-.ex-search-input {
+.ex-search-wrap .dt-search {
   width: 100%;
-  height: 30px;
-  padding: 0 10px 0 30px;
-  border-radius: 7px;
-  border: 1px solid var(--dt-border);
-  background: var(--dt-surface);
-  color: var(--dt-fg);
-  font-family: var(--dt-font);
-  font-size: 12.5px;
-  box-sizing: border-box;
-}
-
-.ex-search-input:focus {
-  outline: none;
-  border-color: var(--dt-accent);
-}
-
-.ex-select {
-  height: 30px;
-  padding: 0 8px;
-  border-radius: 7px;
-  border: 1px solid var(--dt-border);
-  background: var(--dt-surface);
-  color: var(--dt-fg);
-  font-family: var(--dt-font);
-  font-size: 12px;
-  cursor: pointer;
 }
 
 .ex-diff-btn.is-active {
@@ -392,13 +287,6 @@
   gap: 6px;
 }
 
-.ex-mini-btn {
-  height: 25px;
-  padding: 0 8px;
-  font-size: 11.5px;
-  gap: 4px;
-}
-
 /* ---------- Pills ---------- */
 .ex-pill {
   display: inline-flex;
@@ -419,15 +307,15 @@
 }
 
 .ex-pill.is-local-svc {
-  color: #0891b2;
-  background: color-mix(in srgb, #0891b2 12%, transparent);
-  border-color: color-mix(in srgb, #0891b2 28%, transparent);
+  color: var(--dt-teal);
+  background: var(--dt-teal-bg);
+  border-color: color-mix(in srgb, var(--dt-teal) 28%, transparent);
 }
 
 .ex-pill.is-info {
-  color: #3b82f6;
-  background: color-mix(in srgb, #3b82f6 11%, transparent);
-  border-color: color-mix(in srgb, #3b82f6 26%, transparent);
+  color: var(--dt-info);
+  background: var(--dt-info-bg);
+  border-color: color-mix(in srgb, var(--dt-info) 26%, transparent);
 }
 
 .ex-pill.is-warn {
@@ -628,17 +516,6 @@
   font-size: 12px;
 }
 
-.ex-danger-btn {
-  color: var(--dt-err);
-  border-color: color-mix(in srgb, var(--dt-err) 38%, transparent);
-}
-
-.ex-danger-solid {
-  background: var(--dt-err) !important;
-  border-color: var(--dt-err) !important;
-  color: #fff !important;
-}
-
 /* ---------- Native Modals ---------- */
 .ex-modal-wide {
   width: min(580px, 95vw);
@@ -693,22 +570,6 @@
 .ex-input,
 .ex-textarea {
   width: 100%;
-  padding: 6px 9px;
-  border-radius: 7px;
-  border: 1px solid var(--dt-border);
-  background: var(--dt-bg);
-  color: var(--dt-fg);
-  font-family: var(--dt-font);
-  font-size: 12.5px;
-  box-sizing: border-box;
-}
-
-.ex-input {
-  height: 32px;
-}
-
-.ex-textarea {
-  resize: vertical;
 }
 
 .ex-mono {
@@ -755,17 +616,6 @@
   border-color: var(--dt-border);
 }
 
-.ex-remove-btn {
-  color: var(--dt-err);
-  border-color: color-mix(in srgb, var(--dt-err) 35%, transparent);
-  background: color-mix(in srgb, var(--dt-err) 7%, transparent);
-}
-
-.ex-remove-btn:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--dt-err) 60%, transparent);
-  background: color-mix(in srgb, var(--dt-err) 14%, transparent);
-}
-
 .ex-check-chip:hover {
   border-color: var(--dt-accent);
 }
@@ -800,7 +650,7 @@
   z-index: 40;
   min-width: 170px;
   padding: 5px;
-  border-radius: 9px;
+  border-radius: var(--dt-card-radius);
   border: 1px solid var(--dt-border-strong);
   background: var(--dt-surface);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
@@ -859,7 +709,7 @@
   align-items: flex-start;
   gap: 7px;
   padding: 18px;
-  border-radius: 10px;
+  border-radius: var(--dt-card-radius);
   border: 1px solid var(--dt-border);
   background: var(--dt-surface);
   color: var(--dt-fg);
@@ -907,9 +757,9 @@
 }
 
 .ex-alert-card.is-info {
-  color: #3b82f6;
-  background: color-mix(in srgb, #3b82f6 10%, var(--dt-surface));
-  border-color: color-mix(in srgb, #3b82f6 32%, transparent);
+  color: var(--dt-info);
+  background: color-mix(in srgb, var(--dt-info) 10%, var(--dt-surface));
+  border-color: color-mix(in srgb, var(--dt-info) 32%, transparent);
 }
 
 .ex-alert-card.is-safe {
@@ -1057,13 +907,13 @@
 
 /* ---------- P0 Polish: Single-Row Filters, Shared Card, 4-Col Preview & Result View ---------- */
 .ex-filter-single-row {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
 }
 
 .ex-filter-single-row .ex-search-wrap {
   flex: 1 1 320px;
-  min-width: 240px;
+  min-width: min(180px, 100%);
 }
 
 .ex-no-shrink {
@@ -1096,7 +946,7 @@
   z-index: 40;
   width: 260px;
   padding: 12px;
-  border-radius: 9px;
+  border-radius: var(--dt-card-radius);
   border: 1px solid var(--dt-border-strong);
   background: var(--dt-surface);
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25);
@@ -1341,3 +1191,6 @@
     padding-left: 26px;
   }
 }
+
+.ex-installed-clients { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 3px; }
+.ex-installed-clients > span { display: inline-grid; place-items: center; width: 18px; height: 18px; }

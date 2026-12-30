@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { displayError } from '../utils/displayError';
+import { DesktopTabs } from '../components/DesktopTabs';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -23,18 +25,14 @@ import { getPlatformLabel, renderPlatformIcon } from '../utils/platformMeta';
 import { isTauriRuntime } from '../services/privacyShieldService';
 import {
   cleanAgentDataTargets,
-  clearAcpCache,
   deleteAgentSessions,
   deleteLocalBackup,
-  deleteOrphanInstances,
   exportAgentBackup,
   formatBytes,
   formatRelativeTime,
   importAgentBackup,
   openAgentDataPath,
   previewAgentBackup,
-  scanAcpCache,
-  scanOrphanInstances,
   type AgentCleanupReport,
   type AgentSessionItem,
   type AgentStorageEntry,
@@ -52,10 +50,27 @@ import {
   AgentVerificationBadge,
 } from '../components/common/AgentVerificationBadge';
 import { useAgentTreeStore } from '../stores/useAgentTreeStore';
+import { useCodebuddyAccountStore } from '../stores/useCodebuddyAccountStore';
+import { useCodebuddyCnAccountStore } from '../stores/useCodebuddyCnAccountStore';
+import { useWorkbuddyAccountStore } from '../stores/useWorkbuddyAccountStore';
+import { AgentSessionGroupList } from '../components/data-manager/AgentSessionGroupList';
+import { isNativeSessionManagerAgent } from '../components/data-manager/agentSessionGrouping';
+import { Modal } from '../components/ui/Modal';
 import './DataManagerPage.css';
 
+const CodexSessionManager = lazy(() =>
+  import('../components/codex/CodexSessionManager').then((m) => ({
+    default: m.CodexSessionManager,
+  })),
+);
+const CodebuddySessionManager = lazy(() =>
+  import('../components/codebuddy/CodebuddySessionManager').then((m) => ({
+    default: m.CodebuddySessionManager,
+  })),
+);
+
 interface DataManagerPageProps {
-  agentId?: PlatformId | 'all' | 'songsong_desk';
+  agentId?: PlatformId | 'all';
   onSelectAgent?: (id: PlatformId | 'all') => void;
 }
 
@@ -72,7 +87,7 @@ const CATEGORY_LABEL: Record<string, string> = {
   logs: '日志',
   temp: '临时文件',
   sessions: '会话/历史',
-  core: '核心受保护',
+  core: '受保护的数据',
 };
 
 const CATEGORY_COLOR: Record<string, string> = {
@@ -92,8 +107,8 @@ const AUDIT_ACTION_LABEL: Record<string, string> = {
 
 const BACKUP_KIND_LABEL: Record<string, string> = {
   manual: '手动备份',
-  pre_delete: '删除前快照',
-  pre_import: '覆盖前快照',
+  pre_delete: '删除前备份',
+  pre_import: '覆盖前备份',
 };
 
 function mapAgentIdForIcon(agentId: string): PlatformId | null {
@@ -141,9 +156,10 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
   const [lastReport, setLastReport] = useState<AgentCleanupReport | null>(null);
 
   // Sessions tab state
-  const [sessionQuery, setSessionQuery] = useState('');
-  const [sessionSort, setSessionSort] = useState<'recent' | 'size'>('recent');
   const [selectedSessionPaths, setSelectedSessionPaths] = useState<Set<string>>(new Set());
+  const codebuddyAccounts = useCodebuddyAccountStore((s) => s.accounts);
+  const codebuddyCnAccounts = useCodebuddyCnAccountStore((s) => s.accounts);
+  const workbuddyAccounts = useWorkbuddyAccountStore((s) => s.accounts);
 
   // Careful Deletion Modal state (trash-only, explicit risk confirmation)
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
@@ -165,11 +181,6 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
   const [impBusy, setImpBusy] = useState(false);
   const [lastImportReport, setLastImportReport] = useState<ImportBackupReport | null>(null);
 
-  // Songsong special maintenance state
-  const [orphanInfo, setOrphanInfo] = useState<{ count: number; bytes: number; paths: string[] } | null>(null);
-  const [acpInfo, setAcpInfo] = useState<{ previewId: string; bytes: number } | null>(null);
-  const [specialBusy, setSpecialBusy] = useState(false);
-
   useEffect(() => {
     if (inTauri) void hydrateCacheOrScan();
   }, [inTauri, hydrateCacheOrScan]);
@@ -178,7 +189,9 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
     if (!inTauri) return;
     if (agentId !== 'all') {
       setSelectedSessionPaths(new Set());
-      if (agentTab === 'sessions') void loadSessions(agentId);
+      if (agentTab === 'sessions' && !isNativeSessionManagerAgent(agentId)) {
+        void loadSessions(agentId);
+      }
       if (agentTab === 'backup') void loadBackups();
     } else {
       if (globalTab === 'backup') void loadBackups();
@@ -226,25 +239,6 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
   }, [activeEntry, selectedTargetIds]);
 
   const sessionResp = agentId !== 'all' ? sessionsByAgent[agentId] : undefined;
-  const filteredSessions = useMemo(() => {
-    const list = sessionResp?.sessions ?? [];
-    const q = sessionQuery.trim().toLowerCase();
-    const matched = q
-      ? list.filter(
-          (s) =>
-            s.title.toLowerCase().includes(q) ||
-            (s.workspacePath ?? '').toLowerCase().includes(q) ||
-            s.sessionId.toLowerCase().includes(q),
-        )
-      : list;
-    const sorted = [...matched];
-    if (sessionSort === 'size') {
-      sorted.sort((a, b) => b.sizeBytes - a.sizeBytes);
-    } else {
-      sorted.sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0));
-    }
-    return sorted;
-  }, [sessionQuery, sessionResp?.sessions, sessionSort]);
 
   const stackedOption = useMemo<EChartsCoreOption>(() => {
     const top = (overview?.agents ?? []).slice(0, 8).slice().reverse();
@@ -293,31 +287,14 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
           center: ['50%', '44%'],
           label: { show: false },
           data: [
-            { value: safe, name: '可安全清理（缓存/日志/临时）', itemStyle: { color: '#16a34a' } },
+            { value: safe, name: '缓存、日志和临时文件', itemStyle: { color: '#16a34a' } },
             { value: sess, name: '会话与历史', itemStyle: { color: '#d97706' } },
-            { value: core, name: '核心受保护数据', itemStyle: { color: '#64748b' } },
+            { value: core, name: '受保护的数据', itemStyle: { color: '#64748b' } },
           ].filter((d) => d.value > 0),
         },
       ],
     };
   }, [overview]);
-
-  const deletableFilteredSessions = useMemo(
-    () => filteredSessions.filter((s) => s.canDeleteSingle && s.sourcePath),
-    [filteredSessions],
-  );
-
-  const selectedDeletableSessions = useMemo(
-    () =>
-      (sessionResp?.sessions ?? []).filter(
-        (s) => s.canDeleteSingle && s.sourcePath && selectedSessionPaths.has(s.sourcePath),
-      ),
-    [selectedSessionPaths, sessionResp?.sessions],
-  );
-
-  const allDeletableSessionsChecked =
-    deletableFilteredSessions.length > 0 &&
-    deletableFilteredSessions.every((s) => selectedSessionPaths.has(s.sourcePath));
 
   const selectedBackups = useMemo(
     () => backups.filter((b) => selectedBackupPaths.has(b.path)),
@@ -326,6 +303,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
 
   const openDeleteTargets = (targets: CleanableTarget[]) => {
     if (targets.length === 0) return;
+    setNotice(null);
     const hasSess = targets.some((t) => t.category === 'sessions');
     setBackupBeforeDelete(hasSess);
     setConfirmTrashRisk(false);
@@ -336,6 +314,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
   const openDeleteSessions = (aid: string, sessions: AgentSessionItem[]) => {
     const deletable = sessions.filter((s) => s.canDeleteSingle && s.sourcePath);
     if (deletable.length === 0) return;
+    setNotice(null);
     setBackupBeforeDelete(true);
     setConfirmTrashRisk(false);
     setConfirmSessionRisk(false);
@@ -344,6 +323,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
 
   const openDeleteBackups = (items: LocalBackupSnapshot[]) => {
     if (items.length === 0) return;
+    setNotice(null);
     setBackupBeforeDelete(false);
     setConfirmTrashRisk(false);
     setConfirmSessionRisk(false);
@@ -369,7 +349,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
         setSelectedBackupPaths(new Set());
         setPendingDelete(null);
         setNotice({
-          text: `已将 ${removed} 份备份快照移入系统回收站${failed > 0 ? `，${failed} 份失败` : ''}。`,
+          text: `已将 ${removed} 份本机备份移入系统回收站${failed > 0 ? `，${failed} 份失败` : ''}。`,
           error: failed > 0 && removed === 0,
         });
         await loadBackups();
@@ -397,9 +377,9 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
       setLastReport(report);
       setPendingDelete(null);
       setNotice({
-        text: `已移入系统回收站：释放 ${formatBytes(report.freedBytes)}，处理 ${report.deletedFiles} 项${
-          report.backupPath ? '（已自动创建备份快照）' : ''
-        }${report.skippedLocked > 0 ? `，跳过 ${report.skippedLocked} 项被占用或受保护项` : ''}。`,
+        text: `移入回收站 ${formatBytes(report.freedBytes)}，处理 ${report.deletedFiles} 项${
+          report.backupPath ? '（已自动备份）' : ''
+        }${report.skippedLocked > 0 ? `，保留 ${report.skippedLocked} 项已变更、被占用或未确认的内容` : ''}。`,
       });
       if (agentId !== 'all') {
         await refreshSingleAgent(agentId);
@@ -409,7 +389,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
       await loadBackups();
       await loadAuditLogs();
     } catch (err) {
-      setNotice({ text: `操作失败：${err instanceof Error ? err.message : String(err)}`, error: true });
+      setNotice({ text: `操作失败：${displayError(err)}`, error: true });
     } finally {
       setCleaning(false);
     }
@@ -422,7 +402,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
       setNotice(null);
       try {
         const picked = await saveDialog({
-          title: '导出 Privacy Cockpit 备份包',
+          title: '导出备份',
           defaultPath: `privacy-cockpit-backup-${new Date().toISOString().slice(0, 10)}.zip`,
           filters: [{ name: 'ZIP 备份包', extensions: ['zip'] }],
         });
@@ -441,12 +421,15 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
         });
         setLastExportReport(report);
         setNotice({
-          text: `备份导出成功：共 ${report.fileCount} 个文件（${formatBytes(report.totalBytes)}）→ ${report.archivePath}`,
+          error: report.skippedCount > 0,
+          text: report.skippedCount > 0
+            ? `备份不完整，已导出 ${report.fileCount} 个文件，跳过 ${report.skippedCount} 个。请保留原文件。${report.warnings[0] ?? ''}`
+            : `备份导出成功：共 ${report.fileCount} 个文件（${formatBytes(report.totalBytes)}）→ ${report.archivePath}`,
         });
         await loadBackups();
         await loadAuditLogs();
       } catch (err) {
-        setNotice({ text: `导出备份失败：${err instanceof Error ? err.message : String(err)}`, error: true });
+        setNotice({ text: `导出备份失败：${displayError(err)}`, error: true });
       } finally {
         setExpBusy(false);
       }
@@ -478,7 +461,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
       setImportAllowCredentials(false);
       setImportConflictPolicy('skip');
     } catch (err) {
-      setNotice({ text: `解析备份包失败：${err instanceof Error ? err.message : String(err)}`, error: true });
+      setNotice({ text: `解析备份包失败：${displayError(err)}`, error: true });
     } finally {
       setImpBusy(false);
     }
@@ -499,7 +482,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
       setImportPreview(null);
       setNotice({
         text: `导入完成：写入 ${report.importedFiles} 个文件（覆盖 ${report.overwrittenFiles}，跳过已存在 ${report.skippedExisting}）${
-          report.backupPath ? '，覆盖前已自动创建回滚快照' : ''
+          report.backupPath ? '，已在覆盖前备份原文件' : ''
         }。`,
       });
       if (agentId !== 'all') {
@@ -511,7 +494,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
       await loadBackups();
       await loadAuditLogs();
     } catch (err) {
-      setNotice({ text: `导入失败：${err instanceof Error ? err.message : String(err)}`, error: true });
+      setNotice({ text: `导入失败：${displayError(err)}`, error: true });
     } finally {
       setImpBusy(false);
     }
@@ -521,49 +504,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
     try {
       await openAgentDataPath(p);
     } catch (err) {
-      setNotice({ text: `无法打开目录：${err instanceof Error ? err.message : String(err)}`, error: true });
-    }
-  };
-
-  const handleScanSpecial = async (kind: 'orphan' | 'acp') => {
-    setSpecialBusy(true);
-    try {
-      if (kind === 'orphan') {
-        const res = await scanOrphanInstances();
-        const dirs = res?.dirs ?? [];
-        setOrphanInfo({
-          count: dirs.length,
-          bytes: res?.totalBytes ?? dirs.reduce((s, d) => s + (d.bytes ?? 0), 0),
-          paths: dirs.map((d) => d.path),
-        });
-      } else {
-        const res = await scanAcpCache();
-        setAcpInfo({ previewId: res?.previewId ?? '', bytes: res?.totalBytes ?? 0 });
-      }
-    } catch (err) {
-      setNotice({ text: `扫描失败：${err instanceof Error ? err.message : String(err)}`, error: true });
-    } finally {
-      setSpecialBusy(false);
-    }
-  };
-
-  const handleCleanSpecial = async (kind: 'orphan' | 'acp') => {
-    setSpecialBusy(true);
-    try {
-      if (kind === 'orphan' && orphanInfo?.paths.length) {
-        await deleteOrphanInstances(orphanInfo.paths);
-        setOrphanInfo(null);
-        setNotice({ text: '已清理孤儿实例目录。' });
-      } else if (kind === 'acp' && acpInfo?.previewId) {
-        await clearAcpCache(acpInfo.previewId, false);
-        setAcpInfo(null);
-        setNotice({ text: '已清理 ACP 缓存。' });
-      }
-      await runFullScan();
-    } catch (err) {
-      setNotice({ text: `清理失败：${err instanceof Error ? err.message : String(err)}`, error: true });
-    } finally {
-      setSpecialBusy(false);
+      setNotice({ text: `无法打开目录：${displayError(err)}`, error: true });
     }
   };
 
@@ -581,15 +522,6 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
-      return next;
-    });
-  };
-
-  const toggleSessionSelect = (path: string) => {
-    setSelectedSessionPaths((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
       return next;
     });
   };
@@ -615,28 +547,10 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
     });
   };
 
-  const toggleAllDeletableSessions = () => {
-    if (allDeletableSessionsChecked) {
-      setSelectedSessionPaths((prev) => {
-        const next = new Set(prev);
-        deletableFilteredSessions.forEach((s) => next.delete(s.sourcePath));
-        return next;
-      });
-    } else {
-      setSelectedSessionPaths((prev) => {
-        const next = new Set(prev);
-        deletableFilteredSessions.forEach((s) => next.add(s.sourcePath));
-        return next;
-      });
-    }
-  };
-
   const friendlyAgentName =
     agentId === 'all'
       ? ''
-      : agentId === 'songsong_desk'
-        ? '隐私工作台'
-        : activeEntry?.name || getPlatformLabel(agentId, t);
+      : activeEntry?.name || getPlatformLabel(agentId, t);
   const title = agentId === 'all' ? '数据管理' : `${friendlyAgentName} · 数据与会话`;
 
   const pendingIsSessions = pendingDelete?.kind === 'sessions';
@@ -665,33 +579,33 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
         <div className="dm-backup-head">
           <Download size={15} />
           <strong>导出备份包（.zip）</strong>
-          <span className="dt-tag">{agentId === 'all' ? '全部 Agent' : friendlyAgentName}</span>
+          <span className="dt-tag">{agentId === 'all' ? '全部平台' : friendlyAgentName}</span>
         </div>
         <p className="dm-muted">
-          使用 <code>$HOME</code> / <code>$APPDATA</code> 可移植路径与 SHA-256 校验，方便迁移到另一台电脑；默认自动跳过缓存、日志与临时文件。
+          可带到另一台电脑恢复。默认跳过缓存、日志和临时文件。
         </p>
         <div className="dm-check-stack">
           <label className="dm-inline-check">
-            <input type="checkbox" checked={expIncludeSessions} onChange={(e) => setExpIncludeSessions(e.target.checked)} />
+            <input type="checkbox" className="dt-checkbox" checked={expIncludeSessions} onChange={(e) => setExpIncludeSessions(e.target.checked)} />
             <span>包含会话与历史记录</span>
           </label>
           <label className="dm-inline-check">
-            <input type="checkbox" checked={expIncludeConfigs} onChange={(e) => setExpIncludeConfigs(e.target.checked)} />
-            <span>包含配置、MCP 与 Skills</span>
+            <input type="checkbox" className="dt-checkbox" checked={expIncludeConfigs} onChange={(e) => setExpIncludeConfigs(e.target.checked)} />
+            <span>包含设置、MCP 工具和技能</span>
           </label>
           <label className="dm-inline-check dm-cred-check">
-            <input type="checkbox" checked={expIncludeCredentials} onChange={(e) => setExpIncludeCredentials(e.target.checked)} />
-            <span>包含登录凭据（auth.json / 密钥等，默认关闭）</span>
+            <input type="checkbox" className="dt-checkbox" checked={expIncludeCredentials} onChange={(e) => setExpIncludeCredentials(e.target.checked)} />
+            <span>包含登录信息和密钥（默认关闭）</span>
           </label>
           <label className="dm-inline-check">
-            <input type="checkbox" checked={expSaveSnapshot} onChange={(e) => setExpSaveSnapshot(e.target.checked)} />
-            <span>同时在本机备份库保留一份快照</span>
+            <input type="checkbox" className="dt-checkbox" checked={expSaveSnapshot} onChange={(e) => setExpSaveSnapshot(e.target.checked)} />
+            <span>在本机也留一份备份</span>
           </label>
         </div>
         {expIncludeCredentials && (
           <div className="dm-warn-box">
             <AlertTriangle size={14} />
-            <span>注意：导出的 ZIP 包将包含敏感凭据，请妥善保管并避免上传至公开网盘。</span>
+            <span>备份里有登录信息或密钥。请妥善保管，不要公开分享。</span>
           </div>
         )}
         <div className="dm-card-actions">
@@ -702,12 +616,13 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
             onClick={() => void handleExportBackup()}
           >
             <Download size={13} />
-            <span>{expBusy ? '正在导出…' : '选择位置并导出备份'}</span>
+            <span>{expBusy ? '正在导出…' : '选择位置并导出'}</span>
           </button>
         </div>
         {lastExportReport && (
           <div className="dm-result-hint">
             上次导出：{lastExportReport.fileCount} 个文件（{formatBytes(lastExportReport.totalBytes)}）
+            {lastExportReport.skippedCount > 0 && ` · 未备份 ${lastExportReport.skippedCount} 项`}
           </div>
         )}
       </section>
@@ -716,10 +631,10 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
       <section className="dt-group dm-backup-card">
         <div className="dm-backup-head">
           <Upload size={15} />
-          <strong>导入备份包（干跑预览）</strong>
+          <strong>导入备份</strong>
         </div>
         <p className="dm-muted">
-          导入前会先校验 SHA-256 与路径安全，展示新增与冲突文件数量。选择「覆盖」模式时会在写入前自动创建本地回滚快照。
+          先检查文件和保存路径，再列出新增和重名文件。预览不会改动本机文件。
         </p>
         <div className="dm-card-actions">
           <button
@@ -729,13 +644,13 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
             onClick={() => void handlePickAndPreviewBackup()}
           >
             <Upload size={13} />
-            <span>{impBusy ? '正在解析…' : '选择备份 ZIP 预览导入'}</span>
+            <span>{impBusy ? '正在检查…' : '选择 ZIP 并预览'}</span>
           </button>
         </div>
         {importPreview && (
           <div className="dm-preview-box">
             <div className="dm-preview-head">
-              <strong>{importPreview.checksumValid ? '校验通过' : '发现校验异常'}</strong>
+              <strong>{importPreview.checksumValid ? '检查通过' : '文件校验失败'}</strong>
               <span className="dt-tag">
                 {importPreview.totalFiles} 文件 · {formatBytes(importPreview.totalBytes)} · 来源 {importPreview.sourceOs}
               </span>
@@ -759,7 +674,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
                   checked={importConflictPolicy === 'skip'}
                   onChange={() => setImportConflictPolicy('skip')}
                 />
-                <span>跳过本机已存在文件（安全合并，推荐）</span>
+                <span>保留本机同名文件（推荐）</span>
               </label>
               <label className="dm-inline-check">
                 <input
@@ -768,17 +683,18 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
                   checked={importConflictPolicy === 'overwrite_with_backup'}
                   onChange={() => setImportConflictPolicy('overwrite_with_backup')}
                 />
-                <span>覆盖冲突文件（自动先备份本机原文件）</span>
+                <span>先备份本机原文件，再覆盖</span>
               </label>
             </div>
             {importPreview.containsCredentials && (
               <label className="dm-inline-check dm-cred-check">
                 <input
                   type="checkbox"
+                  className="dt-checkbox"
                   checked={importAllowCredentials}
                   onChange={(e) => setImportAllowCredentials(e.target.checked)}
                 />
-                <span>允许导入备份中的登录凭据（默认跳过）</span>
+                <span>导入登录信息和密钥（默认跳过）</span>
               </label>
             )}
             <div className="dm-card-actions">
@@ -805,7 +721,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
       <section className="dt-group dm-backup-card dm-span-full">
         <div className="dm-backup-head">
           <Archive size={15} />
-          <strong>本机备份快照库（{backups.length}）</strong>
+          <strong>本机备份（{backups.length}）</strong>
           <button type="button" className="dt-btn-ghost" onClick={() => void loadBackups()} disabled={backupsLoading}>
             <RefreshCw size={12} className={backupsLoading ? 'spin' : undefined} />
             <span>刷新</span>
@@ -839,13 +755,14 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
           )}
         </div>
         {backups.length === 0 ? (
-          <p className="dm-muted">暂无本地快照。导出备份、删除会话或覆盖导入时会自动沉淀于此。</p>
+          <p className="dm-muted">还没有本机备份。导出时可勾选「在本机也留一份备份」。</p>
         ) : (
           <div className="dm-target-list">
             {backups.map((b) => (
               <div key={b.path} className="dm-backup-row">
                 <input
                   type="checkbox"
+                  className="dt-checkbox"
                   checked={selectedBackupPaths.has(b.path)}
                   onChange={() => toggleBackupSelect(b.path)}
                   aria-label={`选择备份 ${b.name}`}
@@ -861,12 +778,12 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
                 </div>
                 <div className="dm-agent-act-col">
                   <button type="button" className="dt-btn" onClick={() => void handlePickAndPreviewBackup(b.path)}>
-                    恢复/预览
+                    预览恢复
                   </button>
-                  <button type="button" className="dt-btn-ghost" onClick={() => void handleOpenDir(b.path)} title="打开位置">
+                  <button type="button" className="dt-btn-ghost dt-btn-icon" onClick={() => void handleOpenDir(b.path)} title="打开位置">
                     <FolderOpen size={12} />
                   </button>
-                  <button type="button" className="dt-btn-ghost" onClick={() => openDeleteBackups([b])} title="移入回收站">
+                  <button type="button" className="dt-btn-ghost dt-btn-icon" onClick={() => openDeleteBackups([b])} title="移入回收站">
                     <Trash2 size={12} />
                   </button>
                 </div>
@@ -884,15 +801,15 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
         <div className="dt-toolbar-left">
           <HardDrive size={15} aria-hidden="true" />
           <h1 className="dt-toolbar-title">{title}</h1>
-          {agentId !== 'all' && agentId !== 'songsong_desk' && (
+          {agentId !== 'all' && (
             <AgentVerificationBadge platformId={agentId} variant="pill" />
           )}
           {overview && (
             <span className="dt-tag">
-              {overview.agents.length} 个已检测 · {formatRelativeTime(overview.scannedAtMs)}
+              {overview.agents.length} 个平台 · {formatRelativeTime(overview.scannedAtMs)}
             </span>
           )}
-          <Eli5Tip text="查看各 Agent 占用的本地空间、会话记录与备份快照，可多选后统一移入系统回收站。" />
+          <Eli5Tip text="查看各平台占了多少空间。选中要清理的文件，确认后移入回收站。" />
         </div>
         <div className="dt-toolbar-right">
           {agentId !== 'all' && (
@@ -908,7 +825,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
               onClick={() => void refreshSingleAgent(agentId)}
             >
               <RefreshCw size={13} className={scanning ? 'spin' : undefined} />
-              <span>{scanning ? '刷新中…' : '仅刷新此 Agent'}</span>
+              <span>{scanning ? '刷新中…' : '刷新此平台'}</span>
             </button>
           ) : (
             <button
@@ -929,7 +846,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
           >
             <Sparkles size={13} />
             <span>
-              一键安全清理
+              清理缓存等文件
               {safeTargetsAll.length > 0
                 ? `（${formatBytes(safeTargetsAll.reduce((s, t) => s + t.bytes, 0))}）`
                 : ''}
@@ -945,7 +862,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
             <span>
               {scanProgress
                 ? `正在扫描 ${scanProgress.currentAgentName || '本机目录'} · ${scanProgress.completedAgents}/${scanProgress.totalAgents || '?'} (${scanProgress.percent}%)`
-                : '正在扫描本机 Agent 数据目录…'}
+                : '正在检查各平台的数据…'}
             </span>
           </div>
           <div className="dm-progress-track">
@@ -957,42 +874,34 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
         </div>
       )}
 
-      {/* Sub Tabs */}
-      {inTauri && (
-        <nav className="dm-tabs" aria-label="数据管理视图">
-          {agentId === 'all' ? (
-            <>
-              <button type="button" className={`dm-tab-btn${globalTab === 'overview' ? ' is-active' : ''}`} onClick={() => setGlobalTab('overview')}>
-                <HardDrive size={13} /> <span>空间总览</span>
-              </button>
-              <button type="button" className={`dm-tab-btn${globalTab === 'backup' ? ' is-active' : ''}`} onClick={() => setGlobalTab('backup')}>
-                <Archive size={13} /> <span>备份与迁移</span>
-              </button>
-              <button type="button" className={`dm-tab-btn${globalTab === 'audit' ? ' is-active' : ''}`} onClick={() => setGlobalTab('audit')}>
-                <History size={13} /> <span>操作审计</span>
-              </button>
-            </>
-          ) : (
-            <>
-              <button type="button" className={`dm-tab-btn${agentTab === 'sessions' ? ' is-active' : ''}`} onClick={() => setAgentTab('sessions')}>
-                <MessageSquare size={13} /> <span>会话记录</span>
-                {sessionResp && <span className="dt-tag">{sessionResp.totalCount}</span>}
-              </button>
-              <button type="button" className={`dm-tab-btn${agentTab === 'storage' ? ' is-active' : ''}`} onClick={() => setAgentTab('storage')}>
-                <HardDrive size={13} /> <span>空间与清理</span>
-              </button>
-              <button type="button" className={`dm-tab-btn${agentTab === 'backup' ? ' is-active' : ''}`} onClick={() => setAgentTab('backup')}>
-                <Archive size={13} /> <span>备份与迁移</span>
-              </button>
-            </>
-          )}
-        </nav>
-      )}
+      {inTauri && (agentId === 'all' ? (
+        <DesktopTabs<GlobalTab>
+          label="数据管理"
+          tabs={[
+            { id: 'overview', label: '空间概览', icon: <HardDrive /> },
+            { id: 'backup', label: '备份迁移', icon: <Archive /> },
+            { id: 'audit', label: '操作记录', icon: <History /> },
+          ]}
+          value={globalTab}
+          onChange={setGlobalTab}
+        />
+      ) : (
+        <DesktopTabs<AgentTab>
+          label="数据管理"
+          tabs={[
+            { id: 'sessions', label: '会话记录', icon: <MessageSquare />, count: sessionResp?.totalCount },
+            { id: 'storage', label: '清理空间', icon: <HardDrive /> },
+            { id: 'backup', label: '备份迁移', icon: <Archive /> },
+          ]}
+          value={agentTab}
+          onChange={setAgentTab}
+        />
+      ))}
 
       <div className="dt-body">
         {(notice || scanError) && (
           <div className={`dt-notice${notice?.error || scanError ? ' is-error' : ''}`} role="status">
-            <span>{notice?.text ?? `扫描失败：${scanError}`}</span>
+            <span>{notice?.text ?? `扫描失败：${displayError(scanError)}`}</span>
             <button
               type="button"
               className="dt-btn-ghost dt-btn-icon"
@@ -1004,7 +913,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
           </div>
         )}
 
-        {agentId !== 'all' && agentId !== 'songsong_desk' && (
+        {agentId !== 'all' && (
           <AgentUnverifiedBanner platformId={agentId} />
         )}
 
@@ -1013,8 +922,8 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
             <div className="dt-row dm-empty-state">
               <HardDrive size={22} className="dm-empty-icon" aria-hidden="true" />
               <div>
-                <strong>浏览器预览模式无法读取本机磁盘</strong>
-                <p>请在 Windows 桌面端（Privacy Cockpit .exe）中打开「数据管理」，查看全部 Agent 真实空间占用、会话记录并执行安全备份与清理。</p>
+                <strong>浏览器无法读取本机文件</strong>
+                <p>请在桌面应用中打开「数据管理」，查看占用、备份或清理文件。</p>
               </div>
             </div>
           </div>
@@ -1025,7 +934,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
             <section className="dt-group dm-backup-card">
               <div className="dm-backup-head">
                 <History size={15} />
-                <strong>操作审计记录（{auditLogs.length}）</strong>
+                <strong>操作记录（{auditLogs.length}）</strong>
                 <button type="button" className="dt-btn-ghost" onClick={() => void loadAuditLogs()} disabled={auditLoading}>
                   <RefreshCw size={12} className={auditLoading ? 'spin' : undefined} />
                   <span>刷新</span>
@@ -1048,18 +957,18 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
           ) : !overview ? (
             <div className="dt-group">
               <div className="dt-row dm-empty-state">
-                <span>{scanning ? '正在并行扫描本机 Agent 数据目录，马上就会逐项显示…' : '暂无扫描结果，请点击右上角「重新扫描」。'}</span>
+                <span>{scanning ? '正在检查各平台的文件…' : '还没有结果。点「重新扫描」开始检查。'}</span>
               </div>
             </div>
           ) : (
             <>
               <section className="dm-kpi-grid">
                 <div className="dm-kpi-card">
-                  <span>全部 Agent 总占用</span>
+                  <span>总占用</span>
                   <strong>{formatBytes(overview.totalBytes)}</strong>
                 </div>
                 <div className="dm-kpi-card is-safe">
-                  <span>可安全释放（缓存/日志/临时）</span>
+                  <span>可清理的缓存、日志和临时文件</span>
                   <strong>{formatBytes(overview.safeCleanableBytes)}</strong>
                 </div>
                 <div className="dm-kpi-card is-warn">
@@ -1067,14 +976,14 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
                   <strong>{formatBytes(overview.sessionsBytes)}</strong>
                 </div>
                 <div className="dm-kpi-card">
-                  <span>核心受保护数据</span>
+                  <span>受保护的数据</span>
                   <strong>{formatBytes(overview.coreBytes)}</strong>
                 </div>
               </section>
 
               <section className="dm-charts-grid">
                 <div className="dt-group dm-chart-card">
-                  <h2 className="dm-card-title">各 Agent 占用排行（Top 8）</h2>
+                  <h2 className="dm-card-title">占用最多的 8 个平台</h2>
                   <EChartBox option={stackedOption} height={260} />
                 </div>
                 <div className="dt-group dm-chart-card">
@@ -1087,7 +996,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
               {(overview.largeItems?.length ?? 0) > 0 && (
                 <section className="dt-section">
                   <div className="dt-section-head">
-                    <h2 className="dt-section-label">大目录 / 膨胀文件关注（≥ 5 MB）</h2>
+                    <h2 className="dt-section-label">大文件和目录（≥ 5 MB）</h2>
                   </div>
                   <div className="dt-group dm-target-list" style={{ padding: '10px 14px' }}>
                     {overview.largeItems!.slice(0, 8).map((item) => (
@@ -1106,7 +1015,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
 
               <section className="dt-section">
                 <div className="dt-section-head">
-                  <h2 className="dt-section-label">全部 Agent 数据与会话（{overview.agents.length}）</h2>
+                  <h2 className="dt-section-label">各平台数据（{overview.agents.length}）</h2>
                   <div className="dm-inline-actions">
                     <button
                       type="button"
@@ -1123,7 +1032,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
                           className="dt-btn-ghost"
                           onClick={() => setSelectedTargetIds(new Set())}
                         >
-                          清空
+                          取消选择
                         </button>
                         <button
                           type="button"
@@ -1156,6 +1065,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
                           <div className="dm-agent-name-col">
                             <input
                               type="checkbox"
+                              className="dt-checkbox"
                               disabled={agentTargetCount === 0}
                               checked={agentTargetCount > 0 && agentCheckedCount === agentTargetCount}
                               onChange={() => toggleAgentTargets(entry)}
@@ -1177,13 +1087,11 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
                                   {entry.name}
                                 </button>
                                 <span className="dt-tag">{entry.roots.length} 目录</span>
-                                {entry.agentId !== 'songsong_desk' && (
-                                  <AgentVerificationBadge
-                                    platformId={entry.agentId as PlatformId}
-                                    variant="compact"
-                                  />
-                                )}
-                                {entry.incomplete && <span className="dt-tag">部分统计</span>}
+                                <AgentVerificationBadge
+                                  platformId={entry.agentId as PlatformId}
+                                  variant="compact"
+                                />
+                                {entry.incomplete && <span className="dt-tag">统计不完整</span>}
                               </div>
                               <span className="dm-agent-sub">
                                 缓存 {formatBytes(entry.sizes.cache)} · 日志 {formatBytes(entry.sizes.logs)} · 临时 {formatBytes(entry.sizes.temp)} · 会话 {formatBytes(entry.sizes.sessions)}
@@ -1242,13 +1150,14 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
                               ))}
                             </div>
                             {entry.cleanableTargets.length === 0 ? (
-                              <p className="dm-muted">未发现可清理的缓存、日志或临时文件。</p>
+                              <p className="dm-muted">没有可清理的缓存、日志或临时文件。</p>
                             ) : (
                               <div className="dm-target-list">
                                 {entry.cleanableTargets.map((t) => (
                                   <div key={t.id} className="dm-target-row dm-target-check-row">
                                     <input
                                       type="checkbox"
+                                      className="dt-checkbox"
                                       checked={selectedTargetIds.has(t.id)}
                                       onChange={() => toggleTarget(t.id)}
                                       aria-label={`选择 ${t.label}`}
@@ -1270,177 +1179,58 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
                   })}
                 </div>
               </section>
-
-              <section className="dt-section">
-                <div className="dt-section-head">
-                  <h2 className="dt-section-label">隐私工作台专项清理</h2>
-                </div>
-                <div className="dt-group">
-                  <div className="dt-row">
-                    <div className="dt-row-info">
-                      <span className="dt-row-label">孤儿实例目录</span>
-                      <span className="dt-row-desc">
-                        {orphanInfo
-                          ? `检测到 ${orphanInfo.count} 个孤儿目录（${formatBytes(orphanInfo.bytes)}）`
-                          : '清理已删除账号或异常退出遗留的无引用实例目录。'}
-                      </span>
-                    </div>
-                    <div className="dt-row-control">
-                      <button type="button" className="dt-btn" disabled={specialBusy} onClick={() => void handleScanSpecial('orphan')}>扫描</button>
-                      {orphanInfo && orphanInfo.count > 0 && (
-                        <button type="button" className="dt-btn-primary" disabled={specialBusy} onClick={() => void handleCleanSpecial('orphan')}>清理</button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="dt-row">
-                    <div className="dt-row-info">
-                      <span className="dt-row-label">ACP 代理缓存</span>
-                      <span className="dt-row-desc">
-                        {acpInfo ? `检测到可清理 ACP 缓存 ${formatBytes(acpInfo.bytes)}` : '扫描并清理无活跃会话引用的 ACP 运行缓存。'}
-                      </span>
-                    </div>
-                    <div className="dt-row-control">
-                      <button type="button" className="dt-btn" disabled={specialBusy} onClick={() => void handleScanSpecial('acp')}>扫描</button>
-                      {acpInfo && acpInfo.bytes > 0 && (
-                        <button type="button" className="dt-btn-primary" disabled={specialBusy} onClick={() => void handleCleanSpecial('acp')}>清理</button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </section>
             </>
           )
         ) : agentTab === 'backup' ? (
           renderBackupPanel()
         ) : agentTab === 'sessions' ? (
-          <section className="dt-section">
-            <div className="dm-session-toolbar">
-              {deletableFilteredSessions.length > 0 && (
-                <label className="dm-inline-check">
-                  <input
-                    type="checkbox"
-                    checked={allDeletableSessionsChecked}
-                    onChange={toggleAllDeletableSessions}
-                  />
-                  <span>全选 ({deletableFilteredSessions.length})</span>
-                </label>
-              )}
-              <input
-                type="search"
-                className="dm-search-input"
-                placeholder="搜索会话标题、工作区路径或 ID…"
-                value={sessionQuery}
-                onChange={(e) => setSessionQuery(e.target.value)}
-              />
-              <select className="oc-select" value={sessionSort} onChange={(e) => setSessionSort(e.target.value as 'recent' | 'size')}>
-                <option value="recent">按最近更新</option>
-                <option value="size">按体积最大</option>
-              </select>
-              <button
-                type="button"
-                className="dt-btn"
-                disabled={Boolean(sessionsLoading[agentId])}
-                onClick={() => void loadSessions(agentId, true)}
-              >
-                <RefreshCw size={12} className={sessionsLoading[agentId] ? 'spin' : undefined} />
-                <span>刷新会话</span>
-              </button>
-              {selectedSessionPaths.size > 0 && (
-                <>
-                  <button
-                    type="button"
-                    className="dt-btn"
-                    onClick={() => void handleExportBackup({ sessionPaths: [...selectedSessionPaths], agentIds: [agentId] })}
-                  >
-                    <Download size={12} /> 导出已选 ({selectedSessionPaths.size})
-                  </button>
-                  <button
-                    type="button"
-                    className="dt-btn-primary"
-                    disabled={selectedDeletableSessions.length === 0}
-                    onClick={() => openDeleteSessions(agentId, selectedDeletableSessions)}
-                  >
-                    <Trash2 size={12} /> 移入回收站 ({selectedDeletableSessions.length})
-                  </button>
-                </>
-              )}
-            </div>
-
-            {sessionResp?.note && (
-              <div className="dm-warn-box">
-                <AlertTriangle size={14} />
-                <span>{sessionResp.note}</span>
-              </div>
-            )}
-
-            {sessionsError[agentId] && (
-              <div className="dt-notice is-error">{sessionsError[agentId]}</div>
-            )}
-
-            <div className="dt-group">
-              {sessionsLoading[agentId] && !sessionResp ? (
-                <div className="dt-row dm-empty-state"><span>正在读取 {friendlyAgentName} 本机会话列表…</span></div>
-              ) : filteredSessions.length === 0 ? (
-                <div className="dt-row dm-empty-state"><span>未在该 Agent 下检测到本地会话记录。</span></div>
-              ) : (
-                filteredSessions.map((sess) => {
-                  const checked = selectedSessionPaths.has(sess.sourcePath);
-                  return (
-                    <div key={`${sess.sessionId}-${sess.sourcePath}`} className="dm-session-row">
-                      <input
-                        type="checkbox"
-                        disabled={!sess.sourcePath}
-                        checked={checked}
-                        onChange={() => toggleSessionSelect(sess.sourcePath)}
-                        aria-label={`选择会话 ${sess.title}`}
-                      />
-                      <div className="dm-session-info">
-                        <div className="dm-agent-name-line">
-                          <strong title={sess.title}>{sess.title}</strong>
-                          <span className="dt-tag">{sess.storageKind === 'sqlite_db' ? 'SQLite 工作区' : sess.storageKind === 'sqlite_row' ? 'SQLite 记录' : sess.storageKind === 'directory' ? '目录' : '文件'}</span>
-                        </div>
-                        <span className="dm-agent-sub" title={sess.workspacePath || sess.sourcePath}>
-                          {formatRelativeTime(sess.updatedAtMs)}
-                          {sess.messageCount != null ? ` · ${sess.messageCount} 行` : ''}
-                          {sess.workspacePath ? ` · ${sess.workspacePath}` : ''}
-                        </span>
-                      </div>
-                      <span className="dm-target-size">{sess.sizeBytes > 0 ? formatBytes(sess.sizeBytes) : '—'}</span>
-                      <div className="dm-agent-act-col">
-                        {sess.sourcePath && (
-                          <button type="button" className="dt-btn-ghost" title="打开文件位置" onClick={() => void handleOpenDir(sess.sourcePath)}>
-                            <FolderOpen size={12} />
-                          </button>
-                        )}
-                        {sess.canExport && sess.sourcePath && (
-                          <button
-                            type="button"
-                            className="dt-btn-ghost"
-                            title="导出此会话"
-                            onClick={() => void handleExportBackup({ sessionPaths: [sess.sourcePath], agentIds: [agentId] })}
-                          >
-                            <Download size={12} />
-                          </button>
-                        )}
-                        {sess.canDeleteSingle && sess.sourcePath && (
-                          <button type="button" className="dt-btn-ghost" title="安全删除" onClick={() => openDeleteSessions(agentId, [sess])}>
-                            <Trash2 size={12} />
-                          </button>
-                        )}
-                      </div>
+          isNativeSessionManagerAgent(agentId) ? (
+            <div className="dm-native-session-wrap">
+              <Suspense
+                fallback={
+                  <div className="dt-group">
+                    <div className="dt-row dm-empty-state">
+                      <span>正在读取 {friendlyAgentName} 的会话…</span>
                     </div>
-                  );
-                })
-              )}
+                  </div>
+                }
+              >
+                {agentId === 'codex' ? (
+                  <CodexSessionManager />
+                ) : agentId === 'codebuddy' ? (
+                  <CodebuddySessionManager platform="intl" accounts={codebuddyAccounts as any} />
+                ) : agentId === 'codebuddy_cn' ? (
+                  <CodebuddySessionManager platform="cn" accounts={codebuddyCnAccounts as any} />
+                ) : (
+                  <CodebuddySessionManager platform="workbuddy" accounts={workbuddyAccounts as any} />
+                )}
+              </Suspense>
             </div>
-          </section>
+          ) : (
+            <AgentSessionGroupList
+              agentId={agentId}
+              agentName={friendlyAgentName}
+              response={sessionResp}
+              loading={Boolean(sessionsLoading[agentId])}
+              error={sessionsError[agentId] ? displayError(sessionsError[agentId]) : null}
+              selectedPaths={selectedSessionPaths}
+              onChangeSelectedPaths={setSelectedSessionPaths}
+              onRefresh={() => void loadSessions(agentId, true)}
+              onOpenLocation={(p) => void handleOpenDir(p)}
+              onExportSessions={(paths) =>
+                void handleExportBackup({ sessionPaths: paths, agentIds: [agentId] })
+              }
+              onDeleteSessions={(sessions) => openDeleteSessions(agentId, sessions)}
+              onSwitchToStorage={() => setAgentTab('storage')}
+            />
+          )
         ) : activeEntry ? (
           <>
             <section className="dm-kpi-grid">
               <div className="dm-kpi-card"><span>{activeEntry.name} 总占用</span><strong>{formatBytes(activeEntry.sizes.total)}</strong></div>
-              <div className="dm-kpi-card is-safe"><span>可安全清理</span><strong>{formatBytes(activeEntry.sizes.safeCleanable)}</strong></div>
+              <div className="dm-kpi-card is-safe"><span>可清理</span><strong>{formatBytes(activeEntry.sizes.safeCleanable)}</strong></div>
               <div className="dm-kpi-card is-warn"><span>会话与历史</span><strong>{formatBytes(activeEntry.sizes.sessions)}</strong></div>
-              <div className="dm-kpi-card"><span>核心受保护数据</span><strong>{formatBytes(activeEntry.sizes.core)}</strong></div>
+              <div className="dm-kpi-card"><span>受保护的数据</span><strong>{formatBytes(activeEntry.sizes.core)}</strong></div>
             </section>
             <section className="dt-section">
               <div className="dt-section-head"><h2 className="dt-section-label">数据目录（{activeEntry.roots.length}）</h2></div>
@@ -1455,7 +1245,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
             </section>
             <section className="dt-section">
               <div className="dt-section-head">
-                <h2 className="dt-section-label">可清理条目（{activeEntry.cleanableTargets.length}）</h2>
+                <h2 className="dt-section-label">可清理的文件（{activeEntry.cleanableTargets.length}）</h2>
                 <div className="dm-inline-actions">
                   {activeEntry.cleanableTargets.length > 0 && (
                     <>
@@ -1489,7 +1279,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
                           className="dt-btn-ghost"
                           onClick={() => setSelectedTargetIds(new Set())}
                         >
-                          清空
+                          取消选择
                         </button>
                       )}
                     </>
@@ -1514,7 +1304,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
                 ) : (
                   activeEntry.cleanableTargets.map((t) => (
                     <label key={t.id} className="dt-row dm-check-row">
-                      <input type="checkbox" checked={selectedTargetIds.has(t.id)} onChange={() => toggleTarget(t.id)} />
+                      <input type="checkbox" className="dt-checkbox" checked={selectedTargetIds.has(t.id)} onChange={() => toggleTarget(t.id)} />
                       <div className="dt-row-info">
                         <span className="dt-row-label" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                           <span className="dt-tag">{CATEGORY_LABEL[t.category] || t.category}</span>
@@ -1532,7 +1322,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
           </>
         ) : (
           <div className="dt-group">
-            <div className="dt-row dm-empty-state"><span>未在本机检测到该 Agent 的数据目录。</span></div>
+            <div className="dt-row dm-empty-state"><span>没找到这个平台的数据目录。</span></div>
           </div>
         )}
 
@@ -1540,7 +1330,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
           <div className="dt-group dm-report-card">
             <strong>上次操作结果</strong>
             <span>
-              释放 {formatBytes(lastReport.freedBytes)} · 处理 {lastReport.deletedFiles} 项 · 跳过 {lastReport.skippedLocked} 项 · 拒绝 {lastReport.rejected} 项
+              移入回收站 {formatBytes(lastReport.freedBytes)} · 处理 {lastReport.deletedFiles} 项 · 跳过 {lastReport.skippedLocked} 项 · 拒绝 {lastReport.rejected} 项
               {lastReport.backupPath ? ` · 快照：${lastReport.backupPath}` : ''}
             </span>
           </div>
@@ -1548,92 +1338,87 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
       </div>
 
       {/* Trash-Only Careful Deletion Modal */}
-      {pendingDelete && (
-        <div
-          className="ss-vault-backdrop"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !cleaning) setPendingDelete(null);
-          }}
-        >
-          <div className="ss-vault-modal" role="dialog" aria-modal="true" aria-label="确认移入系统回收站">
-            <div className="ss-vault-modal-head">
-              <strong>
-                确认将 {pendingCount} 项{pendingIsSessions ? '会话' : pendingIsBackups ? '备份快照' : '数据'}移入系统回收站（{formatBytes(pendingBytes)}）
-              </strong>
-              <button type="button" className="ss-drawer-close" onClick={() => setPendingDelete(null)} aria-label="关闭">
-                <X size={14} />
-              </button>
+      <Modal
+        open={Boolean(pendingDelete)}
+        title={`确认将 ${pendingCount} 项${pendingIsSessions ? '会话' : pendingIsBackups ? '本机备份' : '数据'}移入系统回收站（${formatBytes(pendingBytes)}）`}
+        busy={cleaning}
+        error={notice?.error ? notice.text : undefined}
+        onClose={() => setPendingDelete(null)}
+        footer={
+          <>
+            <button type="button" className="dt-btn" disabled={cleaning} onClick={() => setPendingDelete(null)}>取消</button>
+            <button
+              type="button"
+              className="dt-btn-primary dt-danger"
+              disabled={cleaning || !confirmReady}
+              onClick={() => void executePendingDelete()}
+            >
+              {cleaning ? '正在移入…' : '确认移入回收站'}
+            </button>
+          </>
+        }
+      >
+        {pendingDelete && (
+          <>
+            <div className="dm-del-path-list">
+              {(pendingDelete.kind === 'sessions'
+                ? pendingDelete.sessions.map((s) => ({ key: s.sourcePath, label: s.title, sub: s.sourcePath, bytes: s.sizeBytes }))
+                : pendingDelete.kind === 'backups'
+                  ? pendingDelete.backups.map((b) => ({ key: b.path, label: b.name, sub: b.path, bytes: b.sizeBytes }))
+                  : pendingDelete.targets.map((t) => ({ key: t.id, label: t.label, sub: t.path, bytes: t.bytes }))
+              )
+                .slice(0, 8)
+                .map((item) => (
+                  <div key={item.key} className="dm-del-path-row">
+                    <span className="dm-target-label" title={item.sub}>{item.label}</span>
+                    <span className="dm-target-size">{formatBytes(item.bytes)}</span>
+                  </div>
+                ))}
+              {pendingCount > 8 && <span className="dm-muted">…以及其余 {pendingCount - 8} 项</span>}
             </div>
-            <div className="ss-vault-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div className="dm-del-path-list">
-                {(pendingDelete.kind === 'sessions'
-                  ? pendingDelete.sessions.map((s) => ({ key: s.sourcePath, label: s.title, sub: s.sourcePath, bytes: s.sizeBytes }))
-                  : pendingDelete.kind === 'backups'
-                    ? pendingDelete.backups.map((b) => ({ key: b.path, label: b.name, sub: b.path, bytes: b.sizeBytes }))
-                    : pendingDelete.targets.map((t) => ({ key: t.id, label: t.label, sub: t.path, bytes: t.bytes }))
-                )
-                  .slice(0, 8)
-                  .map((item) => (
-                    <div key={item.key} className="dm-del-path-row">
-                      <span className="dm-target-label" title={item.sub}>{item.label}</span>
-                      <span className="dm-target-size">{formatBytes(item.bytes)}</span>
-                    </div>
-                  ))}
-                {pendingCount > 8 && <span className="dm-muted">…以及其余 {pendingCount - 8} 项</span>}
-              </div>
 
-              {!pendingIsBackups && (
-                <label className="dm-inline-check">
-                  <input
-                    type="checkbox"
-                    checked={backupBeforeDelete}
-                    onChange={(e) => setBackupBeforeDelete(e.target.checked)}
-                  />
-                  <span>移入回收站前自动创建本地 .zip 备份快照（推荐开启）</span>
-                </label>
-              )}
+            {!pendingIsBackups && (
+              <label className="dm-inline-check">
+                <input
+                  type="checkbox"
+                  className="dt-checkbox"
+                  checked={backupBeforeDelete}
+                  onChange={(e) => setBackupBeforeDelete(e.target.checked)}
+                />
+                <span>先在本机备份并检查文件。备份不完整就取消整批清理。</span>
+              </label>
+            )}
 
+            <label className="dm-confirm-warn">
+              <input
+                type="checkbox"
+                className="dt-checkbox"
+                checked={confirmTrashRisk}
+                onChange={(e) => setConfirmTrashRisk(e.target.checked)}
+              />
+              <AlertTriangle size={14} aria-hidden="true" />
+              <span>
+                我已核对所选内容。移入回收站后，软件将无法使用这些文件，可从回收站恢复。
+              </span>
+            </label>
+
+            {pendingHasSessions && (
               <label className="dm-confirm-warn">
                 <input
                   type="checkbox"
-                  checked={confirmTrashRisk}
-                  onChange={(e) => setConfirmTrashRisk(e.target.checked)}
+                  className="dt-checkbox"
+                  checked={confirmSessionRisk}
+                  onChange={(e) => setConfirmSessionRisk(e.target.checked)}
                 />
                 <AlertTriangle size={14} aria-hidden="true" />
                 <span>
-                  我已核对以上条目与体积，确认将其移入系统回收站（移出后对应客户端将不再读取这些数据，可前往系统回收站恢复）。
+                  我知道这些历史对话会从软件里消失。
                 </span>
               </label>
-
-              {pendingHasSessions && (
-                <label className="dm-confirm-warn">
-                  <input
-                    type="checkbox"
-                    checked={confirmSessionRisk}
-                    onChange={(e) => setConfirmSessionRisk(e.target.checked)}
-                  />
-                  <AlertTriangle size={14} aria-hidden="true" />
-                  <span>
-                    本次包含「历史会话」，我明确知晓移入回收站后对应 Agent 中将不再显示这些历史对话。
-                  </span>
-                </label>
-              )}
-
-              <div className="ss-vault-modal-foot">
-                <button type="button" className="dt-btn" disabled={cleaning} onClick={() => setPendingDelete(null)}>取消</button>
-                <button
-                  type="button"
-                  className="dt-btn-primary"
-                  disabled={cleaning || !confirmReady}
-                  onClick={() => void executePendingDelete()}
-                >
-                  {cleaning ? '正在移入…' : '确认移入回收站'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+            )}
+          </>
+        )}
+      </Modal>
     </div>
   );
 }

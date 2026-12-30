@@ -24,7 +24,7 @@ export function AntigravityCompactQuotas({ groups, items, quotaUnsupported = fal
   return (
     <div className={styles.quotas}>
       {groups.flatMap(({ id, color }) => (items.get(id) ?? []).map(item => {
-        const value = item.blockedByWeekly ? '—' : t('common.shared.quota.leftPercent', { value: item.percentage });
+        const value = item.blockedByWeekly ? '未知' : t('common.shared.quota.leftPercent', { value: item.percentage });
         const detail = item.blockedByWeekly ? t('common.shared.quota.weeklyLimitReached') : value;
         const title = [item.label, detail, item.stale && t('common.shared.quota.cachedRefreshFailed')]
           .filter(Boolean).join(' · ');

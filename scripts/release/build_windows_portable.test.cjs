@@ -11,7 +11,7 @@ test('builds a portable archive with the executable, resources and loader DLL', 
   const releaseDir = path.join(root, 'release');
   const outputDir = path.join(root, 'output');
   fs.mkdirSync(path.join(releaseDir, 'resources', 'scripts'), { recursive: true });
-  fs.writeFileSync(path.join(releaseDir, 'cockpit_tools.exe'), 'exe');
+  fs.writeFileSync(path.join(releaseDir, 'privacy-cockpit.exe'), 'exe');
   fs.writeFileSync(path.join(releaseDir, 'cockpit-cli.exe'), 'cli');
   fs.writeFileSync(path.join(releaseDir, 'WebView2Loader.dll'), 'dll');
   fs.writeFileSync(path.join(releaseDir, 'cockpit-cliproxy.exe'), 'retired Go engine');
@@ -21,9 +21,9 @@ test('builds a portable archive with the executable, resources and loader DLL', 
   assert.deepEqual(
     collectPortableFiles({
       releaseDir,
-      executablePath: path.join(releaseDir, 'cockpit_tools.exe'),
+      executablePath: path.join(releaseDir, 'privacy-cockpit.exe'),
     }).map((file) => file.archivePath),
-    ['cockpit_tools.exe', 'cockpit-cli-bundled.exe', 'resources/scripts/helper.cjs', 'resources/sidecar.exe', 'WebView2Loader.dll'],
+    ['cockpit-cli-bundled.exe', 'privacy-cockpit.exe', 'resources/scripts/helper.cjs', 'resources/sidecar.exe', 'WebView2Loader.dll'],
   );
 
   const archivePath = buildWindowsPortableArchive({
@@ -33,7 +33,7 @@ test('builds a portable archive with the executable, resources and loader DLL', 
   });
   assert.equal(path.basename(archivePath), 'Privacy.Cockpit_1.2.3_x64-portable.zip');
   const archive = fs.readFileSync(archivePath).toString('latin1');
-  assert.match(archive, /Privacy\.Cockpit_1\.2\.3_x64-portable\/cockpit_tools\.exe/);
+  assert.match(archive, /Privacy\.Cockpit_1\.2\.3_x64-portable\/privacy-cockpit\.exe/);
   assert.match(archive, /Privacy\.Cockpit_1\.2\.3_x64-portable\/cockpit-cli-bundled\.exe/);
   assert.match(archive, /Privacy\.Cockpit_1\.2\.3_x64-portable\/resources\/sidecar\.exe/);
   assert.match(archive, /Privacy\.Cockpit_1\.2\.3_x64-portable\/README\.txt/);

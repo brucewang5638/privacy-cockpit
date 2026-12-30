@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { defaultOrder, type CodexSwitchOrder } from '../components/codex/CodexSwitchRules';
 import { normalizeAntigravityRefreshMinutes } from '../utils/antigravityRefreshInterval';
 import type { AntigravityAutoSwitchFamilyConfig } from '../components/AntigravityAutoSwitchFamilySettings';
@@ -2038,7 +2039,7 @@ export function useSettingsPageController() {
       setGrokCliPath(status.configuredPath || '');
       setGrokCliStatusError(null);
     } catch (error) {
-      if (grokPathRevision.current === revision) setGrokCliStatusError(String(error));
+      if (grokPathRevision.current === revision) setGrokCliStatusError(displayError(error));
     }
   };
 
@@ -2054,7 +2055,7 @@ export function useSettingsPageController() {
       setGrokCliStatus(status);
       setGrokCliPath(status.configuredPath || '');
     } catch (error) {
-      if (grokPathRevision.current === revision) setGrokCliStatusError(String(error));
+      if (grokPathRevision.current === revision) setGrokCliStatusError(displayError(error));
     } finally {
       setGrokCliSaving(false);
     }
@@ -2354,7 +2355,7 @@ export function useSettingsPageController() {
     } catch (err) {
       console.error('重置启动路径失败:', err);
       if (target === 'codex' && isWindows) {
-        setCodexAppScanError(String(err));
+        setCodexAppScanError(displayError(err));
       } else {
         setAppPathForTarget(target, '');
       }

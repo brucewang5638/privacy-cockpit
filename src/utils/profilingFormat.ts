@@ -149,14 +149,53 @@ export function formatDeltaPct(
 
 export const TOOL_CATEGORY_LABELS: Record<string, string> = {
   read: '读取文件',
-  edit: '编辑写入',
+  edit: '编辑类调用',
   command: '终端命令',
   search: '检索搜索',
   subagent: '子代理协作',
   mcp: 'MCP 工具',
-  plan: '计划模式',
+  plan: '规划相关调用',
   other: '其他工具',
 };
+
+export function formatProjectLabel(
+  project: string | null | undefined,
+  isUnassigned?: boolean,
+): string {
+  if (isUnassigned || !project || project === '__unassigned__') {
+    return '未归属项目';
+  }
+  return project;
+}
+
+export function formatProjectTrustLabel(trust?: string | null): string {
+  switch (trust) {
+    case 'explicit':
+      return '明确工作区';
+    case 'workspace_db':
+      return '工作区映射';
+    case 'repo_root':
+      return '仓库根目录';
+    case 'inferred':
+      return '路径推断';
+    default:
+      return '未识别';
+  }
+}
+
+export function formatPricingStatusLabel(status?: string | null): {
+  label: string;
+  tone: 'ok' | 'info' | 'muted';
+} {
+  switch (status) {
+    case 'priced':
+      return { label: '参考估价', tone: 'ok' };
+    case 'explicit_free':
+      return { label: '明确免费', tone: 'info' };
+    default:
+      return { label: '暂无定价', tone: 'muted' };
+  }
+}
 
 export const DIAGNOSTIC_KIND_META: Record<
   string,
@@ -169,6 +208,7 @@ export const DIAGNOSTIC_KIND_META: Record<
   compaction_heavy: { label: '高频上下文压缩', tone: 'info' },
   frequent_compaction: { label: '高频上下文压缩', tone: 'info' },
   high_cost_low_interaction: { label: '高消耗低交互', tone: 'info' },
+  fork_baseline_uncertain: { label: '分叉基线待核', tone: 'info' },
 };
 
 export function formatDiagnosticHeadline(kind: string, count: number): string {

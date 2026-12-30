@@ -37,7 +37,7 @@ fn main() {
     // Scope the flag to the application binary, not the library or sidecars.
     let target = std::env::var("TARGET").expect("TARGET is required");
     if target.ends_with("-windows-msvc") {
-        println!("cargo:rustc-link-arg-bin=cockpit-tools=/STACK:8388608");
+        println!("cargo:rustc-link-arg-bin=privacy-cockpit=/STACK:8388608");
         // tauri_build only links its Win32 resource.lib (including the
         // Common-Controls v6 manifest) into bin targets via rustc-link-arg-bins.
         // Embed Common-Controls v6 for `--lib` test executables (fixing

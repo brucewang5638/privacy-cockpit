@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
@@ -134,7 +135,7 @@ export function CodexQuotaHistoryPage({ accounts, resolveDisplayName, poolIds, p
       await refreshQuota(accountId);
       setRetry((value) => value + 1);
     } catch (error) {
-      setRefreshError({ accountId, message: t("codex.refreshFailed", { error: String(error) }) });
+      setRefreshError({ accountId, message: t("codex.refreshFailed", { error: displayError(error) }) });
     } finally {
       setRefreshing(false);
     }

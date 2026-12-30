@@ -57,7 +57,7 @@ export function IndexHealthyPill({
           <div className="oc-health-pop-head">
             <strong>本地画像索引就绪</strong>
             <span className="oc-card-meta">
-              {doneFiles}/{status.totalFiles} 文件 · {sizeMb} MB · 近 {status.verifiedRecentDays} 天已核验
+              {doneFiles}/{status.totalFiles} 文件 · {sizeMb} MB · 已扫描至近 {status.verifiedRecentDays} 天（不代表更早历史完整）
             </span>
           </div>
           <div className="oc-index-detail-grid">
@@ -97,7 +97,7 @@ export function IndexHealthyPill({
             </button>
           </div>
           <p className="oc-index-note">
-            默认不持久化对话正文、完整命令和代码内容，仅保留脱敏统计元数据。
+            默认只保留去掉敏感信息的统计，不保存对话正文、完整命令或代码。
           </p>
         </div>
       )}
@@ -171,7 +171,7 @@ export function IndexStatusBanner({
             ) : (
               <>
                 <strong>部分数据覆盖</strong>
-                {' · '}近 {status.verifiedRecentDays} 天已核验，更早记录待完善
+                {' · '}已扫描至近 {status.verifiedRecentDays} 天，更早记录待完善
               </>
             )}
             {' · '}
@@ -237,7 +237,7 @@ export function IndexStatusBanner({
             ))}
           </div>
           <p className="oc-index-note">
-            默认不持久化对话正文、完整命令和代码内容，仅保留脱敏统计元数据与可追溯异常摘要。
+            默认只保存去掉敏感信息的统计和问题摘要，不保存对话正文、完整命令或代码。
           </p>
         </div>
       )}

@@ -36,7 +36,7 @@ test('missing Antigravity plans use the neutral badge and remain filterable', ()
     const fixture = account([]);
     fixture.quota!.subscription_tier = subscriptionTier;
     const presentation = buildAntigravityAccountPresentation(fixture, [], t);
-    assert.equal(presentation.planLabel, '—');
+    assert.equal(presentation.planLabel, '未知');
     assert.equal(presentation.planClass, 'unknown');
     const counts = buildAccountTierCounts([fixture], {});
     assert.equal(counts.UNKNOWN, 1);
@@ -157,7 +157,7 @@ test('only cards group paired quota windows, keeping independent models outside 
   const groups = card.split('role="group" aria-label="');
   assert.equal(groups.length, 3);
   assert.match(groups[1], /^Gemini".*?>5h<.*?82%.*?>Weekly<.*?49%/);
-  assert.match(groups[2], /^Claude".*?>5h<.*?>—<.*?>Weekly<.*?53%/);
+  assert.match(groups[2], /^Claude".*?>5h<.*?>未知<.*?>Weekly<.*?53%/);
   assert.match(card, /ag-quota-cell--full.*?Gemini 4 Carbon.*?37%/);
 
   const list = renderToStaticMarkup(createElement(AntigravityQuotaSection, { items, isList: true, t }));
@@ -353,13 +353,13 @@ for (const isList of [false, true]) {
     assert.match(html, /25%/);
     assert.doesNotMatch(html, /100%/);
     assert.doesNotMatch(html, /Claude/);
-    assert.equal((html.match(/>—</g) || []).length, 1);
+    assert.equal((html.match(/>未知</g) || []).length, 1);
     assert.equal((html.match(/style="width:/g) || []).length, 1);
 
     const pairedItems = getAntigravityQuotaDisplayItems(account([model('gemini-5h', 25), model('3p-5h', 40)]), []);
     const pairedHtml = renderToStaticMarkup(createElement(AntigravityQuotaSection, { items: pairedItems, isList, t }));
     assert.match(pairedHtml, /Claude · 5h.*?40%/);
-    assert.equal((pairedHtml.match(/>—</g) || []).length, 2);
+    assert.equal((pairedHtml.match(/>未知</g) || []).length, 2);
     assert.equal((pairedHtml.match(/style="width:/g) || []).length, 2);
 
     const empty = renderToStaticMarkup(createElement(AntigravityQuotaSection, { items: [], isList, t }));
@@ -376,7 +376,7 @@ test('accounts without Claude or Gemini access omit unavailable bucket families'
   assert.match(geminiOnlyHtml, /Gemini · 5h.*?100%/);
   assert.match(geminiOnlyHtml, /Gemini · Weekly.*?99%/);
   assert.doesNotMatch(geminiOnlyHtml, /Claude/);
-  assert.doesNotMatch(geminiOnlyHtml, />—</);
+  assert.doesNotMatch(geminiOnlyHtml, />未知</);
 
   const geminiOnlyFree = account([model('gemini-weekly', 80)]);
   geminiOnlyFree.quota!.subscription_tier = 'FREE';

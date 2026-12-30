@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 import { buildCodexAccountPresentation } from "../presentation/platformAccountPresentation";
 import { CodexOverviewTabsHeader } from "../components/CodexOverviewTabsHeader";
-import { CodexInstancesContent } from "./CodexInstancesPage";
 import { CodexLaunchPreviewModal } from "../components/codex/CodexLaunchPreviewModal";
 import { AccountFormReadDialog } from "../components/AccountFormReadDialog";
 import { CodexSessionManager } from "../components/codex/CodexSessionManager";
@@ -128,7 +127,6 @@ export function CodexAccountsView(props: CodexAccountsViewProps) {
     managedProviders, editingApiKeyCredentialsId, closeApiKeyCredentialsModal, apiKeyEditorRead, apiKeyEditorReadError,
     setSelectedTerminal,
     setWakeupPresetManagerSignal,
-    sortedAccountsForInstances,
     syncImportedToApiService,
     t,
     terminalOptions,
@@ -950,25 +948,6 @@ export function CodexAccountsView(props: CodexAccountsViewProps) {
 
       {/* 账号级 OAuth 绑定弹框放在启动预览之后，保证从预览里打开时显示在最上层。 */}
       <CodexOAuthBindingModal {...props} />
-
-      {activeTab === "instances" && (
-        <CodexInstancesContent
-          accountsForSelect={sortedAccountsForInstances}
-          serviceModelScope={serviceModelScope}
-          resolveLaunchPreviewSummary={buildAccountLaunchPreviewSummary}
-          resolveLaunchPreviewActions={buildAccountLaunchPreviewActions}
-          localAccessLaunchPreviewSummary={
-            localAccessCollection
-              ? buildLocalAccessLaunchPreviewSummary()
-              : undefined
-          }
-          localAccessLaunchPreviewActions={
-            localAccessCollection
-              ? buildLocalAccessLaunchPreviewActions()
-              : undefined
-          }
-        />
-      )}
 
       {activeTab === "sessions" && (
         <CodexSessionManager initialView={sessionUsageRequested ? "usage" : "list"} />

@@ -31,7 +31,7 @@ interface UseExportJsonModalReturn {
   savedDirectory: string | null;
   canOpenSavedDirectory: boolean;
   pathCopied: boolean;
-  startExport: (ids: string[], fileNameBase?: string) => Promise<void>;
+  startExport: (ids: string[], fileNameBase?: string, loader?: AccountExportLoader) => Promise<void>;
   closeModal: () => void;
   toggleHidden: () => void;
   copyJson: () => Promise<void>;
@@ -83,6 +83,8 @@ export function useExportJsonModal(options: UseExportJsonModalOptions): UseExpor
   const [pathCopied, setPathCopied] = useState(false);
   const [defaultFileName, setDefaultFileName] = useState(() => buildExportFileName(exportFilePrefix));
   const exportRequestRef = useRef(0);
+  // 预览和失败重试必须绑定同一次点击的平台，不能跟着页面选中项改变。
+  const previewLoader = useRef(exportJsonByIds);
   const [report, setReport] = useState<Omit<AccountExport, 'json'>>();
   const [retryFailed, setRetryFailed] = useState(false);
   const retryingRequest = useRef<number | null>(null);
@@ -166,7 +168,7 @@ export function useExportJsonModal(options: UseExportJsonModalOptions): UseExpor
   );
 
   const startExport = useCallback(
-    async (ids: string[], fileNameBase?: string) => {
+    async (ids: string[], fileNameBase?: string, loader = exportJsonByIds) => {
       if (!ids.length) return;
       const request = ++exportRequestRef.current;
       setPreparing(true);
@@ -175,10 +177,11 @@ export function useExportJsonModal(options: UseExportJsonModalOptions): UseExpor
           await loadDownloadsDir();
         }
         if (request !== exportRequestRef.current) return;
-        const json = await exportJsonByIds(ids, true);
+        const json = await loader(ids, true);
         if (request !== exportRequestRef.current) return;
         const safeBaseName = sanitizeFileBaseName(fileNameBase, exportFilePrefix);
         setDefaultFileName(buildExportFileName(safeBaseName));
+        previewLoader.current = loader;
         acceptExport(json);
         setRetryFailed(false);
         setShowModal(true);
@@ -198,7 +201,7 @@ export function useExportJsonModal(options: UseExportJsonModalOptions): UseExpor
     setRetryFailed(false);
     setPreparing(true);
     try {
-      const fresh = await exportJsonByIds(report.failedIds, true);
+      const fresh = await previewLoader.current(report.failedIds, true);
       if (request !== exportRequestRef.current) return;
       if (typeof fresh === 'string') throw new Error('EXPORT_INCOMPLETE_REPORT');
       acceptExport(mergeAccountExport({ ...report, json: rawJson || '[]' }, fresh));
@@ -208,7 +211,7 @@ export function useExportJsonModal(options: UseExportJsonModalOptions): UseExpor
       if (retryingRequest.current === request) retryingRequest.current = null;
       if (request === exportRequestRef.current) setPreparing(false);
     }
-  }, [acceptExport, exportJsonByIds, rawJson, preparing, report, saving]);
+  }, [acceptExport, rawJson, preparing, report, saving]);
 
   const closeModal = useCallback(() => {
     exportRequestRef.current += 1;

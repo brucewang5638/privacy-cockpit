@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { AccountRemovalDialog } from '../components/platform/AccountRemovalDialog';
 import { DialogFrame } from '../components/DialogFrame';
 import { CardCommands } from '../components/workspace/features/CardCommands';
@@ -90,7 +91,6 @@ import {
 
 import { useProviderAccountsPage } from '../hooks/useProviderAccountsPage';
 import { CursorOverviewTabsHeader, CursorTab } from '../components/CursorOverviewTabsHeader';
-import { CursorInstancesContent } from './CursorInstancesPage';
 
 const CURSOR_FLOW_NOTICE_COLLAPSED_KEY = 'agtools.cursor.flow_notice_collapsed';
 const CURSOR_FILTER_PERSISTENCE_SCOPE = normalizeAccountsOverviewScope('Cursor');
@@ -407,11 +407,6 @@ export function CursorAccountsPage() {
     return sortDirection === 'desc' ? diff : -diff;
   }, [currentAccountId, sortBy, sortDirection]);
 
-  const sortedAccountsForInstances = useMemo(
-    () => [...accounts].sort(compareAccountsBySort),
-    [accounts, compareAccountsBySort],
-  );
-
   const filteredAccounts = useMemo(() => {
     let result = [...accounts];
     if (grouping.activeGroupId) {
@@ -503,7 +498,7 @@ export function CursorAccountsPage() {
       }
     } catch (error) {
       if (activeDeleteConfirm.current === deleteConfirm) {
-        setQuotaRetryError(t('common.shared.refreshFailed', { error: String(error) }));
+        setQuotaRetryError(t('common.shared.refreshFailed', { error: displayError(error) }));
       }
     } finally {
       setRetryingQuotaFailures(false);
@@ -1242,9 +1237,6 @@ export function CursorAccountsPage() {
         </>
       )}
 
-      {activeTab === 'instances' && (
-        <CursorInstancesContent accountsForSelect={sortedAccountsForInstances} />
-      )}
     </div>
   );
 }

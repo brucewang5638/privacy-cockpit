@@ -270,7 +270,7 @@ jobs:
         shell: pwsh
         run: |
           $release = "target/$env:WINDOWS_TARGET/release"
-          ./scripts/release/verify-windows-runtime.ps1 -Executable "$release/cockpit-tools.exe","$release/cockpit-cli.exe"
+          ./scripts/release/verify-windows-runtime.ps1 -Executable "$release/privacy-cockpit.exe","$release/cockpit-cli.exe"
 
       - name: 📦 Build Windows portable archive
         shell: bash

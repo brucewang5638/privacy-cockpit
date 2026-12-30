@@ -268,6 +268,40 @@ pub async fn get_current_account(
     tauri::async_runtime::spawn_blocking(move || {
         let runtime_target = normalize_antigravity_runtime_target(runtime_target.as_deref());
         let bound_account_id = runtime_target.bound_account_id();
+        let global_current_id = modules::get_current_account_id().ok().flatten();
+
+        // 优先探测本机真实登录态（对齐 Antigravity-Manager 的只读识别策略）：
+        // - IDE 目标严格禁止读系统 Keyring，只读 state.vscdb；
+        // - Classic/默认目标依次探测 Keyring/桌面文件、CLI 凭据与 state.vscdb。
+        if let Ok(accounts) = modules::list_accounts() {
+            let mut preferred_ids: Vec<&str> = Vec::new();
+            if let Some(id) = bound_account_id.as_deref() {
+                preferred_ids.push(id);
+            }
+            if let Some(id) = global_current_id.as_deref() {
+                if !preferred_ids.contains(&id) {
+                    preferred_ids.push(id);
+                }
+            }
+            let is_ide_target = runtime_target == AntigravityRuntimeTarget::Ide;
+            match modules::antigravity_credential::detect_live_antigravity_account_id(
+                is_ide_target,
+                &preferred_ids,
+                &accounts,
+            ) {
+                modules::antigravity_credential::LiveAntigravityDetection::Matched(account_id) => {
+                    if let Ok(mut account) = modules::load_account(&account_id) {
+                        let _ =
+                            modules::quota_cache::apply_cached_quota(&mut account, "authorized");
+                        return Ok(Some(account));
+                    }
+                }
+                modules::antigravity_credential::LiveAntigravityDetection::ObservedUnmanaged => {
+                    return Ok(None);
+                }
+                modules::antigravity_credential::LiveAntigravityDetection::NotObserved => {}
+            }
+        }
 
         if let Some(account_id) = bound_account_id.as_deref() {
             match modules::load_account(account_id) {
@@ -325,9 +359,12 @@ pub async fn set_current_account(
 
 #[tauri::command]
 pub async fn set_antigravity_direct_quota(account_id: String, enabled: bool) -> Result<(), String> {
+    if enabled {
+        return Err("已移除存在风控风险的 Token 直查方式，统一默认使用官方 agy CLI 查询额度。".to_string());
+    }
     tokio::task::spawn_blocking(move || {
         modules::account::update_account_fields(&account_id, |account| {
-            account.direct_quota = enabled;
+            account.direct_quota = false;
             Ok(())
         })
     })

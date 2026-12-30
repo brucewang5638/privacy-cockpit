@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -167,7 +168,7 @@ export function CodexSshServersPanel({ embedded = false }: CodexSshServersPanelP
       setForm(emptyForm);
       setLocalMessage({ kind: 'success', text: t('common.saved', '已保存') });
     } catch (err) {
-      setLocalMessage({ kind: 'error', text: String(err) });
+      setLocalMessage({ kind: 'error', text: displayError(err) });
     } finally {
       setSaving(false);
     }
@@ -183,7 +184,7 @@ export function CodexSshServersPanel({ embedded = false }: CodexSshServersPanelP
         text: t('codex.ssh.connectionOk', '连接成功'),
       });
     } catch (err) {
-      setLocalMessage({ kind: 'error', text: String(err) });
+      setLocalMessage({ kind: 'error', text: displayError(err) });
     } finally {
       setBusyServerId(null);
     }
@@ -195,7 +196,7 @@ export function CodexSshServersPanel({ embedded = false }: CodexSshServersPanelP
     try {
       await setServerSelected(serverId, selected);
     } catch (err) {
-      setLocalMessage({ kind: 'error', text: String(err) });
+      setLocalMessage({ kind: 'error', text: displayError(err) });
     } finally {
       setSelecting(false);
     }
@@ -213,7 +214,7 @@ export function CodexSshServersPanel({ embedded = false }: CodexSshServersPanelP
           : syncMessage(result),
       });
     } catch (err) {
-      setLocalMessage({ kind: 'error', text: String(err) });
+      setLocalMessage({ kind: 'error', text: displayError(err) });
     } finally {
       setBusyServerId(null);
     }

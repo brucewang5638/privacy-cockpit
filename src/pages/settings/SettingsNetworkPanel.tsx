@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { AlertCircle, ArrowUpRight, Cable, Eye, EyeOff, Globe, Save } from 'lucide-react';
@@ -61,7 +62,7 @@ export function SettingsNetworkPanel({
         reportEnabled: snapshot.report_enabled, reportPort: String(snapshot.report_port),
         reportToken: snapshot.report_token,
       });
-    }).catch(error => { if (active) setLoadError(String(error)); });
+    }).catch(error => { if (active) setLoadError(displayError(error)); });
     return () => { active = false; };
   }, [loadAttempt]);
 

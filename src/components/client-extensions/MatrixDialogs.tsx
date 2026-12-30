@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pin, PinOff, Trash2 } from 'lucide-react';
@@ -66,7 +67,7 @@ export function PlatformLayout({
             try {
               onSave({ hidden, pinned });
             } catch (e) {
-              setError(String(e));
+              setError(displayError(e));
             }
           }}
         >

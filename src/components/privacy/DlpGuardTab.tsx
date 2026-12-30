@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, FlaskConical, Plus, Trash2 } from 'lucide-react';
 import {
@@ -22,13 +23,19 @@ import {
 } from '../../services/privacyShieldService';
 import { useSelfPrivacyStore } from '../../stores/useSelfPrivacyStore';
 import { usePrivacyAuditStore } from '../../stores/usePrivacyAuditStore';
+import { PreSendTextChecker } from './PreSendTextChecker';
+
+import type { DualSelfTestEvaluation } from '../../services/privacyStatusModel';
 
 interface DlpGuardTabProps {
   hookHealth?: HookHealthReport | null;
   hookTestResult?: HookSelfTestResult | null;
+  hookTestEval?: DualSelfTestEvaluation | null;
+  demoPolicy?: DlpPolicyConfig | null;
   busyKey?: string | null;
   onRequestHookPlan?: () => void;
   onTestHook?: () => void;
+  onPolicySaved?: () => void;
   onNotice?: (text: string, error?: boolean) => void;
 }
 
@@ -49,9 +56,12 @@ function buildNormalizedActions(
 export function DlpGuardTab({
   hookHealth,
   hookTestResult,
+  hookTestEval,
+  demoPolicy,
   busyKey,
   onRequestHookPlan,
   onTestHook,
+  onPolicySaved,
   onNotice,
 }: DlpGuardTabProps) {
   const storeActions = useSelfPrivacyStore((s) => s.dlpCategoryActions);
@@ -82,6 +92,12 @@ export function DlpGuardTab({
   const isBusy = saving || busyKey !== null;
 
   useEffect(() => {
+    if (demoPolicy) {
+      const normalized = buildNormalizedActions(demoPolicy.categoryActions);
+      setAppliedPolicy({ ...demoPolicy, categoryActions: normalized });
+      setDraftActions(normalized);
+      return;
+    }
     let active = true;
     void getDlpPolicy()
       .then((loaded) => {
@@ -98,7 +114,7 @@ export function DlpGuardTab({
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tauriLive]);
+  }, [demoPolicy, tauriLive]);
 
   const appliedActions = useMemo(
     () => buildNormalizedActions(appliedPolicy.categoryActions),
@@ -134,7 +150,7 @@ export function DlpGuardTab({
 
   const handleSaveRules = async () => {
     if (!tauriLive) {
-      onNotice?.('未连接桌面端，规则仅在当前会话草稿中预览，未写入本机。', true);
+      onNotice?.('这里只能预览草稿，未保存到本机。', true);
       return;
     }
     setSaving(true);
@@ -154,14 +170,15 @@ export function DlpGuardTab({
         module: 'dlp',
         action: '保存 8 类防泄密规则',
         resultStatus: 'configured',
-        summary: '已写入本地 dlp-policy.json；如有客户端已完成验证，请按提示重新复测。',
+        summary: '规则已保存。请在已接入的软件里重新测试。',
       });
-      onNotice?.('已保存 8 类规则。若规则发生变动，请回到「防护概览」重新确认客户端验证。');
+      onPolicySaved?.();
+      onNotice?.('已保存 8 类规则。上次测试和确认已失效，请回「防护概览」重新测试。');
     } catch (err) {
       // NEVER display failed draft as applied! Keep appliedPolicy intact.
-      const msg = String(err);
+      const msg = displayError(err);
       setSaveError(msg);
-      onNotice?.(`保存规则失败：${msg}（仍以旧生效版本为准）`, true);
+      onNotice?.(`保存失败，仍使用原规则。${msg}`, true);
     } finally {
       setSaving(false);
     }
@@ -179,7 +196,7 @@ export function DlpGuardTab({
     setNewNote('');
 
     if (!tauriLive) {
-      onNotice?.('未连接桌面端，无法保存全局例外。', true);
+      onNotice?.('请在桌面应用中保存例外。', true);
       return;
     }
 
@@ -196,11 +213,11 @@ export function DlpGuardTab({
         module: 'dlp',
         action: '新增全局防泄密例外',
         resultStatus: 'configured',
-        summary: `类别：${CATEGORY_LABEL_MAP.get(newCategory) ?? newCategory}（全局生效；保存摘要指纹、类别、备注与到期时间）。`,
+        summary: `${CATEGORY_LABEL_MAP.get(newCategory) ?? newCategory}。所有平台都适用。只保存片段的识别码、类别、备注和到期时间。`,
       });
       onNotice?.('已添加全局例外（未保存原始片段）。');
     } catch (err) {
-      onNotice?.(`添加例外失败：${String(err)}`, true);
+      onNotice?.(`添加例外失败：${displayError(err)}`, true);
     } finally {
       setSaving(false);
     }
@@ -214,7 +231,7 @@ export function DlpGuardTab({
       setAppliedPolicy(saved);
       onNotice?.('已撤销该例外。');
     } catch (err) {
-      onNotice?.(`撤销失败：${String(err)}`, true);
+      onNotice?.(`撤销失败：${displayError(err)}`, true);
     } finally {
       setSaving(false);
     }
@@ -228,7 +245,7 @@ export function DlpGuardTab({
       setAppliedPolicy(saved);
       onNotice?.('已清空全部例外。');
     } catch (err) {
-      onNotice?.(`清空失败：${String(err)}`, true);
+      onNotice?.(`清空失败：${displayError(err)}`, true);
     } finally {
       setSaving(false);
     }
@@ -248,7 +265,7 @@ export function DlpGuardTab({
         <div className="ps-inline-feedback is-warning" role="status">
           <AlertTriangle size={14} />
           <span>
-            已将旧版「建议脱敏 / 一般提示」迁移为「提示并放行」（原脚本并不会自动改写原文，原文仍会被发送）；如需阻止提交请改为「拦截发送」并保存。
+            旧版提醒已改为「提示并放行」，原文仍会发出。如需阻止发送，请选「拦截发送」并保存。
           </span>
         </div>
       )}
@@ -265,10 +282,10 @@ export function DlpGuardTab({
           </div>
           <div className="ps-hero-desc">
             {saveError
-              ? `错误原因：${saveError}。下方草稿尚未应用。`
+              ? `保存失败，草稿未生效。${saveError}`
               : isDirty
-                ? '草稿尚未应用；保存后将影响共用这套规则的已接入客户端。'
-                : '这页只管提交消息时的行为。拦截仅覆盖已接入且生效的消息提交入口。'}
+                ? '保存后，所有使用这套规则的软件都会跟着改。'
+                : '只检查已接入并启用防护的发送入口。'}
           </div>
         </div>
         <div className="ps-btn-row">
@@ -288,13 +305,19 @@ export function DlpGuardTab({
         </div>
       </section>
 
+      {/* Manual Paste-to-Check Fallback (Priority 1) */}
+      <PreSendTextChecker
+        actions={appliedActions}
+        title="粘贴文字，检查是否含密码"
+      />
+
       {/* 8-Category Rule Table (strictly 3 real actions) */}
       <section className="dt-group">
         <div className="ps-card-head ps-pad-head">
           <div className="ps-card-head-left">
-            <span className="ps-card-title">消息中的敏感信息 · 8 类</span>
-            <span className={`ps-badge ${isDirty ? 'is-warning' : 'is-info'}`}>
-              {isDirty ? '草稿尚未应用' : tauriLive ? '已读回生效值' : '未连接桌面端'}
+            <span className="ps-card-title">发送前检查的 8 类信息</span>
+            <span className={`ps-badge ${isDirty ? 'is-warning' : demoPolicy ? 'is-warning' : 'is-info'}`}>
+              {isDirty ? '草稿尚未保存' : demoPolicy ? '演示规则' : tauriLive ? '当前已生效' : '未连接桌面端'}
             </span>
           </div>
           <div className="ps-btn-row">
@@ -306,7 +329,7 @@ export function DlpGuardTab({
                 onClick={onTestHook}
               >
                 <FlaskConical size={13} />
-                <span>{busyKey === 'test-hook' ? '演练中…' : '用合成样例试一下'}</span>
+                <span>{busyKey === 'test-hook' ? '测试中…' : '用样例测试'}</span>
               </button>
             )}
             {onRequestHookPlan && !hookRegistered && tauriLive && (
@@ -359,23 +382,39 @@ export function DlpGuardTab({
           <div className="ps-rule-footnote">
             <AlertTriangle size={13} style={{ color: 'var(--dt-warn)', flexShrink: 0 }} />
             <span>
-              “提示并放行”会发送原文，客户端可能不显示提示。需要阻止提交的内容请选择“拦截发送”。
+              只提醒时，原文仍会发给 AI。要阻止发送，请选择拦截。
             </span>
           </div>
         )}
       </section>
 
-      {hookTestResult && (
+      {(hookTestEval && hookTestEval.status !== 'idle') ? (
         <div
-          className={`ps-inline-feedback ${hookTestResult.blocked ? 'is-info' : 'is-warning'}`}
+          className={`ps-inline-feedback ${
+            hookTestEval.status === 'false_positive'
+              ? 'is-risk'
+              : hookTestEval.passed
+                ? 'is-info'
+                : 'is-warning'
+          }`}
           role="status"
         >
           <FlaskConical size={14} />
           <span>
-            {hookTestResult.message}（仅测试本地脚本；客户端实际是否拦截仍需独立验证。）
+            <strong>{hookTestEval.label}：</strong>
+            {hookTestEval.detail}
+            {isDirty ? '本次测试使用已保存的规则，不含草稿。' : ''}
           </span>
         </div>
-      )}
+      ) : hookTestResult ? (
+        <div className="ps-inline-feedback is-warning" role="status">
+          <FlaskConical size={14} />
+          <span>
+            {hookTestResult.message}
+            {isDirty ? '本次测试使用已保存的规则，不含草稿。' : ''}
+          </span>
+        </div>
+      ) : null}
 
       {/* Collapsible Exceptions & Expiry */}
       <section className="dt-group">
@@ -387,10 +426,10 @@ export function DlpGuardTab({
         >
           <span className="ps-card-head-left">
             {allowlistOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            <span className="ps-card-title">管理例外与到期时间</span>
+            <span className="ps-card-title">被误拦了？添加放行例外</span>
             <span className="ps-badge is-muted">{appliedPolicy.allowlist.length} 项</span>
           </span>
-          <span className="ps-card-meta">规则仅覆盖已接入的消息提交入口 · 当前例外全局生效</span>
+          <span className="ps-card-meta">只放行指定的假数据片段，不会保存原文</span>
         </button>
 
         {allowlistOpen && (
@@ -418,7 +457,7 @@ export function DlpGuardTab({
                 aria-label="误报测试片段"
                 value={newSnippet}
                 onChange={(e) => setNewSnippet(e.target.value)}
-                placeholder="输入误报的测试片段（提交后立刻转为指纹）"
+                placeholder="粘贴被误拦的测试内容，不保存原文"
                 autoComplete="off"
               />
               <select

@@ -341,7 +341,7 @@ test('switching log files hides the previous file and its actions until the sele
   await settle(panel.harness);
   assert.equal(panel.filePicker()?.value, 'archive.log');
   assert.equal(panel.visibleText(), '');
-  assert.equal(panel.visibleError(), 'Error: archive read failed');
+  assert.equal(panel.visibleError(), '无法读取旧日志，请检查文件是否还在。');
   assert.equal(panel.button('logViewer.copyLogs')?.props?.disabled, true);
 
   panel.poll?.();
@@ -609,7 +609,7 @@ test('line limit and manual refresh apply to the live file after a compact view'
   assert.equal(panel.calls[3][2], undefined);
   reads[3].reject(new Error('could not refresh'));
   await settle(panel.harness);
-  assert.equal(panel.visibleError(), 'Error: could not refresh');
+  assert.equal(panel.visibleError(), '刷新失败，请稍后重试。');
   assert.equal(panel.visibleText(), 'old line\n');
   assert.equal(panel.button('common.refresh')!.props!.disabled, false);
 });
@@ -655,7 +655,7 @@ test('reopening retains file choices if the selected archive is no longer readab
   assert.equal(panel.calls[2][0], 'archive.log');
   missing.reject(new Error('archive not found'));
   await settle(panel.harness);
-  assert.match(panel.visibleError(), /archive not found/);
+  assert.match(panel.visibleError(), /无法读取旧日志/);
   assert.equal(panel.filePicker()!.disabled, false);
   assert.ok(panel.filePicker()!.options!.some(option => option.value === 'app.log'));
   panel.filePicker()!.onChange!('app.log');

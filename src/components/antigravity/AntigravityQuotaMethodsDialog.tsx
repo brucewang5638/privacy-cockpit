@@ -10,10 +10,11 @@ import { DiagnosticDialog, DiagnosticStatus } from '../DiagnosticDialog';
 import { ModalErrorMessage, useModalErrorState } from '../ModalErrorMessage';
 import { canSwitchQuotaMethod } from './AntigravityQuotaStatusNotice';
 
-export function AntigravityQuotaMethodsDialog({ account, subject, onClose }: {
+export function AntigravityQuotaMethodsDialog({ account, subject, onClose, onRefresh }: {
   account: Account;
   subject: string;
   onClose: () => void;
+  onRefresh?: () => Promise<void>;
 }) {
   const { t } = useTranslation();
   const error = useModalErrorState();
@@ -37,7 +38,8 @@ export function AntigravityQuotaMethodsDialog({ account, subject, onClose }: {
       saved = true;
       const store = useAccountStore.getState();
       await store.fetchAccounts({ fresh: true, background: true });
-      await store.refreshQuota(account.id);
+      if (onRefresh) await onRefresh();
+      else await store.refreshQuota(account.id);
       if (mounted.current) onClose();
     } catch {
       error.report(t(saved ? 'accounts.agyQuota.switchedFailed' : 'common.operationFailedTitle'));

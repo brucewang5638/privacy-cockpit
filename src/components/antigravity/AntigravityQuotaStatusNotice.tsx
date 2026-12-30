@@ -50,7 +50,7 @@ export function AntigravityQuotaStatusNotice({ account, onDetails, onMethods, fo
         <AlertTriangle size={12} aria-hidden="true" />
         <span>{label}</span>
       </button>}
-      {onMethods && (direct || issue?.kind !== 'environment') && (
+      {onMethods && (
         <button type="button" className={`btn btn-ghost btn-sm${direct ? ' antigravity-direct-notice' : ''}`} onClick={onMethods}>
           {t(direct ? 'accounts.agyQuota.directRisk' : 'accounts.agyQuota.methods')}
         </button>

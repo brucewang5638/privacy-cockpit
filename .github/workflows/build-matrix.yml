@@ -167,13 +167,13 @@ jobs:
             icon: "🐧"
             platform: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            executable: target/x86_64-unknown-linux-gnu/ci/cockpit-tools
+            executable: target/x86_64-unknown-linux-gnu/ci/privacy-cockpit
           - label: Windows x64
             cache_target: "windows"
             icon: "🪟"
             platform: windows-latest
             target: x86_64-pc-windows-msvc
-            executable: target/x86_64-pc-windows-msvc/ci/cockpit-tools.exe
+            executable: target/x86_64-pc-windows-msvc/ci/privacy-cockpit.exe
     steps:
       - name: "📥 Checkout repository"
         uses: actions/checkout@v5
@@ -220,6 +220,7 @@ jobs:
         shell: bash
         run: |
           cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-core --no-default-features --lib --timings
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package privacy-cockpit-core --lib --timings
           cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-cli --test codex_local --timings
           cargo check --locked --profile ci --target "${{ matrix.target }}" --package cockpit-core --features desktop --timings
 
@@ -227,19 +228,19 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-tools --lib --timings -- --test-threads=2
-          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-tools --test profiling_index_m1 --timings
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package privacy-cockpit --lib --timings -- --test-threads=2
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package privacy-cockpit --test profiling_index_m1 --timings
 
       - name: "🧪 Privacy Cockpit & Windows-native Rust library tests"
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-tools --lib --timings -- \
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package privacy-cockpit --lib --timings -- \
             privacy_ agent_data_manager vault_migration data_paths external_import \
             announcement remote_config codex_model_catalog update_checker \
             wsl_service account_storage_tests interrupted_detail_delete \
             --test-threads=2
-          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-tools --test profiling_index_m1 --timings
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package privacy-cockpit --test profiling_index_m1 --timings
 
       - name: "🧪 Reset credit harness tests"
         if: matrix.platform == 'ubuntu-22.04'
@@ -248,7 +249,7 @@ jobs:
       - name: "🧱 Compile and link application"
         run: |
           echo "::group::Cargo build (${{ matrix.target }})"
-          cargo build --locked --profile ci -p cockpit-tools --bin cockpit-tools --target ${{ matrix.target }} --timings
+          cargo build --locked --profile ci -p privacy-cockpit --bin privacy-cockpit --target ${{ matrix.target }} --timings
           echo "::endgroup::"
 
       - name: "✅ Verify executable"
@@ -313,25 +314,25 @@ jobs:
             icon: "🍎"
             platform: macos-latest
             target: aarch64-apple-darwin
-            executable: target/aarch64-apple-darwin/ci/cockpit-tools
+            executable: target/aarch64-apple-darwin/ci/privacy-cockpit
           - label: macOS x64
             cache_target: "macos-x86_64"
             icon: "🍎"
             platform: macos-latest
             target: x86_64-apple-darwin
-            executable: target/x86_64-apple-darwin/ci/cockpit-tools
+            executable: target/x86_64-apple-darwin/ci/privacy-cockpit
           - label: Ubuntu 24.04 arm64
             cache_target: "linux-aarch64"
             icon: "🐧"
             platform: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            executable: target/aarch64-unknown-linux-gnu/ci/cockpit-tools
+            executable: target/aarch64-unknown-linux-gnu/ci/privacy-cockpit
           - label: Windows ARM64
             cache_target: "windows-aarch64"
             icon: "🪟"
             platform: windows-11-arm
             target: aarch64-pc-windows-msvc
-            executable: target/aarch64-pc-windows-msvc/ci/cockpit-tools.exe
+            executable: target/aarch64-pc-windows-msvc/ci/privacy-cockpit.exe
     steps:
       - name: "📥 Checkout repository"
         uses: actions/checkout@v5
@@ -373,7 +374,7 @@ jobs:
       - name: "🧱 Compile and link application"
         run: |
           echo "::group::Cargo build (${{ matrix.target }})"
-          cargo build --locked --profile ci -p cockpit-tools --bin cockpit-tools --target ${{ matrix.target }}
+          cargo build --locked --profile ci -p privacy-cockpit --bin privacy-cockpit --target ${{ matrix.target }}
           echo "::endgroup::"
 
       - name: "✅ Verify executable"

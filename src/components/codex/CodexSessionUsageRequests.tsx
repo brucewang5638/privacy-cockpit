@@ -16,7 +16,7 @@ import {
 function formatFirstResponseMs(value?: number | null): string {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
     ? `${Math.round(value)} ms`
-    : '—';
+    : '未知';
 }
 
 function formatTpsRate(
@@ -24,7 +24,7 @@ function formatTpsRate(
   t: (key: string, options?: Record<string, unknown>) => string,
 ): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    return '—';
+    return '未知';
   }
   const rate = value.toFixed(1);
   const translated = t('common.outputSpeed.value', { value: rate, defaultValue: `${rate} tok/s` });
@@ -126,7 +126,7 @@ export function CodexSessionUsageRequests({
                 const isExpanded = expanded === row.requestId;
                 const project = usageProjectLabel(row.projectPath) || t(`${prefix}.unknownProject`);
                 const title = sessionNames?.get(row.sessionId) || row.sessionTitle || row.sessionId;
-                const timestamp = row.timestamp > 0 ? time.format(row.timestamp * 1000) : '—';
+                const timestamp = row.timestamp > 0 ? time.format(row.timestamp * 1000) : '未知';
                 const fresh = Math.max(0, row.inputTokens - row.cachedInputTokens);
                 return (
                   <Fragment key={row.requestId}>
@@ -139,7 +139,7 @@ export function CodexSessionUsageRequests({
                           <span>{timestamp}</span>
                         </button>
                       </td>
-                      <td className="codex-session-usage__col-model" title={row.model}>{row.model || '—'}</td>
+                      <td className="codex-session-usage__col-model" title={row.model}>{row.model || '未知'}</td>
                       <td className="codex-session-usage__col-instance" title={row.instanceName}>{row.instanceName}</td>
                       <td className="codex-session-usage__col-project" title={row.projectPath || project}>{project}</td>
                       <td className="codex-session-usage__col-input">{token(fresh)}</td>
@@ -148,7 +148,7 @@ export function CodexSessionUsageRequests({
                       <td className="codex-session-usage__col-firstResponse">{formatFirstResponseMs(row.firstResponseMs)}</td>
                       <td className="codex-session-usage__col-tps">{formatTpsRate(row.tokensPerSecond, t)}</td>
                       <td className="codex-session-usage__col-cost" title={row.estimatedCostUsd == null ? t(`${prefix}.noModelPricing`) : undefined}>
-                        {row.estimatedCostUsd == null ? '—' : formatSessionUsageCostUsd(row.estimatedCostUsd)}
+                        {row.estimatedCostUsd == null ? '未知' : formatSessionUsageCostUsd(row.estimatedCostUsd)}
                       </td>
                     </tr>
                     {isExpanded && (
@@ -170,7 +170,7 @@ export function CodexSessionUsageRequests({
                               [t(`${prefix}.freshInput`), formatSessionUsageCount(fresh)],
                               [t(`${prefix}.cached`), formatSessionUsageCount(row.cachedInputTokens)],
                               [t('codex.sessionUsage.summary.output'), formatSessionUsageCount(row.outputTokens)],
-                              [t(`${prefix}.cacheRate`), row.inputTokens ? percent.format(row.cachedInputTokens / row.inputTokens) : '—'],
+                              [t(`${prefix}.cacheRate`), row.inputTokens ? percent.format(row.cachedInputTokens / row.inputTokens) : '未知'],
                               [t('codex.requestDiagnostics.firstResponse'), formatFirstResponseMs(row.firstResponseMs)],
                               [t('common.outputSpeed.label'), formatTpsRate(row.tokensPerSecond, t)],
                             ].map(([label, value]) => (

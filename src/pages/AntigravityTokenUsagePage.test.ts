@@ -407,7 +407,7 @@ test('a failed Antigravity folder change preserves a valid pending query and dis
   await settlePromises();
   assert.equal(view.directory(), 'previous');
   assert.equal(view.dbFiles(), '7 DB files');
-  assert.equal(view.error(), 'Folder unavailable');
+  assert.equal(view.error(), '文件夹不可用，请重新选择。');
   view.close();
 });
 

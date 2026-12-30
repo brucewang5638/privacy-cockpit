@@ -42,20 +42,20 @@ export const DLP_TIER_META: Record<DlpRiskTier, { label: string; tone: 'risk' | 
 };
 
 export const DLP_ACTION_LABELS: Record<DlpAction, string> = {
-  block: '拦截发送',
-  warn: '提示并放行',
-  off: '关闭此规则',
+  block: '直接拦住（不让发）',
+  warn: '只提醒（原文照常发）',
+  off: '关闭这项检查',
 };
 
 export const DLP_CATEGORIES: DlpCategoryMeta[] = [
-  { id: 'private_key', label: '私钥', tier: 'critical', defaultAction: 'block', description: 'SSH、PEM 等私钥内容' },
-  { id: 'api_key_jwt', label: '访问密钥与令牌', tier: 'critical', defaultAction: 'block', description: 'API Key、Token、JWT' },
-  { id: 'db_connection', label: '数据库凭据', tier: 'high', defaultAction: 'block', description: '带密码的数据库连接串' },
-  { id: 'env_secret', label: '环境变量中的密钥', tier: 'high', defaultAction: 'block', description: '赋值给密钥变量的内容' },
-  { id: 'git_auth_url', label: 'Git 地址中的凭据', tier: 'high', defaultAction: 'block', description: '含账号密码或令牌的远程地址' },
-  { id: 'personal_pii', label: '个人信息', tier: 'medium', defaultAction: 'warn', description: '手机号、证件号、邮箱' },
-  { id: 'internal_net', label: '内部网络信息', tier: 'medium', defaultAction: 'warn', description: '内网地址、内部域名' },
-  { id: 'local_path_user', label: '用户名与本机路径', tier: 'low', defaultAction: 'warn', description: '可能包含真实姓名的文件路径' },
+  { id: 'private_key', label: '私钥文件', tier: 'critical', defaultAction: 'block', description: '比如 SSH、PEM 证书里的私钥文字' },
+  { id: 'api_key_jwt', label: '密钥和登录令牌', tier: 'critical', defaultAction: 'block', description: '比如 API Key、Token、JWT 密码串' },
+  { id: 'db_connection', label: '数据库密码链接', tier: 'high', defaultAction: 'block', description: '比如带账号密码的 postgres / mysql 地址' },
+  { id: 'env_secret', label: '配置里的密码变量', tier: 'high', defaultAction: 'block', description: '比如 PASSWORD=... 或 API_KEY=...' },
+  { id: 'git_auth_url', label: '带密码的 Git 地址', tier: 'high', defaultAction: 'block', description: '链接里直接写了用户名和密码/令牌' },
+  { id: 'personal_pii', label: '个人信息', tier: 'medium', defaultAction: 'warn', description: '手机号、身份证号、邮箱' },
+  { id: 'internal_net', label: '公司内网地址', tier: 'medium', defaultAction: 'warn', description: '比如 192.168.x.x、10.x.x.x 或内部域名' },
+  { id: 'local_path_user', label: '电脑用户名和路径', tier: 'low', defaultAction: 'warn', description: '文件路径里带了你的电脑用户名' },
 ];
 
 export const DEFAULT_DLP_ACTIONS: Record<DlpCategoryId, DlpAction> = DLP_CATEGORIES.reduce(
@@ -74,6 +74,10 @@ export interface DlpFinding {
   tier: DlpRiskTier;
   action: DlpAction;
   line: number;
+  keyHint?: string;
+  lineHeadline: string;
+  remediationStep: string;
+  keepSafeHint: string;
   maskedPreview: string;
   replacement: string;
   ignored: boolean;
@@ -158,6 +162,87 @@ function lineNumberAt(text: string, index: number): number {
   return line;
 }
 
+const KEEP_SAFE_HINT = '保留错误码和出错位置，AI 仍然能帮你排查问题。';
+
+function extractSafeKeyHint(categoryId: DlpCategoryId, raw: string): string | undefined {
+  if (categoryId === 'env_secret') {
+    const eqIdx = raw.indexOf('=');
+    if (eqIdx > 0) {
+      const name = raw.slice(0, eqIdx).trim();
+      if (name) return name;
+    }
+    return undefined;
+  }
+  if (categoryId === 'db_connection') {
+    const protoIdx = raw.indexOf('://');
+    if (protoIdx > 0) {
+      return `${raw.slice(0, protoIdx + 3).toLowerCase()}`;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+function buildRemediation(
+  categoryId: DlpCategoryId,
+  line: number,
+  keyHint?: string,
+): { lineHeadline: string; remediationStep: string } {
+  switch (categoryId) {
+    case 'private_key':
+      return {
+        lineHeadline: `第 ${line} 行可能包含私钥内容。`,
+        remediationStep: '请删掉私钥内容这一段，再发送。',
+      };
+    case 'api_key_jwt':
+      return {
+        lineHeadline: `第 ${line} 行可能包含 API 密钥或登录令牌。`,
+        remediationStep: `请删掉第 ${line} 行（或替换密钥值），再发送。`,
+      };
+    case 'db_connection':
+      return {
+        lineHeadline: `第 ${line} 行可能包含带密码的数据库连接地址${keyHint ? `（${keyHint}）` : ''}。`,
+        remediationStep: `请删掉第 ${line} 行中的数据库密码部分，再发送。`,
+      };
+    case 'env_secret':
+      return {
+        lineHeadline: `第 ${line} 行可能包含敏感配置${keyHint ? `（${keyHint}）` : ''}。`,
+        remediationStep: keyHint
+          ? `请删掉 ${keyHint} 这一行（或替换密码值），再发送。`
+          : `请删掉第 ${line} 行的密码变量，再发送。`,
+      };
+    case 'git_auth_url':
+      return {
+        lineHeadline: `第 ${line} 行可能包含带凭据的 Git 地址。`,
+        remediationStep: '请删掉链接中的用户名和密码，再发送。',
+      };
+    case 'personal_pii':
+      return {
+        lineHeadline: `第 ${line} 行可能包含个人信息（手机号/邮箱/证件号）。`,
+        remediationStep: '请先隐去这一行的个人信息，再发送。',
+      };
+    case 'internal_net':
+      return {
+        lineHeadline: `第 ${line} 行包含内网地址。`,
+        remediationStep: '如无需暴露内网地址，请替换为占位符后再发送。',
+      };
+    case 'local_path_user':
+      return {
+        lineHeadline: `第 ${line} 行包含本机用户名路径。`,
+        remediationStep: '如需隐去电脑用户名，请替换路径前缀后再发送。',
+      };
+  }
+}
+
+export function removeSensitiveLines(text: string, lineNumbers: number[]): string {
+  if (!text || lineNumbers.length === 0) return text;
+  const dropSet = new Set(lineNumbers);
+  const hasCrlf = text.includes('\r\n');
+  const lines = text.split(/\r?\n/);
+  const kept = lines.filter((_, idx) => !dropSet.has(idx + 1));
+  return kept.join(hasCrlf ? '\r\n' : '\n');
+}
+
 export function scanSensitiveText(
   text: string,
   actions: Record<DlpCategoryId, DlpAction> = DEFAULT_DLP_ACTIONS,
@@ -192,6 +277,9 @@ export function scanSensitiveText(
       const matched = m[0];
       const fp = quickFingerprint(rule.categoryId, matched);
       const ignored = allowSet.has(fp);
+      const line = lineNumberAt(text, m.index);
+      const keyHint = extractSafeKeyHint(rule.categoryId, matched);
+      const { lineHeadline, remediationStep } = buildRemediation(rule.categoryId, line, keyHint);
       findings.push({
         id: `${rule.categoryId}-${m.index}-${findings.length}`,
         fingerprint: fp,
@@ -199,7 +287,11 @@ export function scanSensitiveText(
         categoryLabel: meta.label,
         tier: meta.tier,
         action,
-        line: lineNumberAt(text, m.index),
+        line,
+        keyHint,
+        lineHeadline,
+        remediationStep,
+        keepSafeHint: KEEP_SAFE_HINT,
         maskedPreview: maskMatch(matched),
         replacement: rule.replacement,
         ignored,
@@ -242,4 +334,15 @@ export const SYNTHETIC_DLP_SAMPLE = [
   '联系人：zhangsan@example.com  手机：13800138000',
   '报错路径：C:\\Users\\DemoName\\work\\app\\.env.production',
   '内网服务：192.168.10.25:8080',
+].join('\n');
+
+/**
+ * Synthetic 5-line error log sample for the Priority 1 "报错发送前检查" flow (zero real secrets).
+ */
+export const SYNTHETIC_ERROR_LOG_SAMPLE = [
+  'Error: ECONNREFUSED 127.0.0.1:5432',
+  'Failed to initialize database client with current env:',
+  'DB_PASSWORD=SYNTHETIC_DEMO_PASS_9999',
+  'OPENAI_API_KEY=sk-SYNTHETIC0000000000TESTONLY9999',
+  'at connectDatabase (src/db.ts:42:11)',
 ].join('\n');

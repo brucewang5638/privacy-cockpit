@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -61,7 +62,7 @@ export function SkillImport({ busy, error, clearError, save, onClose }: SharedDi
       });
       if (typeof path === 'string' && (await save(() => api.importSkillPath(path), true))) onClose();
     } catch (e) {
-      setMessage(String(e));
+      setMessage(displayError(e));
     }
   };
   const store = (list: string[]) => {
@@ -70,7 +71,7 @@ export function SkillImport({ busy, error, clearError, save, onClose }: SharedDi
       localStorage.setItem(savedKey, JSON.stringify(list));
       setRepos(list);
     } catch (e) {
-      setMessage(String(e));
+      setMessage(displayError(e));
     }
   };
   const search = async (raw: string) => {
@@ -89,7 +90,7 @@ export function SkillImport({ busy, error, clearError, save, onClose }: SharedDi
       const list = await api.searchSkills(value, repo);
       if (seq.current === id) setResults(list);
     } catch (e) {
-      if (id === seq.current) setMessage(String(e));
+      if (id === seq.current) setMessage(displayError(e));
     } finally {
       if (id === seq.current) setLoading(false);
     }
@@ -234,7 +235,7 @@ export function SkillImport({ busy, error, clearError, save, onClose }: SharedDi
                     onClick={() => {
                       reset();
                       void openUrl('https://github.com/' + skill.source).catch((e) =>
-                        setMessage(String(e)),
+                        setMessage(displayError(e)),
                       );
                     }}
                   >

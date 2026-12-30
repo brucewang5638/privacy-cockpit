@@ -48,7 +48,7 @@ export function GeminiQuotaSection({ presentation, compact = false, detailed = f
   const [openError, setOpenError] = useState(false);
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const { windows, credits, stale, status, usage } = presentation;
-  const missing = '—';
+  const missing = '未知';
   const creditLabel = t('geminiDesktop.aiCredits');
   const creditValue = t('geminiDesktop.remainingCredits', { credits: credits ?? missing });
 

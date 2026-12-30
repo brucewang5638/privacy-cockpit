@@ -59,11 +59,11 @@ tao = { path = "vendor/tao" }
 [profile.dev]
 debug = 0
 
-[profile.dev.package.cockpit-tools]
+[profile.dev.package.privacy-cockpit]
 # Keep macOS rebuilds from retaining a fresh set of .rcgu.o files (rust-lang/rust#161824).
 split-debuginfo = "packed"
 
-[profile.release.package.cockpit-tools]
+[profile.release.package.privacy-cockpit]
 # The app crate is most of the executable. Windows checks and scans the whole
 # file before the process starts, so favor size here; dependencies keep speed.
 opt-level = "s"
@@ -79,6 +79,6 @@ incremental = false
 # while keeping inherits = "release" (debug-assertions = false) for Tauri's frontend guard.
 panic = "unwind"
 
-[profile.ci.package.cockpit-tools]
+[profile.ci.package.privacy-cockpit]
 # Do not inherit the release override above.
 opt-level = 0

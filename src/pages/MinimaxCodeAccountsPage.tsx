@@ -1,8 +1,7 @@
 import { buildMiniMaxCodeAccountPresentation } from '../presentation/platformAccountPresentation';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { MiniMaxCodeQuota } from '../components/minimax/MiniMaxCodeQuota';
 import { PlatformOverviewTabsHeader, PlatformOverviewTab } from '../components/platform/PlatformOverviewTabsHeader';
-import { MinimaxCodeInstancesContent } from './MinimaxCodeInstancesPage';
 import { useMinimaxCodeAccountStore } from '../stores/useMinimaxCodeAccountStore';
 import { getMinimaxCodePlanPresentation } from '../presentation/providerPlanBadge';
 import * as minimaxCodeService from '../services/minimaxCodeService';
@@ -15,7 +14,6 @@ import { getMiniMaxCodeQuotaGroups, hasMiniMaxCodeQuotaData } from '../utils/min
 import { useProviderAccountsPage } from '../hooks/useProviderAccountsPage';
 import { MinimaxCodeCheckinModal } from '../components/codebuddy-suite/CodebuddySuiteCheckinModal';
 import { CodebuddySuiteAccountsSharedView, type CodebuddySuiteAccountsPlatformConfig } from '../components/codebuddy-suite/CodebuddySuiteAccountsSharedView';
-import { compareCurrentAccountFirst } from '../utils/currentAccountSort';
 import { isInternationalMinimaxCodeAccount } from '../utils/proxyManagementNavigation';
 
 const MINIMAX_CODE_FLOW_NOTICE_COLLAPSED_KEY = 'agtools.minimaxcode.flow_notice_collapsed';
@@ -115,30 +113,14 @@ export function MinimaxCodeAccountsPage() {
     getDisplayEmail: (account) => getMinimaxCodeAccountDisplayEmail(account),
   });
 
-  const accountsForInstances = useMemo(
-    () =>
-      [...store.accounts].sort((a, b) => {
-        const currentFirstDiff = compareCurrentAccountFirst(a.id, b.id, store.currentAccountId);
-        if (currentFirstDiff !== 0) {
-          return currentFirstDiff;
-        }
-        const diff = b.created_at - a.created_at;
-        return page.sortDirection === 'desc' ? diff : -diff;
-      }),
-    [page.sortDirection, store.accounts, store.currentAccountId],
-  );
-
   return (
     <div className={`ghcp-accounts-page ${minimaxCodePlatformConfig.pageClassName}`}>
       <PlatformOverviewTabsHeader
         platform="minimaxcode"
         active={activeTab}
         onTabChange={setActiveTab}
-        tabs={['overview', 'instances']}
+        tabs={['overview']}
       />
-      {activeTab === 'instances' ? (
-        <MinimaxCodeInstancesContent accountsForSelect={accountsForInstances} />
-      ) : (
         <CodebuddySuiteAccountsSharedView
           accounts={store.accounts}
           loading={store.loading}
@@ -146,7 +128,6 @@ export function MinimaxCodeAccountsPage() {
           platformConfig={minimaxCodePlatformConfig}
           onRefreshAccounts={() => { store.fetchAccounts(); }}
         />
-      )}
     </div>
   );
 }

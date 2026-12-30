@@ -10,17 +10,24 @@ import { TauriEvent } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
+  Archive,
   ChevronDown,
   ChevronRight,
   Download,
+  Fingerprint,
+  Flame,
+  Globe,
   GripVertical,
   HardDrive,
   HelpCircle,
+  History,
   Home,
   LayoutGrid,
   Minus,
+  Plus,
   Puzzle,
   RefreshCw,
+  ScanText,
   ScrollText,
   Search,
   Settings,
@@ -30,6 +37,12 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import {
+  buildGlobalSearchCatalog,
+  searchGlobalCatalog,
+  type GlobalSearchAction,
+  type GlobalSearchIconKind,
+} from '../../services/globalSearchCatalog';
 import type { Page } from '../../types/navigation';
 import type { UpdateAction } from '../../types/updater';
 import {
@@ -38,28 +51,25 @@ import {
   type PlatformId,
 } from '../../types/platform';
 import { renderPlatformIcon, getPlatformLabel } from '../../utils/platformMeta';
-import { getAgentVerification } from '../../utils/platformVerification';
+import { isAgentVerified } from '../../utils/platformVerification';
 import { AgentVerificationBadge } from '../common/AgentVerificationBadge';
+import { SearchInput } from '../ui/SearchInput';
 import { resolvePlatformIdFromPage } from '../../utils/accountSyncEvents';
 import { subscribeTauriEvent } from '../../utils/tauriEventListener';
-import { scanPrivacyAudit } from '../../services/privacyShieldService';
-import { cycleAmbientPreview } from '../../services/songsongAmbient';
 import { useVaultAccounts } from '../../services/songsongVaultService';
 import { useExtensionCoverage } from '../../services/extensionCoverageService';
 import { useAgentTreeStore } from '../../stores/useAgentTreeStore';
-import {
-  auditAccountEgressConsistency,
-  makeAccountPrivacyKey,
-  useAccountPrivacyStore,
-} from '../../stores/useAccountPrivacyStore';
-import {
-  computePrivacyPillStatus,
-  isSocksProxyUrl,
-  platformSupportsSocks5,
-  type TopbarPillState,
-} from '../../services/privacyStatusModel';
+import { usePrivacyOverview, usePrivacyOverviewStore } from '../../stores/usePrivacyOverviewStore';
+import { useReturnTaskStore } from '../../stores/useReturnTaskStore';
 import { SongsongMascot } from '../mascot/SongsongMascot';
-import { GUIDE_SEEN_KEY, SongsongGuideModal, type GuideMode } from '../guide/SongsongGuideModal';
+import {
+  getMascotPerchEnabled,
+  subscribeMascot,
+} from '../mascot/mascotStore';
+import type { MascotQuickActionId } from '../mascot/mascotContext';
+import { invoke } from '@tauri-apps/api/core';
+import { isTauriRuntime } from '../../services/privacyShieldService';
+import { requestOpenVaultAddModal } from '../../pages/SongsongAccountVaultPage';
 import { AmbientThemeSwitcher } from './AmbientThemeSwitcher';
 import './SongsongShell.css';
 
@@ -67,8 +77,6 @@ interface SongsongShellProps {
   page: Page;
   setPage: (page: Page) => void;
   onOpenLogViewer: () => void;
-  guideRequest?: GuideMode | null;
-  onGuideRequestHandled?: () => void;
   updateAction?: UpdateAction;
   updateRemindersEnabled?: boolean;
   onOpenUpdateModal?: () => void;
@@ -117,8 +125,6 @@ export function SongsongShell({
   page,
   setPage,
   onOpenLogViewer,
-  guideRequest,
-  onGuideRequestHandled,
   updateAction,
   updateRemindersEnabled = true,
   onOpenUpdateModal,
@@ -141,52 +147,42 @@ export function SongsongShell({
 
   const vaultAll = useVaultAccounts('all');
   const coverage = useExtensionCoverage();
-  const privacyProfiles = useAccountPrivacyStore((s) => s.profiles);
+  const { privacy, refresh: refreshPrivacy } = usePrivacyOverview(vaultAll.items);
 
   const [maximized, setMaximized] = useState(false);
+  const [perchEnabled, setPerchEnabled] = useState<boolean>(getMascotPerchEnabled);
+  const [perchMode, setPerchMode] = useState<'perched' | 'docked' | 'hidden'>(() =>
+    isTauriRuntime() ? 'hidden' : 'docked',
+  );
+  const [perchAnchorRight, setPerchAnchorRight] = useState<number>(250);
+  const perchSlotRef = useRef<HTMLSpanElement | null>(null);
   const [moreExpanded, setMoreExpanded] = useState(false);
   const [drawerQuery, setDrawerQuery] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [paletteIndex, setPaletteIndex] = useState(0);
-  const [privacyReport, setPrivacyReport] = useState<{
-    scanned: boolean;
-    backendConnected: boolean;
-    highRiskCount: number;
-    pendingCount: number;
-    partialCount: number;
-    unverifiedCount: number;
-    allRequiredVerified: boolean;
-  }>({
-    scanned: false,
-    backendConnected: false,
-    highRiskCount: 0,
-    pendingCount: 0,
-    partialCount: 0,
-    unverifiedCount: 0,
-    allRequiredVerified: false,
-  });
-  const [guideOpen, setGuideOpen] = useState(false);
-  const [guideMode, setGuideMode] = useState<GuideMode>('manual');
   const paletteInputRef = useRef<HTMLInputElement | null>(null);
+  const returnTask = useReturnTaskStore((s) => s.returnTask);
+  const clearReturnTask = useReturnTaskStore((s) => s.clearReturnTask);
 
-  // First-launch 3-step ELI5 onboarding modal.
+  // Principle 01 (Value First): never block first launch with an onboarding modal.
+  // Clear return-to-task bar automatically once the user arrives back at the target page.
   useEffect(() => {
-    try {
-      if (window.localStorage.getItem(GUIDE_SEEN_KEY) !== '1') {
-        setGuideMode('onboarding');
-        setGuideOpen(true);
-      }
-    } catch {}
-  }, []);
-
-  useEffect(() => {
-    if (guideRequest) {
-      setGuideMode(guideRequest);
-      setGuideOpen(true);
-      onGuideRequestHandled?.();
+    if (returnTask && page === returnTask.targetPage) {
+      clearReturnTask();
     }
-  }, [guideRequest, onGuideRequestHandled]);
+  }, [clearReturnTask, page, returnTask]);
+
+  // Listen for lightweight in-app navigation requests (e.g. from Privacy Shield "松松的数据" modal).
+  useEffect(() => {
+    const onNav = (e: Event) => {
+      const target = (e as CustomEvent<{ page?: Page }>).detail?.page;
+      if (target) setPage(target);
+    };
+    window.addEventListener('songsong-navigate', onNav);
+    return () => window.removeEventListener('songsong-navigate', onNav);
+  }, [setPage]);
+
 
   const accountPlatforms = useMemo<PlatformId[]>(
     () => MENU_VISIBLE_PLATFORM_IDS.filter((id) => id !== 'codex_api_service'),
@@ -212,27 +208,102 @@ export function SongsongShell({
   }, [isTreeSection, page, primaryAgents, section, setSelectedAgent]);
 
   useEffect(() => {
-    let active = true;
-    void scanPrivacyAudit()
-      .then((res) => {
-        if (!active) return;
-        const riskCount = res.dimensions.filter((d) => d.status === 'risk').length;
-        const pendingCount = res.telemetrySwitches.filter((s) => !s.hardened).length;
-        setPrivacyReport({
-          scanned: res.backendConnected,
-          backendConnected: res.backendConnected,
-          highRiskCount: riskCount,
-          pendingCount,
-          partialCount: 0,
-          unverifiedCount: res.backendConnected ? 1 : 0,
-          allRequiredVerified: false,
-        });
-      })
-      .catch(() => {});
+    return subscribeMascot((event) => {
+      if (event.type === 'perch') setPerchEnabled(event.enabled);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      setPerchMode(page === 'dashboard' ? 'hidden' : 'docked');
+      return;
+    }
+    const unlisten = subscribeTauriEvent<{ mode: 'perched' | 'docked' | 'hidden'; anchorRightPx: number }>(
+      'mascot-perch:mode',
+      (event) => {
+        if (!event.payload) return;
+        setPerchMode(event.payload.mode);
+        if (typeof event.payload.anchorRightPx === 'number') {
+          setPerchAnchorRight(event.payload.anchorRightPx);
+        }
+      },
+    );
     return () => {
-      active = false;
+      unlisten();
     };
   }, [page]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const suppressed = page === 'dashboard';
+    const syncSlot = () => {
+      const slot = perchSlotRef.current;
+      const rightInsetPx =
+        slot && !suppressed
+          ? Math.max(0, Math.round(window.innerWidth - slot.getBoundingClientRect().right))
+          : undefined;
+      void invoke<{ mode: 'perched' | 'docked' | 'hidden'; anchorRightPx: number }>(
+        'sync_mascot_perch',
+        { enabled: perchEnabled, suppressed, rightInsetPx },
+      )
+        .then((res) => {
+          if (!res) return;
+          setPerchMode(res.mode);
+          if (typeof res.anchorRightPx === 'number') {
+            setPerchAnchorRight(res.anchorRightPx);
+          }
+        })
+        .catch(() => {
+          setPerchMode(suppressed ? 'hidden' : 'docked');
+        });
+    };
+    const raf = window.requestAnimationFrame(syncSlot);
+    window.addEventListener('resize', syncSlot);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', syncSlot);
+    };
+  }, [page, perchEnabled, perchMode]);
+
+  const handleMascotQuickAction = (actionId: MascotQuickActionId) => {
+    switch (actionId) {
+      case 'check_text':
+        try {
+          sessionStorage.setItem('songsong.privacy_open_tab', 'redact');
+        } catch {}
+        setPage('privacy-shield');
+        break;
+      case 'open_leak_help':
+        setPage('privacy-shield');
+        break;
+      case 'open_accounts':
+        setPage('overview');
+        break;
+      case 'add_account':
+        requestOpenVaultAddModal();
+        setPage('overview');
+        break;
+      case 'open_privacy':
+        setPage('privacy-shield');
+        break;
+      case 'open_settings':
+        setPage('settings');
+        break;
+      case 'open_home':
+      case 'rescan':
+      default:
+        setPage('dashboard');
+        break;
+    }
+  };
+
+  useEffect(() => {
+    // 非首页启动时也使用相同的检查流程；首页和防护页已有自己的刷新入口。
+    const current = usePrivacyOverviewStore.getState();
+    if (page !== 'dashboard' && page !== 'privacy-shield' && !current.report && !current.checking) {
+      void refreshPrivacy().catch(() => {});
+    }
+  }, [page, refreshPrivacy]);
 
   useEffect(() => {
     if (!currentWindow) return;
@@ -321,31 +392,6 @@ export function SongsongShell({
     return map;
   }, [vaultAll.items]);
 
-  const allActiveAccountKeys = useMemo(() => {
-    const out: Array<{ key: string; label: string }> = [];
-    accountsByAgent.forEach((list, pid) => {
-      list.forEach((acc) => {
-        out.push({ key: makeAccountPrivacyKey(pid, acc.id), label: acc.label });
-      });
-    });
-    return out;
-  }, [accountsByAgent]);
-
-  const egressAudit = useMemo(
-    () => auditAccountEgressConsistency(privacyProfiles, allActiveAccountKeys),
-    [allActiveAccountKeys, privacyProfiles],
-  );
-
-  const unsupportedProxyCount = useMemo(() => {
-    let count = 0;
-    Object.values(privacyProfiles).forEach((p) => {
-      if (p.useCustomProxy && p.proxyUrl.trim() && !platformSupportsSocks5(p.platformId) && isSocksProxyUrl(p.proxyUrl)) {
-        count += 1;
-      }
-    });
-    return count;
-  }, [privacyProfiles]);
-
   const handleSelectTopAll = () => {
     setSelectedAgent('all');
     if (section === 'vault') setPage('overview');
@@ -370,28 +416,28 @@ export function SongsongShell({
     }
     if (section === 'insights') {
       return {
-        title: '刻画对象树',
-        allLabel: '全部对象',
+        title: '选择平台',
+        allLabel: '全部平台',
         allIcon: <Activity size={14} />,
       };
     }
     if (section === 'extensions') {
       return {
         title: '技能与 MCP',
-        allLabel: '全部 MCP 与技能',
+        allLabel: '全部技能和工具',
         allIcon: <Puzzle size={14} />,
       };
     }
     if (section === 'data') {
       return {
-        title: '全局 · 数据占用',
-        allLabel: '全部 Agent 数据',
+        title: '数据管理',
+        allLabel: '全部平台',
         allIcon: <HardDrive size={14} />,
       };
     }
     return {
-      title: `账号库 (${accountPlatforms.length})`,
-      allLabel: '账号总览',
+      title: `账号中心 (${accountPlatforms.length})`,
+      allLabel: '全部账号',
       allIcon: <LayoutGrid size={14} />,
     };
   }, [accountPlatforms.length, section]);
@@ -413,7 +459,7 @@ export function SongsongShell({
     },
     {
       id: 'overview',
-      label: '账号库',
+      label: '账号中心',
       page: 'overview',
       icon: <Users size={18} strokeWidth={1.8} />,
       active: section === 'vault',
@@ -467,41 +513,111 @@ export function SongsongShell({
     },
   ];
 
+  const renderSearchIcon = (kind: GlobalSearchIconKind, platformId?: PlatformId) => {
+    switch (kind) {
+      case 'home': return <Home size={14} />;
+      case 'users': return <Users size={14} />;
+      case 'shield': return <ShieldCheck size={14} />;
+      case 'activity': return <Activity size={14} />;
+      case 'puzzle': return <Puzzle size={14} />;
+      case 'hard-drive': return <HardDrive size={14} />;
+      case 'settings': return <Settings size={14} />;
+      case 'plus': return <Plus size={14} />;
+      case 'globe': return <Globe size={14} />;
+      case 'fingerprint': return <Fingerprint size={14} />;
+      case 'archive': return <Archive size={14} />;
+      case 'history': return <History size={14} />;
+      case 'flame': return <Flame size={14} />;
+      case 'download': return <Download size={14} />;
+      case 'log': return <ScrollText size={14} />;
+      case 'scan': return <ScanText size={14} />;
+      case 'account':
+      default:
+        return platformId ? renderPlatformIcon(platformId, 14) : <Users size={14} />;
+    }
+  };
+
+  const executeSearchAction = (action: GlobalSearchAction) => {
+    switch (action.kind) {
+      case 'open_add_account':
+        requestOpenVaultAddModal();
+        setSelectedAgent('all');
+        setPage('overview');
+        break;
+      case 'privacy_tab':
+        try {
+          window.sessionStorage.setItem('songsong.privacy_open_tab', action.tab);
+        } catch {}
+        window.dispatchEvent(new CustomEvent('songsong:privacy:set-tab', { detail: { tab: action.tab } }));
+        setPage('privacy-shield');
+        break;
+      case 'privacy_support_scope':
+        setPage('privacy-shield');
+        window.setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('privacy-open-support-scope'));
+        }, 60);
+        break;
+      case 'settings_focus':
+        try {
+          if (action.focus === 'recovery') {
+            window.sessionStorage.setItem('songsong.settings.recovery', '1');
+          } else {
+            window.sessionStorage.setItem('songsong.settings.focus', 'backup');
+          }
+        } catch {}
+        setPage('settings');
+        break;
+      case 'check_update':
+        window.dispatchEvent(new CustomEvent('update-check-requested', { detail: { source: 'manual' } }));
+        break;
+      case 'open_logs':
+        onOpenLogViewer();
+        break;
+      case 'account': {
+        const treeAgent: PlatformId =
+          action.platformId === 'antigravity_ide' ? 'antigravity' : action.platformId;
+        setSelectedAgent(treeAgent);
+        setPage(PLATFORM_PAGE_MAP[treeAgent] ?? 'overview');
+        break;
+      }
+      case 'page':
+        if (action.selectAgent) setSelectedAgent(action.selectAgent);
+        if (action.page.startsWith('pf:')) {
+          const pid = action.page.slice(3) as PlatformId;
+          setPage(PLATFORM_PAGE_MAP[pid] ?? 'overview');
+        } else {
+          setPage(action.page as Page);
+        }
+        break;
+    }
+  };
+
   const paletteItems = useMemo<PaletteItem[]>(() => {
-    const core: PaletteItem[] = [
-      { id: 'nav-dashboard', label: '工作台', group: '核心功能', hint: '首页一览', icon: <Home size={14} />, run: () => setPage('dashboard') },
-      { id: 'nav-overview', label: '账号库', group: '核心功能', hint: `${accountPlatforms.length} 平台`, icon: <Users size={14} />, run: () => { setSelectedAgent('all'); setPage('overview'); } },
-      { id: 'nav-privacy', label: '隐私防护', group: '核心功能', hint: '全局 + 分 Agent', icon: <ShieldCheck size={14} />, run: () => { setPage('privacy-shield'); } },
-      { id: 'nav-insights', label: '对象刻画中心', group: '核心功能', hint: '12 维多对象画像', icon: <Activity size={14} />, run: () => { setPage('usage-forecast'); } },
-      { id: 'nav-extensions', label: '技能与 MCP', group: '核心功能', hint: '全局 + 覆盖检查', icon: <Puzzle size={14} />, run: () => { setSelectedAgent('all'); setPage('extensions-hub'); } },
-      { id: 'nav-data-manager', label: '数据管理', group: '核心功能', hint: '全 Agent 占用与清理', icon: <HardDrive size={14} />, run: () => { setSelectedAgent('all'); setPage('data-manager'); } },
-      { id: 'nav-settings', label: '设置', group: '核心功能', icon: <Settings size={14} />, run: () => setPage('settings') },
-      { id: 'act-guide', label: '打开大白话使用指南', group: '快捷操作', icon: <HelpCircle size={14} />, run: () => { setGuideMode('manual'); setGuideOpen(true); } },
-      { id: 'act-check-update', label: '检查软件更新', group: '快捷操作', hint: '自动下载', icon: <Download size={14} />, run: () => { window.dispatchEvent(new CustomEvent('update-check-requested', { detail: { source: 'manual' } })); } },
-      { id: 'act-ambient', label: '切换下一天光时段', group: '快捷操作', hint: '四季昼夜', run: () => { cycleAmbientPreview(); } },
-      { id: 'act-logs', label: '打开运行日志', group: '快捷操作', icon: <ScrollText size={14} />, run: onOpenLogViewer },
-    ];
-    const platforms: PaletteItem[] = accountPlatforms.map((id) => ({
-      id: `pf-${id}`,
-      label: getPlatformLabel(id, t),
-      group: 'AI 平台',
-      hint: `${id} · ${getAgentVerification(id).pillLabel}`,
-      icon: renderPlatformIcon(id, 14),
-      run: () => {
-        setSelectedAgent(id);
-        setPage(PLATFORM_PAGE_MAP[id]);
-      },
+    const platformLabels: Partial<Record<PlatformId, string>> = {};
+    for (const id of accountPlatforms) {
+      platformLabels[id] = getPlatformLabel(id, t);
+    }
+    const catalog = buildGlobalSearchCatalog({
+      platformLabels,
+      accounts: vaultAll.items.map((acc) => ({
+        id: acc.id,
+        platformId: acc.platformId,
+        label: acc.label,
+        subLabel: acc.subLabel,
+        planBadge: acc.planBadge,
+        tags: acc.extras.tags,
+        active: acc.active,
+      })),
+    });
+    return searchGlobalCatalog(catalog, paletteQuery).map((entry) => ({
+      id: entry.id,
+      label: entry.label,
+      group: entry.group,
+      hint: entry.hint,
+      icon: renderSearchIcon(entry.iconKind, entry.platformId),
+      run: () => executeSearchAction(entry.action),
     }));
-    const all = [...core, ...platforms];
-    const q = paletteQuery.trim().toLowerCase();
-    if (!q) return all;
-    return all.filter(
-      (item) =>
-        item.label.toLowerCase().includes(q) ||
-        item.group.toLowerCase().includes(q) ||
-        (item.hint && item.hint.toLowerCase().includes(q)),
-    );
-  }, [accountPlatforms, onOpenLogViewer, paletteQuery, setPage, setSelectedAgent, t]);
+  }, [accountPlatforms, onOpenLogViewer, paletteQuery, setPage, setSelectedAgent, t, vaultAll.items]);
 
   const handlePaletteKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
@@ -572,6 +688,7 @@ export function SongsongShell({
     const active =
       selectedAgent === item.id &&
       (section !== 'vault' || page === item.targetPage || (item.id === 'claude_manager' && page === 'claude-cli'));
+    const verified = isAgentVerified(item.id);
     const childAccounts = section === 'privacy' ? (accountsByAgent.get(item.id) ?? []) : [];
     const isDragging = draggingId === item.id;
     const isInsertBefore = zone === 'primary' && dropZone === 'primary' && dropBeforeId === item.id && draggingId !== item.id;
@@ -601,11 +718,13 @@ export function SongsongShell({
             e.dataTransfer.setData('text/plain', item.id);
           }}
           onDragEnd={clearDragState}
-          className={`ss-drawer-item${active ? ' is-active' : ''}`}
+          className={`ss-drawer-item${active ? ' is-active' : ''}${verified ? '' : ' is-unverified'}`}
           title={
-            zone === 'primary'
-              ? '拖动排序，或拖到「更多平台」收起'
-              : '拖动到「主力 Agent」即可设为主力'
+            verified
+              ? zone === 'primary'
+                ? '拖动排序，或拖到「更多平台」收起'
+                : '拖到「常用平台」即可置顶'
+              : '未做过实测验证，暂不清楚实际表现与可用情况'
           }
           onClick={() => handleSelectAgent(item.id, item.targetPage)}
         >
@@ -614,7 +733,7 @@ export function SongsongShell({
           )}
           <span className="ss-drawer-item-icon">{renderPlatformIcon(item.id, 15)}</span>
           <span className="ss-drawer-item-label">{item.label}</span>
-          {section !== 'extensions' && section !== 'privacy' && (
+          {!verified && (
             <AgentVerificationBadge platformId={item.id} variant="compact" />
           )}
           {renderCoverageBadge(item.id)}
@@ -626,15 +745,11 @@ export function SongsongShell({
     );
   };
 
-  const pillState: TopbarPillState = computePrivacyPillStatus({
-    scanned: privacyReport.scanned || egressAudit.policyConflictCount > 0 || unsupportedProxyCount > 0,
-    backendConnected: privacyReport.backendConnected,
-    highRiskCount: privacyReport.highRiskCount + egressAudit.policyConflictCount + unsupportedProxyCount,
-    pendingCount: privacyReport.pendingCount,
-    partialCount: privacyReport.partialCount,
-    unverifiedCount: privacyReport.unverifiedCount,
-    allRequiredVerified: privacyReport.allRequiredVerified,
-  });
+  const pillState = {
+    label: privacy.scope === 'all' ? privacy.conclusion.pillLabel
+      : `${getPlatformLabel(privacy.scope, t)} · ${privacy.conclusion.pillLabel}`,
+    tone: privacy.conclusion.pillTone,
+  };
   const scoreState =
     pillState.tone === 'safe' ? 'safe' : pillState.tone === 'warning' ? 'warning' : pillState.tone === 'risk' ? 'risk' : undefined;
   const showOthers = filteredPlatforms.searching || moreExpanded;
@@ -662,7 +777,7 @@ export function SongsongShell({
             type="button"
             className="ss-brand-btn"
             onClick={() => setPage('dashboard')}
-            title="返回松松工作台"
+            title="返回 Privacy Cockpit"
           >
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path
@@ -679,7 +794,7 @@ export function SongsongShell({
               />
               <circle cx="9.6" cy="9.2" r="1.15" fill="currentColor" />
             </svg>
-            <span className="ss-brand-name">松松工作台</span>
+            <span className="ss-brand-name">Privacy Cockpit</span>
           </button>
 
           <span className="ss-tb-divider" aria-hidden="true" />
@@ -692,7 +807,7 @@ export function SongsongShell({
               setSelectedAgent('all');
               setPage('privacy-shield');
             }}
-            title="点击打开隐私防护中心"
+            title="打开隐私防护"
           >
             <span className="ss-score-dot" aria-hidden="true" />
             <span>{pillState.label}</span>
@@ -711,7 +826,7 @@ export function SongsongShell({
             aria-label="打开命令面板"
           >
             <Search size={13} aria-hidden="true" />
-            <span className="ss-cmd-placeholder">搜平台、功能或隐私项…</span>
+            <span className="ss-cmd-placeholder">搜功能、操作或设置…</span>
             <kbd className="ss-kbd">Ctrl K</kbd>
           </button>
         </div>
@@ -739,21 +854,16 @@ export function SongsongShell({
               <span>{updatePillLabel}</span>
             </button>
           )}
+          {page !== 'dashboard' && perchMode === 'perched' ? (
+            <span ref={perchSlotRef} className="ss-perch-slot" aria-hidden="true" />
+          ) : page !== 'dashboard' ? (
+            <SongsongMascot
+              variant="topbar"
+              page={page}
+              onQuickAction={handleMascotQuickAction}
+            />
+          ) : null}
           <AmbientThemeSwitcher />
-
-          <button
-            type="button"
-            className="ss-guide-tb-btn"
-            onClick={() => {
-              setGuideMode('manual');
-              setGuideOpen(true);
-            }}
-            title="一页式大白话使用指南"
-            aria-label="打开使用指南"
-          >
-            <HelpCircle size={13} aria-hidden="true" />
-            <span>指南</span>
-          </button>
 
           <div className="ss-win-controls" aria-label="窗口控制">
             <button
@@ -789,6 +899,14 @@ export function SongsongShell({
 
       {/* Main Body: Slim 6-item Rail + Shared 216px Agent Tree + Canvas */}
       <div className="ss-body">
+        {page !== 'dashboard' && perchMode === 'perched' && (
+          <SongsongMascot
+            variant="perch-popover"
+            page={page}
+            anchorRightPx={perchAnchorRight}
+            onQuickAction={handleMascotQuickAction}
+          />
+        )}
         <nav className="ss-rail" aria-label="主导航">
           <div className="ss-rail-top">
             {railItems.map((item) => (
@@ -809,7 +927,6 @@ export function SongsongShell({
           </div>
 
           <div className="ss-rail-bottom">
-            <SongsongMascot variant="rail" size={50} />
             <button
               type="button"
               className={`ss-rail-item${page === 'settings' ? ' is-active' : ''}`}
@@ -826,19 +943,17 @@ export function SongsongShell({
 
         {/* Zone 3: Shared 216px Agent Navigation Tree (pinned open on Agent workspaces) */}
         {isTreeSection && (
-          <aside className="ss-drawer" aria-label="Agent 导航树">
+          <aside className="ss-drawer" aria-label="选择平台">
             <div className="ss-drawer-head">
               <span className="ss-drawer-title">{drawerMeta.title}</span>
             </div>
 
             <div className="ss-drawer-search">
-              <Search size={12} className="ss-drawer-search-icon" aria-hidden="true" />
-              <input
-                type="text"
+              <SearchInput
                 value={drawerQuery}
-                onChange={(e) => setDrawerQuery(e.target.value)}
-                placeholder="筛选 Agent…"
-                aria-label="筛选 Agent"
+                onChange={setDrawerQuery}
+                placeholder="搜索平台"
+                ariaLabel="搜索平台"
               />
             </div>
 
@@ -869,11 +984,11 @@ export function SongsongShell({
                   onDrop={(e) => handleDropToPrimary(e)}
                 >
                   <div className="ss-drawer-group-label">
-                    主力 Agent ({filteredPlatforms.primary.length})
+                    常用平台 ({filteredPlatforms.primary.length})
                   </div>
                   {filteredPlatforms.primary.map((item) => renderPlatformNode(item, 'primary'))}
                   {filteredPlatforms.primary.length === 0 && !filteredPlatforms.searching && (
-                    <div className="ss-drop-empty">从下方拖入设为常用主力</div>
+                    <div className="ss-drop-empty">把常用平台拖到这里</div>
                   )}
                 </div>
               ) : null}
@@ -897,7 +1012,7 @@ export function SongsongShell({
                     type="button"
                     className="ss-drawer-fold-btn"
                     aria-expanded={showOthers}
-                    title="点击展开或收起；除三个主力外其余平台均为待社区验证状态，可拖入主力 Agent"
+                    title="展开更多平台。拖到「常用平台」即可置顶。"
                     onClick={() => setMoreExpanded((v) => !v)}
                   >
                     {showOthers ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
@@ -908,7 +1023,7 @@ export function SongsongShell({
               ) : null}
 
               {filteredPlatforms.primary.length === 0 && filteredPlatforms.others.length === 0 && (
-                <div className="ss-drawer-empty">未找到匹配 Agent</div>
+                <div className="ss-drawer-empty">没找到平台，请换个关键词</div>
               )}
 
               {section === 'privacy' && (
@@ -936,22 +1051,35 @@ export function SongsongShell({
         )}
 
         <main className="ss-main">
+          {returnTask && page !== returnTask.targetPage && (
+            <div className="ss-return-bar" role="region" aria-label="返回原任务">
+              <button
+                type="button"
+                className="dt-btn dt-btn-sm ss-return-btn"
+                onClick={() => {
+                  const target = returnTask.targetPage;
+                  clearReturnTask();
+                  setPage(target);
+                }}
+              >
+                ← 返回{returnTask.label}
+              </button>
+              {returnTask.contextHint && (
+                <span className="ss-return-hint">{returnTask.contextHint}</span>
+              )}
+              <button
+                type="button"
+                className="dt-btn-ghost dt-btn-icon ss-return-close"
+                aria-label="关闭返回提示"
+                onClick={clearReturnTask}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          )}
           <div className="main-wrapper ss-main-inner">{children}</div>
         </main>
       </div>
-
-      {/* ELI5 Onboarding & One-Page Visual Guide */}
-      <SongsongGuideModal
-        open={guideOpen}
-        mode={guideMode}
-        onClose={() => setGuideOpen(false)}
-        onNavigate={(target) => {
-          if (target === 'overview') {
-            setSelectedAgent('all');
-          }
-          setPage(target);
-        }}
-      />
 
       {/* Built-in Ctrl+K Command Palette */}
       {paletteOpen && (
@@ -961,7 +1089,7 @@ export function SongsongShell({
             if (e.target === e.currentTarget) setPaletteOpen(false);
           }}
         >
-          <div className="ss-palette" role="dialog" aria-label="快速跳转命令面板">
+          <div className="ss-palette" role="dialog" aria-label="快速跳转">
             <div className="ss-palette-input-row">
               <Search size={15} className="ss-palette-search-icon" aria-hidden="true" />
               <input
@@ -973,7 +1101,7 @@ export function SongsongShell({
                   setPaletteIndex(0);
                 }}
                 onKeyDown={handlePaletteKeyDown}
-                placeholder="输入平台名（如 Codex / Cursor）或功能…"
+                placeholder="搜功能、操作或设置（如 去敏 / 指纹 / 代理 / 预热 / 备份）…"
                 aria-label="命令搜索"
               />
               <button
@@ -988,27 +1116,33 @@ export function SongsongShell({
               {paletteItems.length === 0 ? (
                 <div className="ss-palette-empty">无匹配结果</div>
               ) : (
-                paletteItems.map((item, idx) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="option"
-                    aria-selected={idx === paletteIndex}
-                    className={`ss-palette-item${idx === paletteIndex ? ' is-selected' : ''}`}
-                    onMouseEnter={() => setPaletteIndex(idx)}
-                    onClick={() => {
-                      item.run();
-                      setPaletteOpen(false);
-                    }}
-                  >
-                    <span className="ss-palette-item-icon">{item.icon}</span>
-                    <span className="ss-palette-item-label">{item.label}</span>
-                    <span className="ss-palette-item-group">
-                      {item.hint ? `${item.hint} · ` : ''}
-                      {item.group}
-                    </span>
-                  </button>
-                ))
+                paletteItems.map((item, idx) => {
+                  const showGroupHead = idx === 0 || paletteItems[idx - 1].group !== item.group;
+                  return (
+                    <div key={item.id}>
+                      {showGroupHead && (
+                        <div className="ss-palette-group-head">{item.group}</div>
+                      )}
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={idx === paletteIndex}
+                        className={`ss-palette-item${idx === paletteIndex ? ' is-selected' : ''}`}
+                        onMouseEnter={() => setPaletteIndex(idx)}
+                        onClick={() => {
+                          item.run();
+                          setPaletteOpen(false);
+                        }}
+                      >
+                        <span className="ss-palette-item-icon">{item.icon}</span>
+                        <span className="ss-palette-item-label">{item.label}</span>
+                        {item.hint && (
+                          <span className="ss-palette-item-group">{item.hint}</span>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>

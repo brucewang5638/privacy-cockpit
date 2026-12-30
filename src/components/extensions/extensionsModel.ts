@@ -692,7 +692,7 @@ function computeStatusInfo(params: {
       needsAttention: true,
       reason: '未检测到对应的本机命令行程序，无法启动该服务',
       nextActionLabel: '查看安装步骤',
-      evidenceNote: '由松松本机环境检查发现，尚未探测目标工具加载结果',
+      evidenceNote: '已在本机找到，尚未确认软件是否加载',
     };
   }
 
@@ -706,7 +706,7 @@ function computeStatusInfo(params: {
       label: '需要重载',
       tone: 'warn',
       needsAttention: true,
-      reason: '配置已写入，但自动通知客户端刷新失败，需要手动重启或重载',
+      reason: '设置已保存。刷新失败，请重启对应软件',
       nextActionLabel: '查看重载方法',
       evidenceNote: `自动刷新结果：${reloadFailedTarget.displayName} 未确认刷新`,
     };
@@ -729,9 +729,9 @@ function computeStatusInfo(params: {
           label: '已配置 · 需确认授权',
           tone: 'info',
           needsAttention: false,
-          reason: '该联网服务可能需要令牌或登录授权后才能读取数据',
-          nextActionLabel: isScopedAgent ? '看用法' : '添加到其他工具',
-          evidenceNote: '已读取本机配置文件；目标 AI 是否已授权并加载需在客户端内确认',
+          reason: '这个服务可能需要登录或填写令牌',
+          nextActionLabel: isScopedAgent ? '看用法' : '同步到其他工具',
+          evidenceNote: '已读到设置。请在软件中确认是否授权并加载',
         };
       }
       return {
@@ -739,8 +739,8 @@ function computeStatusInfo(params: {
         label: '已配置 · 未验证',
         tone: 'info',
         needsAttention: false,
-        nextActionLabel: isScopedAgent ? '看用法' : '添加到其他工具',
-        evidenceNote: '已读取本机配置文件；尚未探测服务连接或目标 AI 加载结果',
+        nextActionLabel: isScopedAgent ? '看用法' : '同步到其他工具',
+        evidenceNote: '已读到设置，还没检查连接或加载情况',
       };
     }
 
@@ -750,8 +750,8 @@ function computeStatusInfo(params: {
         label: '已安装 · 共享',
         tone: 'safe',
         needsAttention: false,
-        nextActionLabel: isScopedAgent ? '看用法' : '添加到其他工具',
-        evidenceNote: '已通过共享目录找到技能文件；是否在实际对话中使用需在目标 AI 内确认',
+        nextActionLabel: isScopedAgent ? '看用法' : '同步到其他工具',
+        evidenceNote: '共享目录中有这个技能。请在软件里确认是否使用',
       };
     }
 
@@ -760,8 +760,8 @@ function computeStatusInfo(params: {
       label: '已安装',
       tone: 'safe',
       needsAttention: false,
-      nextActionLabel: isScopedAgent ? '看用法' : '添加到其他工具',
-      evidenceNote: '已在本机目录找到技能文件；是否实际采用需在目标 AI 内确认',
+      nextActionLabel: isScopedAgent ? '看用法' : '同步到其他工具',
+      evidenceNote: '本机有这个技能。请在软件里确认是否使用',
     };
   }
 
@@ -1425,7 +1425,7 @@ export function buildCapabilityTransferPlan(params: {
       const authHint =
         isMcp && resolvedCleanSpec && (strippedKeys.length > 0 || mcpLikelyNeedsAuth(resolvedCleanSpec, item.mcpPreview))
           ? strippedKeys.length > 0
-            ? `已自动剥离密钥（${strippedKeys.join('、')}），添加后请在 ${label} 内重新配置授权`
+            ? `已去掉密钥（${strippedKeys.join('、')}）。请在 ${label} 中重新授权`
             : `联网服务需要另行授权，添加后请在 ${label} 内确认`
           : undefined;
 

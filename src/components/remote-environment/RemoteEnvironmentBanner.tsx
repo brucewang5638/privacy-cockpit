@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -67,7 +68,7 @@ export function RemoteEnvironmentBanner({
     // An IPC failure clears the loading flag. That is not a new probe request.
     let active = true;
     void probeAgent(activeEnvironmentId, agent).catch((err) => {
-      if (active) setActionMessage({ kind: 'error', text: String(err) });
+      if (active) setActionMessage({ kind: 'error', text: displayError(err) });
     });
     return () => { active = false; };
   }, [activeEnvironmentId, target, agent, needsProbe, probeAgent]);
@@ -93,7 +94,7 @@ export function RemoteEnvironmentBanner({
     try {
       await probeAgent(activeEnv.id, agent);
     } catch (err) {
-      if (request === actionRequest.current) setActionMessage({ kind: 'error', text: String(err) });
+      if (request === actionRequest.current) setActionMessage({ kind: 'error', text: displayError(err) });
     }
   };
 
@@ -112,7 +113,7 @@ export function RemoteEnvironmentBanner({
         }),
       });
     } catch (err) {
-      if (request === actionRequest.current) setActionMessage({ kind: 'error', text: String(err) });
+      if (request === actionRequest.current) setActionMessage({ kind: 'error', text: displayError(err) });
     }
   };
 

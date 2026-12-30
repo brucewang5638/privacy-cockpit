@@ -421,6 +421,7 @@ export interface PrivacyChangePlan {
   planId: string;
   createdAt: number;
   scope: string;
+  accountId?: string | null;
   workspacePath?: string | null;
   hookMode: string;
   requestedActions: string[];
@@ -467,6 +468,12 @@ export interface BackupRetentionSummary {
   expiredCount: number;
 }
 
+export interface BackupCleanupResult {
+  removedCount: number;
+  failedCount: number;
+  failedPaths: string[];
+}
+
 export interface HookSelfTestResult {
   blocked: boolean;
   timedOut: boolean;
@@ -492,6 +499,8 @@ export interface FileProtectionVerifyReport {
   codexIgnorePresent: boolean;
   scannedDirCount?: number;
   unreadableEntries?: number;
+  truncated?: boolean;
+  depthLimited?: boolean;
   toolScopeNote: string;
   files: SensitiveFileCoverageItem[];
 }
@@ -558,6 +567,7 @@ export async function buildChangePlan(params: {
   actions: string[];
   workspacePath?: string;
   mode?: 'standard' | 'enhanced';
+  accountId?: string | null;
 }): Promise<PrivacyChangePlan> {
   if (!isTauriRuntime()) {
     throw new Error('当前为浏览器预览模式，请在桌面端生成改动预览计划。');
@@ -567,6 +577,7 @@ export async function buildChangePlan(params: {
     actions: params.actions,
     workspacePath: params.workspacePath?.trim() || null,
     mode: params.mode ?? 'standard',
+    accountId: params.accountId ?? null,
   });
 }
 
@@ -575,6 +586,8 @@ export async function applyChangePlan(params: {
   expectedScope: string;
   selectedTargetIds: string[];
   retentionDays?: number;
+  expectedAccountId?: string | null;
+  expectedWorkspacePath?: string | null;
 }): Promise<PrivacyOperationRecord> {
   if (!isTauriRuntime()) {
     throw new Error('当前为浏览器预览模式，请在桌面端应用配置改动。');
@@ -584,6 +597,8 @@ export async function applyChangePlan(params: {
     expectedScope: params.expectedScope,
     selectedTargetIds: params.selectedTargetIds,
     retentionDays: params.retentionDays ?? 30,
+    expectedAccountId: params.expectedAccountId ?? null,
+    expectedWorkspacePath: params.expectedWorkspacePath ?? null,
   });
 }
 
@@ -614,9 +629,9 @@ export async function getBackupSummary(retentionDays = 30): Promise<BackupRetent
   return invoke<BackupRetentionSummary>('privacy_get_backup_summary', { retentionDays });
 }
 
-export async function cleanupBackups(expiredOnly = true): Promise<number> {
-  if (!isTauriRuntime()) return 0;
-  return invoke<number>('privacy_cleanup_backups', { expiredOnly });
+export async function cleanupBackups(expiredOnly = true): Promise<BackupCleanupResult> {
+  if (!isTauriRuntime()) return { removedCount: 0, failedCount: 0, failedPaths: [] };
+  return invoke<BackupCleanupResult>('privacy_cleanup_backups', { expiredOnly });
 }
 
 export async function inspectHookHealth(baselineScriptSha256?: string): Promise<HookHealthReport | null> {
@@ -790,7 +805,7 @@ export async function inspectHostProxyEnv(): Promise<HostProxyConflictReport> {
 
 export async function getTunBypassConfig(): Promise<TunBypassConfig> {
   if (!isTauriRuntime()) {
-    return { enabled: true, interfaceName: null, updatedAt: 0 };
+    return { enabled: false, interfaceName: null, updatedAt: 0 };
   }
   return invoke<TunBypassConfig>('privacy_get_tun_bypass_config');
 }
@@ -903,6 +918,7 @@ export interface FingerprintProfileView {
   devDeviceIdMasked: string;
   sqmIdMasked: string;
   appliedTargets: string[];
+  matchesLocalConfig?: boolean;
   createdAt: number;
   updatedAt: number;
   lastAppliedAt?: number | null;

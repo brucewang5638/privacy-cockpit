@@ -10,7 +10,7 @@ body:has(.pelican-floating) .log-viewer-bounds { bottom: 76px; }
 body:has(.silent-update-toast) .log-viewer-bounds { bottom: 116px; }
 
 .log-viewer-window {
-  --ws-control: 32px;
+  --ws-control: var(--dt-control-height);
   --compact-select-height: var(--ws-control);
   position: absolute;
   container: log-viewer / size;
@@ -24,10 +24,10 @@ body:has(.silent-update-toast) .log-viewer-bounds { bottom: 116px; }
   max-height: 100%;
   color: var(--text-primary);
   background: var(--bg-surface);
-  border: 1px solid var(--ws-edge);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
-  font-size: 13px;
+  border: 1px solid var(--dt-border-strong);
+  border-radius: var(--dt-dialog-radius);
+  box-shadow: var(--dt-shadow-lg);
+  font-size: var(--dt-control-font);
   line-height: 1.5;
 }
 
@@ -59,7 +59,7 @@ body:has(.silent-update-toast) .log-viewer-bounds { bottom: 116px; }
   color: var(--ws-quiet);
   cursor: grab;
   touch-action: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--dt-control-radius);
 }
 
 .log-viewer-handle:active { cursor: grabbing; }
@@ -98,10 +98,12 @@ body:has(.silent-update-toast) .log-viewer-bounds { bottom: 116px; }
 }
 
 .log-viewer-window .workspace-plain-btn {
-  padding-inline: 8px;
+  min-height: var(--dt-control-height);
+  padding-inline: 12px;
   gap: 6px;
-  font-size: 12px;
-  font-weight: 550;
+  border-radius: var(--dt-control-radius);
+  font-size: var(--dt-control-font);
+  font-weight: 500;
 }
 
 .log-viewer-follow.workspace-plain-btn {
@@ -134,9 +136,9 @@ body:has(.silent-update-toast) .log-viewer-bounds { bottom: 116px; }
 .log-viewer-search,
 .log-viewer-line-limit {
   height: var(--ws-control);
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  background: var(--dt-surface-alt);
+  border: 1px solid var(--dt-border-strong);
+  border-radius: var(--dt-control-radius);
   padding-inline: 8px;
   gap: 6px;
   color: var(--ws-quiet);

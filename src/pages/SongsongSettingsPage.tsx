@@ -1,11 +1,52 @@
-import { useEffect, useRef, useState } from 'react';
+import { displayError } from '../utils/displayError';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { SettingsRecovery } from '../components/privacy/SettingsRecovery';
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
-import { BookOpen, Download, RefreshCw, ScrollText, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
+import { Download, FolderOpen, RefreshCw, ScrollText, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import type { UpdateAction } from '../types/updater';
 import { changeLanguage, getCurrentLanguage } from '../i18n';
-import { getMascotQuiet, setMascotQuiet } from '../components/mascot/mascotStore';
-import { getGlobalProxyConfig, isTauriRuntime } from '../services/privacyShieldService';
+import {
+  OAUTH_BROWSER_MODE_CHANGED_EVENT,
+  getGlobalOAuthBrowserMode,
+  setGlobalOAuthBrowserMode,
+  type OAuthBrowserMode,
+} from '../services/vault/vaultOAuthService';
+import {
+  getMascotPerchEnabled,
+  getMascotQuiet,
+  setMascotPerchEnabled,
+  setMascotQuiet,
+} from '../components/mascot/mascotStore';
+import {
+  AUTO_WARMUP_CHANGED_EVENT,
+  getAutoWarmupEnabled,
+  getLastAutoWarmupRun,
+  setAutoWarmupEnabled,
+} from '../services/vault/vaultAutoWarmupService';
+import {
+  exportFullEnvironmentBackup,
+  importFullEnvironmentBackup,
+  inspectFullEnvironmentBackup,
+  type FullEnvironmentBackupPreview,
+} from '../services/fullEnvironmentBackupService';
+import { isTauriRuntime } from '../services/privacyShieldService';
+import {
+  cleanSelfAppTargets,
+  clearAcpCache,
+  deleteOrphanInstances,
+  formatBytes,
+  getDataDirectorySettings,
+  openAgentDataPath,
+  openSelfDataFolder,
+  scanAcpCache,
+  scanOrphanInstances,
+  scanSelfAppStorage,
+  setDataDirectory,
+  type AgentStorageEntry,
+  type DataDirectorySettings,
+} from '../services/dataManagerService';
 import {
   inspectLocalStorageUsage,
   useSelfPrivacyStore,
@@ -16,7 +57,6 @@ import { Eli5Tip } from '../components/common/Eli5Tip';
 import './SongsongSettingsPage.css';
 
 interface SongsongSettingsPageProps {
-  onOpenGuide: () => void;
   onOpenLogViewer: () => void;
   updateAction?: UpdateAction;
   onOpenUpdateModal?: () => void;
@@ -64,16 +104,59 @@ const PATH_FIELDS: Array<{ key: keyof GeneralPathsConfig; label: string; placeho
 ];
 
 export function SongsongSettingsPage({
-  onOpenGuide,
   onOpenLogViewer,
   updateAction,
   onOpenUpdateModal,
 }: SongsongSettingsPageProps) {
+  const [recovery, setRecovery] = useState(() => sessionStorage.getItem('songsong.settings.recovery') === '1');
+  useEffect(() => { sessionStorage.removeItem('songsong.settings.recovery'); }, []);
+  const [autoWarmupOn, setAutoWarmupOn] = useState<boolean>(getAutoWarmupEnabled);
+  const [lastWarmupRun, setLastWarmupRun] = useState(() => getLastAutoWarmupRun());
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [pendingImport, setPendingImport] = useState<{
+    json: string;
+    fileName: string;
+    preview: FullEnvironmentBackupPreview;
+  } | null>(null);
+  useEffect(() => {
+    const syncWarmup = () => {
+      setAutoWarmupOn(getAutoWarmupEnabled());
+      setLastWarmupRun(getLastAutoWarmupRun());
+    };
+    window.addEventListener(AUTO_WARMUP_CHANGED_EVENT, syncWarmup);
+    return () => window.removeEventListener(AUTO_WARMUP_CHANGED_EVENT, syncWarmup);
+  }, []);
+  useEffect(() => {
+    try {
+      if (window.sessionStorage.getItem('songsong.settings.focus') === 'backup') {
+        window.sessionStorage.removeItem('songsong.settings.focus');
+        setRecovery(false);
+        window.setTimeout(() => {
+          document.getElementById('settings-full-backup-section')?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'start',
+          });
+        }, 80);
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
   const [config, setConfig] = useState<GeneralPathsConfig>(DEFAULT_PATHS);
   const [lang, setLang] = useState<'zh-cn' | 'en'>(() =>
     getCurrentLanguage().startsWith('zh') ? 'zh-cn' : 'en',
   );
   const [quiet, setQuiet] = useState<boolean>(getMascotQuiet);
+  const [perchEnabled, setPerchEnabled] = useState<boolean>(getMascotPerchEnabled);
+  const [oauthBrowserMode, setOauthBrowserMode] = useState<OAuthBrowserMode>(() =>
+    getGlobalOAuthBrowserMode(),
+  );
+
+  useEffect(() => {
+    const sync = () => setOauthBrowserMode(getGlobalOAuthBrowserMode());
+    window.addEventListener(OAUTH_BROWSER_MODE_CHANGED_EVENT, sync);
+    return () => window.removeEventListener(OAUTH_BROWSER_MODE_CHANGED_EVENT, sync);
+  }, []);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [appVersion, setAppVersion] = useState('0.1.0');
@@ -97,6 +180,167 @@ export function SongsongSettingsPage({
   const addEvent = usePrivacyAuditStore((s) => s.addEvent);
   const localAnalyticsUnlocked = basicUsageStatsEnabled && localSemanticAnalysisEnabled;
   const [storageInfo, setStorageInfo] = useState(inspectLocalStorageUsage);
+  const inTauri = isTauriRuntime();
+
+  // Privacy Cockpit (self) data directory, disk usage, and maintenance state
+  const [dataDirSettings, setDataDirSettings] = useState<DataDirectorySettings | null>(null);
+  const [dataDirBusy, setDataDirBusy] = useState(false);
+  const [selfStorage, setSelfStorage] = useState<AgentStorageEntry | null>(null);
+  const [selfStorageLoading, setSelfStorageLoading] = useState(false);
+  const [selfCleaning, setSelfCleaning] = useState(false);
+  const [confirmSelfClean, setConfirmSelfClean] = useState(false);
+  const [orphanInfo, setOrphanInfo] = useState<{ count: number; bytes: number; paths: string[] } | null>(null);
+  const [acpInfo, setAcpInfo] = useState<{ previewId: string; bytes: number } | null>(null);
+  const [specialBusy, setSpecialBusy] = useState(false);
+
+  const loadSelfStorage = useCallback(async () => {
+    if (!inTauri) return;
+    setSelfStorageLoading(true);
+    try {
+      const entry = await scanSelfAppStorage();
+      setSelfStorage(entry);
+    } catch (err) {
+      setNotice({ text: `扫描自身占用失败：${displayError(err)}`, error: true });
+    } finally {
+      setSelfStorageLoading(false);
+    }
+  }, [inTauri]);
+
+  useEffect(() => {
+    if (!inTauri) return;
+    void getDataDirectorySettings()
+      .then((res) => {
+        if (res) setDataDirSettings(res);
+      })
+      .catch(() => {});
+    void loadSelfStorage();
+  }, [inTauri, loadSelfStorage]);
+
+  const handleOpenSelfDir = async () => {
+    try {
+      await openSelfDataFolder();
+    } catch (err) {
+      setNotice({ text: `无法打开目录：${displayError(err)}`, error: true });
+    }
+  };
+
+  const handleOpenPath = async (targetPath: string) => {
+    try {
+      await openAgentDataPath(targetPath);
+    } catch (err) {
+      setNotice({ text: `无法打开目录：${displayError(err)}`, error: true });
+    }
+  };
+
+  const handleChangeDataDir = async () => {
+    setDataDirBusy(true);
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: '选择隐私工作台数据目录',
+      });
+      if (!picked || Array.isArray(picked)) return;
+      const updated = await setDataDirectory(picked);
+      setDataDirSettings(updated);
+      setNotice({
+        text: updated.restartRequired
+          ? '重启后使用新目录，原数据留在原处。'
+          : '数据目录已保存。',
+      });
+    } catch (err) {
+      setNotice({ text: `更改数据目录失败：${displayError(err)}`, error: true });
+    } finally {
+      setDataDirBusy(false);
+    }
+  };
+
+  const handleResetDataDir = async () => {
+    setDataDirBusy(true);
+    try {
+      const updated = await setDataDirectory(null);
+      setDataDirSettings(updated);
+      setNotice({
+        text: updated.restartRequired
+          ? '重启后恢复默认数据目录。'
+          : '已恢复默认数据目录。',
+      });
+    } catch (err) {
+      setNotice({ text: `恢复默认目录失败：${displayError(err)}`, error: true });
+    } finally {
+      setDataDirBusy(false);
+    }
+  };
+
+  const selfSafeTargets = (selfStorage?.cleanableTargets ?? []).filter((t) => t.safeByDefault);
+  const selfSafeBytes = selfSafeTargets.reduce((sum, t) => sum + t.bytes, 0);
+
+  const handleCleanSelfCache = async () => {
+    if (selfSafeTargets.length === 0) return;
+    setSelfCleaning(true);
+    try {
+      const report = await cleanSelfAppTargets(selfSafeTargets.map((t) => t.id));
+      setConfirmSelfClean(false);
+      setNotice({
+        text: `已将 ${report.deletedFiles} 个缓存文件移入回收站（共 ${formatBytes(report.freedBytes)}${
+          report.skippedLocked > 0 ? `，跳过 ${report.skippedLocked} 个正在使用或受保护的文件` : ''
+        }）。`,
+      });
+      addEvent({
+        module: 'self',
+        action: '清理隐私工作台自身缓存',
+        resultStatus: 'configured',
+        summary: `已将 ${report.deletedFiles} 个文件（${formatBytes(report.freedBytes)}）移入回收站。`,
+      });
+      await loadSelfStorage();
+    } catch (err) {
+      setNotice({ text: `清理缓存失败：${displayError(err)}`, error: true });
+    } finally {
+      setSelfCleaning(false);
+    }
+  };
+
+  const handleScanSpecial = async (kind: 'orphan' | 'acp') => {
+    setSpecialBusy(true);
+    try {
+      if (kind === 'orphan') {
+        const res = await scanOrphanInstances();
+        const dirs = res?.dirs ?? [];
+        setOrphanInfo({
+          count: dirs.length,
+          bytes: res?.totalBytes ?? dirs.reduce((s, d) => s + (d.bytes ?? 0), 0),
+          paths: dirs.map((d) => d.path),
+        });
+      } else {
+        const res = await scanAcpCache();
+        setAcpInfo({ previewId: res?.previewId ?? '', bytes: res?.totalBytes ?? 0 });
+      }
+    } catch (err) {
+      setNotice({ text: `扫描失败：${displayError(err)}`, error: true });
+    } finally {
+      setSpecialBusy(false);
+    }
+  };
+
+  const handleCleanSpecial = async (kind: 'orphan' | 'acp') => {
+    setSpecialBusy(true);
+    try {
+      if (kind === 'orphan' && orphanInfo?.paths.length) {
+        await deleteOrphanInstances(orphanInfo.paths);
+        setOrphanInfo(null);
+        setNotice({ text: '已清理孤儿实例目录。' });
+      } else if (kind === 'acp' && acpInfo?.previewId) {
+        await clearAcpCache(acpInfo.previewId, false);
+        setAcpInfo(null);
+        setNotice({ text: '已清理 ACP 代理缓存。' });
+      }
+      await loadSelfStorage();
+    } catch (err) {
+      setNotice({ text: `清理失败：${displayError(err)}`, error: true });
+    } finally {
+      setSpecialBusy(false);
+    }
+  };
 
   const handleExportPrivacyPrefs = () => {
     const json = exportPrivacySettingsJson();
@@ -111,9 +355,9 @@ export function SongsongSettingsPage({
       module: 'self',
       action: '导出隐私偏好配置',
       resultStatus: 'configured',
-      summary: '仅导出偏好开关，不含任何密钥或原文。',
+      summary: '只导出偏好设置，不含密钥或对话。',
     });
-    setNotice({ text: '已导出隐私偏好配置（不含密钥或聊天原文）。' });
+    setNotice({ text: '已导出隐私设置，不含密钥或对话。' });
   };
 
   const handleClearProfilingCache = () => {
@@ -213,7 +457,7 @@ export function SongsongSettingsPage({
         );
       }
     } catch (err) {
-      setNotice({ text: `更新设置保存失败：${String(err)}`, error: true });
+      setNotice({ text: `更新设置保存失败：${displayError(err)}`, error: true });
     } finally {
       setUpdateSaving(false);
     }
@@ -253,7 +497,7 @@ export function SongsongSettingsPage({
       }
       setNotice({ text: '软件路径已保存。' });
     } catch (err) {
-      setNotice({ text: `保存失败：${String(err)}`, error: true });
+      setNotice({ text: `保存失败：${displayError(err)}`, error: true });
     } finally {
       setSaving(false);
     }
@@ -269,7 +513,18 @@ export function SongsongSettingsPage({
     const next = !quiet;
     setQuiet(next);
     setMascotQuiet(next);
-    setNotice({ text: next ? '松松已进入安静模式（只响应点击与操作反馈）。' : '松松已恢复轻量互动。' });
+    setNotice({ text: next ? '已开启安静模式。点击或操作时仍有回应。' : '操作完成后会显示提示。' });
+  };
+
+  const handleTogglePerch = () => {
+    const next = !perchEnabled;
+    setPerchEnabled(next);
+    setMascotPerchEnabled(next);
+    setNotice({
+      text: next
+        ? '已开启外沿伴随：常规窗口下松松趴在顶部外框，最大化时自动收进顶栏。'
+        : '已将松松收进顶栏显示。',
+    });
   };
 
   const handleToggleLocalAnalytics = async () => {
@@ -284,7 +539,7 @@ export function SongsongSettingsPage({
       });
       setNotice({
         text: !next
-          ? `保存失败，本次会话已先为你强制暂停本地统计：${res.error ?? '未知错误'}`
+          ? `保存失败，已暂停本次使用的统计。${res.error ?? '未知错误'}`
           : `开启失败，已保持关闭：${res.error ?? '未知错误'}`,
         error: true,
       });
@@ -292,50 +547,58 @@ export function SongsongSettingsPage({
     }
     addEvent({
       module: 'self',
-      action: next ? '一键解锁对象刻画（开启本地统计与分析）' : '关闭本地统计与分析',
+      action: next ? '开启本机统计' : '关闭本地统计与分析',
       resultStatus: 'configured',
-      summary: next ? '已仅在本机开启统计与语义分析，不上传云端。' : '已立即停止所有本地采集与分析。',
+      summary: next ? '已开启本机统计和分析，数据不会上传。' : '已停止本机统计和分析。',
     });
     setNotice({
-      text: next ? '已开启本地统计与分析，「对象刻画」已完全解锁。' : '已关闭本地统计与分析，停止所有读取。',
+      text: next ? '已开启统计。到「对象刻画」查看结果。' : '已关闭统计，停止读取记录。',
+    });
+  };
+
+  const handleToggleAutoWarmup = () => {
+    const next = !autoWarmupOn;
+    setAutoWarmupEnabled(next);
+    setAutoWarmupOn(next);
+    setNotice({
+      text: next
+        ? '已开启自动预热：后台监看 5h/7天 额度重置或未启动周期，自动发送随机短问题触发计时。'
+        : '已关闭后台自动预热。',
     });
   };
 
   const handleExportConfig = async () => {
+    setBackupBusy(true);
     try {
-      const proxy = await getGlobalProxyConfig().catch(() => null);
-      let ambient: unknown = null;
-      try {
-        const raw = window.localStorage.getItem('songsong.ambient.v1');
-        if (raw) ambient = JSON.parse(raw);
-      } catch {}
-      const payload = {
-        app: '松松工作台',
-        exportedAt: new Date().toISOString(),
-        language: lang,
-        mascotQuiet: quiet,
-        ambient,
-        paths: {
-          codex_app_path: config.codex_app_path,
-          claude_app_path: config.claude_app_path,
-          cursor_app_path: config.cursor_app_path,
-          antigravity_app_path: config.antigravity_app_path,
-          windsurf_app_path: config.windsurf_app_path,
-        },
-        proxy,
-      };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `songsong-config-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      setNotice({ text: '已导出 JSON 配置文件。' });
+      const result = await exportFullEnvironmentBackup();
+      if (isTauriRuntime()) {
+        const filePath = await saveDialog({
+          defaultPath: result.filename,
+          filters: [{ name: 'JSON', extensions: ['json'] }],
+        });
+        if (!filePath) return;
+        await invoke('save_text_file', { path: filePath, content: result.json });
+        setNotice({
+          text: `已导出全部配置与 ${result.accountCount} 个账号（覆盖 ${result.platformCount} 个平台）。已保存至：${filePath}。请妥善保管（含登录凭据）。`,
+        });
+      } else {
+        const blob = new Blob([result.json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = result.filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        setNotice({
+          text: `已导出全部配置与 ${result.accountCount} 个账号（覆盖 ${result.platformCount} 个平台）。`,
+        });
+      }
     } catch (err) {
-      setNotice({ text: `导出失败：${String(err)}`, error: true });
+      setNotice({ text: `导出失败：${displayError(err)}`, error: true });
+    } finally {
+      setBackupBusy(false);
     }
   };
 
@@ -345,25 +608,30 @@ export function SongsongSettingsPage({
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as {
-        language?: string;
-        mascotQuiet?: boolean;
-        paths?: Partial<GeneralPathsConfig>;
-      };
-      if (parsed.paths && typeof parsed.paths === 'object') {
-        setConfig((prev) => ({ ...prev, ...parsed.paths }));
-      }
-      if (typeof parsed.mascotQuiet === 'boolean') {
-        setQuiet(parsed.mascotQuiet);
-        setMascotQuiet(parsed.mascotQuiet);
-      }
-      if (parsed.language === 'zh-cn' || parsed.language === 'en') {
-        setLang(parsed.language);
-        await changeLanguage(parsed.language);
-      }
-      setNotice({ text: '配置已导入并生效。' });
-    } catch {
-      setNotice({ text: '导入失败：请确认是有效的 JSON 配置文件。', error: true });
+      const preview = inspectFullEnvironmentBackup(text);
+      setPendingImport({ json: text, fileName: file.name, preview });
+    } catch (err) {
+      setPendingImport(null);
+      setNotice({ text: `无法读取备份：${displayError(err)}`, error: true });
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!pendingImport) return;
+    setBackupBusy(true);
+    try {
+      const result = await importFullEnvironmentBackup(pendingImport.json);
+      setPendingImport(null);
+      setNotice({
+        text: `已恢复 ${result.importedAccountCount} 个账号` +
+          (result.restoredConfig ? '与全部应用配置' : '') +
+          (result.restoredPrivacyExtras ? '（含网络出口、指纹开关、自动预热与界面偏好）' : '') +
+          '。各 AI 客户端的聊天上下文与会话不受影响。',
+      });
+    } catch (err) {
+      setNotice({ text: `导入失败：${displayError(err)}`, error: true });
+    } finally {
+      setBackupBusy(false);
     }
   };
 
@@ -372,15 +640,16 @@ export function SongsongSettingsPage({
       <header className="dt-toolbar">
         <div className="dt-toolbar-left">
           <h1 className="dt-toolbar-title">设置</h1>
-          <Eli5Tip text="已砍掉多余的外观、WebSocket 和同步项：外观直接点右上角「四季 · 昼夜」切换，代理只在「隐私防护」填一个地址。" />
+          <Eli5Tip text="点右上角的主题按钮更换外观。代理地址在「隐私防护」里设置。" />
         </div>
-        <div className="dt-toolbar-right">
-          <button type="button" className="dt-btn" onClick={onOpenGuide}>
-            <BookOpen size={13} />
-            <span>查看使用指南</span>
-          </button>
+        <div className="dt-segmented" role="group" aria-label="设置分类">
+          <button type="button" className={'dt-seg-btn' + (!recovery ? ' is-active' : '')}
+            aria-pressed={!recovery} onClick={() => setRecovery(false)}>常规</button>
+          <button type="button" className={'dt-seg-btn' + (recovery ? ' is-active' : '')}
+            aria-pressed={recovery} onClick={() => setRecovery(true)}>备份与恢复</button>
         </div>
       </header>
+      {recovery ? <SettingsRecovery retentionDays={retentionDays} /> : (
 
       <div className="dt-body">
         {notice && (
@@ -406,7 +675,7 @@ export function SongsongSettingsPage({
             <div className="dt-row">
               <div className="dt-row-info">
                 <span className="dt-row-label">界面语言</span>
-                <span className="dt-row-desc">仅保留中英双语，软件启动更轻更快。</span>
+                <span className="dt-row-desc">选择界面使用的语言。</span>
               </div>
               <div className="dt-segmented" role="tablist" aria-label="界面语言">
                 <button
@@ -432,21 +701,58 @@ export function SongsongSettingsPage({
 
             <div className="dt-row">
               <div className="dt-row-info">
-                <span className="dt-row-label">松松安静模式</span>
-                <span className="dt-row-desc">开启后关闭平时小动作，仅在你点击或体检时回应。</span>
+                <span className="dt-row-label">仅手动查看提示</span>
+                <span className="dt-row-desc">打开后，点松松查看操作结果。</span>
               </div>
               <button
                 type="button"
                 role="switch"
                 aria-checked={quiet}
-                aria-label="切换松松安静模式"
+                aria-label="切换仅手动查看提示"
                 className="dt-switch"
                 onClick={handleToggleQuiet}
               />
             </div>
 
+            <div className="dt-row">
+              <div className="dt-row-info">
+                <span className="dt-row-label">松松趴在窗口外沿</span>
+                <span className="dt-row-desc">
+                  常规窗口下松松趴在顶部外框上；最大化或贴近屏幕顶部时自动收进顶栏。
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={perchEnabled}
+                aria-label="切换松松趴在窗口外沿"
+                className="dt-switch"
+                onClick={handleTogglePerch}
+              />
+            </div>
+
+            <div className="dt-row">
+              <div className="dt-row-info">
+                <span className="dt-row-label">账号自动预热（后台监看额度重置）</span>
+                <span className="dt-row-desc">
+                  开启后后台监看 Codex / Antigravity 的 5h 与 7 天重置周期，重置或未启动时自动发送随机短问题触发计时。手动预热在账号中心行末「···」内。
+                  {lastWarmupRun?.timestampMs
+                    ? ` 上次触发：${lastWarmupRun.count} 个账号。`
+                    : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoWarmupOn}
+                aria-label="切换账号自动预热"
+                className="dt-switch"
+                onClick={handleToggleAutoWarmup}
+              />
+            </div>
+
             <div className="dt-row dt-row-note">
-              <span>外观主题无需在此设置——直接点击右上角「四季 · 昼夜」切换春夏秋冬与护眼夜色。</span>
+              <span>点右上角的主题按钮，选择季节和时段。</span>
             </div>
           </div>
         </section>
@@ -459,9 +765,9 @@ export function SongsongSettingsPage({
           <div className="dt-group">
             <div className="dt-row">
               <div className="dt-row-info">
-                <span className="dt-row-label">允许松松在本地统计与分析（解锁对象刻画）</span>
+                <span className="dt-row-label">允许在本机分析使用记录</span>
                 <span className="dt-row-desc">
-                  默认关闭，绝不上传任何数据到云端。开启后只在本机读取会话记录，一次性解锁「对象刻画」全部功能；关闭后立即停止采集。
+                  默认关闭。开启后，松松会读取会话记录，在「对象刻画」显示统计。数据留在本机，关闭后停止读取。
                 </span>
               </div>
               <div className="dt-row-control">
@@ -505,7 +811,7 @@ export function SongsongSettingsPage({
               <div className="dt-row-info">
                 <span className="dt-row-label">凭据保护方式</span>
                 <span className="dt-row-desc">
-                  自定义供应商 API Key 与代理账号密码通过 Windows 系统加密（DPAPI）隔离保存，不以明文落盘。
+                  Windows 会加密保存供应商密钥和代理密码。
                 </span>
               </div>
               <span className="ps-badge is-safe">系统加密</span>
@@ -513,8 +819,38 @@ export function SongsongSettingsPage({
 
             <div className="dt-row">
               <div className="dt-row-info">
+                <span className="dt-row-label">全局 OAuth 登录打开方式</span>
+                <span className="dt-row-desc">
+                  默认用系统浏览器打开；如需多号隔离 Cookie 可切为无痕或在弹窗复制链接。
+                </span>
+              </div>
+              <div className="dt-segmented" role="group" aria-label="全局 OAuth 登录打开方式">
+                {(
+                  [
+                    ['default_browser', '默认浏览器'],
+                    ['incognito_browser', '系统无痕浏览器'],
+                    ['incognito_window', '内置无痕窗口'],
+                  ] as Array<[OAuthBrowserMode, string]>
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`dt-seg-btn${oauthBrowserMode === mode ? ' is-active' : ''}`}
+                    onClick={() => {
+                      setGlobalOAuthBrowserMode(mode);
+                      setOauthBrowserMode(mode);
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="dt-row">
+              <div className="dt-row-info">
                 <span className="dt-row-label">本地统计保留天数</span>
-                <span className="dt-row-desc">限定操作摘要和本地统计的保留窗口。</span>
+                <span className="dt-row-desc">选择操作摘要和统计数据要保留多久。</span>
               </div>
               <div className="dt-segmented">
                 {([7, 30, 90, 180] as RetentionDays[]).map((days) => (
@@ -535,7 +871,7 @@ export function SongsongSettingsPage({
                 <span className="dt-row-label">
                   本地缓存管理（{(storageInfo.totalBytes / 1024).toFixed(1)} KB）
                 </span>
-                <span className="dt-row-desc">可刷新查看占用大小、导出隐私偏好配置或清理画像缓存。</span>
+                <span className="dt-row-desc">查看占用、导出隐私设置或清理统计缓存。</span>
               </div>
               <div className="dt-row-control" style={{ flexWrap: 'wrap' }}>
                 <button
@@ -553,6 +889,211 @@ export function SongsongSettingsPage({
                   <Trash2 size={12} />
                   <span>清除画像缓存</span>
                 </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 2.5: Privacy Cockpit (Self) Data & Storage */}
+        <section className="dt-section">
+          <div className="dt-section-head">
+            <h2 className="dt-section-label">隐私工作台数据与存储</h2>
+          </div>
+          <div className="dt-group">
+            <div className="dt-row">
+              <div className="dt-row-info">
+                <span className="dt-row-label">数据存储目录</span>
+                <span className="dt-row-desc">
+                  这里只存放松松的设置、账号和缓存。
+                </span>
+                {dataDirSettings?.currentPath && (
+                  <code className="ss-set-path-mono">{dataDirSettings.currentPath}</code>
+                )}
+                {dataDirSettings?.environmentOverride && (
+                  <span className="dt-row-desc">目录由环境变量指定。修改环境变量后请重启。</span>
+                )}
+                {dataDirSettings?.restartRequired && (
+                  <span className="dt-row-desc">重启后使用新目录。</span>
+                )}
+                {dataDirSettings?.error && (
+                  <span className="dt-row-desc" style={{ color: 'var(--dt-err, #e5484d)' }}>
+                    {dataDirSettings.error}
+                  </span>
+                )}
+              </div>
+              <div className="dt-row-control" style={{ flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="dt-btn"
+                  disabled={!inTauri}
+                  onClick={() => void handleOpenSelfDir()}
+                >
+                  <FolderOpen size={12} />
+                  <span>打开目录</span>
+                </button>
+                <button
+                  type="button"
+                  className="dt-btn"
+                  disabled={!inTauri || dataDirBusy || Boolean(dataDirSettings?.environmentOverride)}
+                  onClick={() => void handleChangeDataDir()}
+                >
+                  <span>更改目录</span>
+                </button>
+                {dataDirSettings?.configuredPath && !dataDirSettings.environmentOverride && (
+                  <button
+                    type="button"
+                    className="dt-btn"
+                    disabled={!inTauri || dataDirBusy}
+                    onClick={() => void handleResetDataDir()}
+                  >
+                    <span>恢复默认</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="dt-row">
+              <div className="dt-row-info">
+                <span className="dt-row-label">
+                  本地磁盘占用与安全清理
+                  {selfStorage ? `（${formatBytes(selfStorage.sizes.total)}）` : ''}
+                </span>
+                <span className="dt-row-desc">
+                  {!inTauri
+                    ? '请在桌面应用中查看占用、清理缓存。'
+                    : selfStorage
+                      ? `可清理 ${formatBytes(selfSafeBytes)} · 受保护 ${formatBytes(selfStorage.sizes.core)}`
+                      : selfStorageLoading
+                        ? '正在扫描隐私工作台自身目录…'
+                        : '点「刷新占用」查看松松占了多少空间。'}
+                </span>
+                {selfStorage && selfStorage.roots.length > 0 && (
+                  <div className="ss-set-dir-chips">
+                    {selfStorage.roots.map((dir) => (
+                      <button
+                        key={dir}
+                        type="button"
+                        className="dt-btn ss-set-dir-chip"
+                        title={dir}
+                        onClick={() => void handleOpenPath(dir)}
+                      >
+                        <FolderOpen size={11} />
+                        <span>{dir}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="dt-row-control" style={{ flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="dt-btn"
+                  disabled={!inTauri || selfStorageLoading}
+                  onClick={() => void loadSelfStorage()}
+                >
+                  <RefreshCw size={12} className={selfStorageLoading ? 'ss-update-spin' : undefined} />
+                  <span>{selfStorageLoading ? '扫描中…' : '刷新占用'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="dt-btn"
+                  disabled={!inTauri || selfCleaning || selfSafeTargets.length === 0}
+                  onClick={() => setConfirmSelfClean(true)}
+                >
+                  <Trash2 size={12} />
+                  <span>
+                    清理缓存（移入回收站）
+                    {selfSafeBytes > 0 ? ` · ${formatBytes(selfSafeBytes)}` : ''}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {confirmSelfClean && selfSafeTargets.length > 0 && (
+              <div className="dt-row ss-set-confirm-strip" role="alert">
+                <span>
+                  将 {selfSafeTargets.length} 个缓存、日志或临时目录（{formatBytes(selfSafeBytes)}）移入回收站。保留账号、授权记录和设置。
+                </span>
+                <div className="dt-row-control">
+                  <button
+                    type="button"
+                    className="dt-btn"
+                    disabled={selfCleaning}
+                    onClick={() => setConfirmSelfClean(false)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="dt-btn-primary"
+                    disabled={selfCleaning}
+                    onClick={() => void handleCleanSelfCache()}
+                  >
+                    {selfCleaning ? '清理中…' : '确认移入回收站'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="dt-row">
+              <div className="dt-row-info">
+                <span className="dt-row-label">孤儿实例目录</span>
+                <span className="dt-row-desc">
+                  {orphanInfo
+                    ? `检测到 ${orphanInfo.count} 个孤儿目录（${formatBytes(orphanInfo.bytes)}）`
+                    : '清理删除账号或意外退出后留下的闲置目录。'}
+                </span>
+              </div>
+              <div className="dt-row-control">
+                <button
+                  type="button"
+                  className="dt-btn"
+                  disabled={!inTauri || specialBusy}
+                  onClick={() => void handleScanSpecial('orphan')}
+                >
+                  扫描
+                </button>
+                {orphanInfo && orphanInfo.count > 0 && (
+                  <button
+                    type="button"
+                    className="dt-btn-primary"
+                    disabled={!inTauri || specialBusy}
+                    onClick={() => void handleCleanSpecial('orphan')}
+                  >
+                    清理
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="dt-row">
+              <div className="dt-row-info">
+                <span className="dt-row-label">ACP 代理缓存</span>
+                <span className="dt-row-desc">
+                  {acpInfo
+                    ? `检测到可清理 ACP 缓存 ${formatBytes(acpInfo.bytes)}`
+                    : '清理当前会话没在用的 ACP 缓存。'}
+                </span>
+              </div>
+              <div className="dt-row-control">
+                <button
+                  type="button"
+                  className="dt-btn"
+                  disabled={!inTauri || specialBusy}
+                  onClick={() => void handleScanSpecial('acp')}
+                >
+                  扫描
+                </button>
+                {acpInfo && acpInfo.bytes > 0 && (
+                  <button
+                    type="button"
+                    className="dt-btn-primary"
+                    disabled={!inTauri || specialBusy}
+                    onClick={() => void handleCleanSpecial('acp')}
+                  >
+                    清理
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -589,7 +1130,7 @@ export function SongsongSettingsPage({
               </div>
             ))}
             <div className="dt-row dt-row-note">
-              <span>通常全部留空自动识别，只有切号提示“找不到软件”时才需要手动填入安装路径。</span>
+              <span>通常会自动找到软件。切换账号时找不到软件，再填写安装路径。</span>
             </div>
           </div>
         </section>
@@ -638,7 +1179,7 @@ export function SongsongSettingsPage({
             <div className="dt-row">
               <div className="dt-row-info">
                 <span className="dt-row-label">自动检查更新</span>
-                <span className="dt-row-desc">启动时及每小时检查一次 Privacy Cockpit 官方 Release。</span>
+                <span className="dt-row-desc">启动时检查更新，之后每小时检查一次。</span>
               </div>
               <button
                 type="button"
@@ -654,7 +1195,7 @@ export function SongsongSettingsPage({
             <div className="dt-row">
               <div className="dt-row-info">
                 <span className="dt-row-label">后台默认自动下载更新</span>
-                <span className="dt-row-desc">发现新版本时自动在后台静默下载安装包，下载完成后一键重启更新。</span>
+                <span className="dt-row-desc">有新版本时自动下载。重启后更新。</span>
               </div>
               <button
                 type="button"
@@ -670,7 +1211,7 @@ export function SongsongSettingsPage({
             <div className="dt-row">
               <div className="dt-row-info">
                 <span className="dt-row-label">发现新版本时弹窗提醒</span>
-                <span className="dt-row-desc">识别到可更新版本后立即弹出更新提示与更新日志，关闭后后台继续下载。</span>
+                <span className="dt-row-desc">有新版本时显示更新内容。关闭提示后仍会继续下载。</span>
               </div>
               <button
                 type="button"
@@ -702,16 +1243,18 @@ export function SongsongSettingsPage({
           </div>
         </section>
 
-        {/* Section 5: Config Export & About */}
-        <section className="dt-section">
+        {/* Section 5: Full Environment Backup & About */}
+        <section className="dt-section" id="settings-full-backup-section">
           <div className="dt-section-head">
-            <h2 className="dt-section-label">备份与关于</h2>
+            <h2 className="dt-section-label">全部配置与账号备份</h2>
           </div>
           <div className="dt-group">
             <div className="dt-row">
               <div className="dt-row-info">
-                <span className="dt-row-label">导出 / 导入配置</span>
-                <span className="dt-row-desc">一键保存为本地 JSON 文件，换电脑直接导入恢复。</span>
+                <span className="dt-row-label">导出 / 导入全部环境</span>
+                <span className="dt-row-desc">
+                  包含全部平台账号、网络出口与代理策略、设备指纹开关、自动预热与 OAuth 偏好、软件路径及主题设置；新环境安装后导入即可一键还原。不包含各 AI 客户端自身的聊天上下文与会话文件。备份含登录凭据，请妥善保管。
+                </span>
               </div>
               <div className="dt-row-control">
                 <input
@@ -724,26 +1267,60 @@ export function SongsongSettingsPage({
                 <button
                   type="button"
                   className="dt-btn"
+                  disabled={backupBusy}
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <Upload size={13} />
-                  <span>导入配置</span>
+                  <span>导入备份</span>
                 </button>
                 <button
                   type="button"
                   className="dt-btn-primary"
+                  disabled={backupBusy}
                   onClick={() => void handleExportConfig()}
                 >
                   <Download size={13} />
-                  <span>导出配置</span>
+                  <span>{backupBusy ? '处理中…' : '导出全部'}</span>
                 </button>
               </div>
             </div>
 
+            {pendingImport && (
+              <div className="dt-row ss-set-confirm-strip" role="alert">
+                <span>
+                  即将导入「{pendingImport.fileName}」（{pendingImport.preview.formatLabel}：
+                  {pendingImport.preview.accountCount > 0
+                    ? `${pendingImport.preview.accountCount} 个账号 / ${pendingImport.preview.platformCount} 个平台`
+                    : '0 个账号'}
+                  {pendingImport.preview.hasConfig ? '、基础配置' : ''}
+                  {pendingImport.preview.hasPrivacyExtras ? '、隐私与偏好策略' : ''}
+                  ）。不会影响各 AI 客户端的聊天上下文与会话。
+                </span>
+                <div className="dt-row-control">
+                  <button
+                    type="button"
+                    className="dt-btn"
+                    disabled={backupBusy}
+                    onClick={() => setPendingImport(null)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="dt-btn-primary"
+                    disabled={backupBusy}
+                    onClick={() => void handleConfirmImport()}
+                  >
+                    {backupBusy ? '恢复中…' : '确认导入并恢复'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="dt-row">
               <div className="dt-row-info">
                 <span className="dt-row-label">运行日志</span>
-                <span className="dt-row-desc">遇到问题时打开查看最近操作记录。</span>
+                <span className="dt-row-desc">遇到问题时，查看最近的操作记录。</span>
               </div>
               <button type="button" className="dt-btn" onClick={onOpenLogViewer}>
                 <ScrollText size={13} />
@@ -753,14 +1330,14 @@ export function SongsongSettingsPage({
 
             <div className="dt-row">
               <div className="dt-row-info">
-                <span className="dt-row-label">关于松松工作台</span>
-                <span className="dt-row-desc">纯本地桌面客户端 · 绝不篡改 Windows MachineGuid 或物理网卡 MAC。</span>
+                <span className="dt-row-label">关于 Privacy Cockpit</span>
+                <span className="dt-row-desc">松松不会修改电脑的设备编号或网卡地址。</span>
               </div>
               <span className="dt-tag">v{appVersion} 精简版</span>
             </div>
           </div>
         </section>
-      </div>
+      </div>)}
     </div>
   );
 }

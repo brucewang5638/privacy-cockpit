@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::privacy_vault::{atomic_write_bytes, sha256_hex};
+use crate::privacy_vault::{atomic_write_bytes_no_bak, sha256_hex};
 
 pub const DLP_POLICY_FILE: &str = "dlp-policy.json";
 pub const HOOK_SCRIPT_NAME: &str = "dlp-pre-send-hook.ps1";
@@ -107,6 +107,12 @@ pub struct ClientHookVerificationRecord {
     pub verified_at: i64,
     pub script_sha256: String,
     pub policy_updated_at: i64,
+    #[serde(default)]
+    pub policy_sha256: String,
+    #[serde(default)]
+    pub hook_command: String,
+    #[serde(default)]
+    pub hook_mode: String,
     #[serde(default)]
     pub note: String,
 }
@@ -267,7 +273,7 @@ pub fn save_dlp_policy_at(
 
     let bytes = serde_json::to_vec_pretty(&policy)
         .map_err(|e| format!("Failed to serialize DLP policy: {e}"))?;
-    atomic_write_bytes(path, &bytes)?;
+    atomic_write_bytes_no_bak(path, &bytes)?;
     Ok(policy)
 }
 
@@ -395,6 +401,8 @@ pub fn powershell_hook_script_content() -> &'static str {
 #   enhanced error -> fail-closed exit 2
 # NEVER writes raw prompt text to disk or logs.
 $ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 function Get-DlpFingerprint([string]$Category, [string]$Value) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -406,6 +414,72 @@ function Get-DlpFingerprint([string]$Category, [string]$Value) {
         return "sha256:" + $hex.Substring(0, 24)
     } finally {
         $sha.Dispose()
+    }
+}
+
+function Get-LineNumber([string]$Text, [int]$Index) {
+    if ($Index -le 0) { return 1 }
+    $limit = [Math]::Min($Index, $Text.Length)
+    $line = 1
+    for ($i = 0; $i -lt $limit; $i++) {
+        if ($Text[$i] -eq [char]10) { $line++ }
+    }
+    return $line
+}
+
+function Get-SafeKeyHint([string]$RuleName, [string]$Matched) {
+    if ($RuleName -eq 'env_secret') {
+        $eqIdx = $Matched.IndexOf('=')
+        if ($eqIdx -gt 0) {
+            return $Matched.Substring(0, $eqIdx).Trim()
+        }
+        return ''
+    }
+    if ($RuleName -eq 'db_connection') {
+        $colonIdx = $Matched.IndexOf('://')
+        if ($colonIdx -gt 0) {
+            return $Matched.Substring(0, $colonIdx + 3).ToLowerInvariant()
+        }
+        return ''
+    }
+    return ''
+}
+
+function Get-RuleGuidance([string]$RuleName, [string]$KeyHint) {
+    switch ($RuleName) {
+        'private_key' {
+            return @{ desc = '私钥内容'; step = '请删掉私钥内容这一段后再发送。' }
+        }
+        'api_key_jwt' {
+            return @{ desc = 'API 密钥或登录令牌'; step = '请删掉或替换这一行的密钥后再发送。' }
+        }
+        'db_connection' {
+            return @{ desc = '带密码的数据库连接地址'; step = '请删掉这一行的数据库密码部分后再发送。' }
+        }
+        'env_secret' {
+            if (-not [string]::IsNullOrWhiteSpace($KeyHint)) {
+                return @{
+                    desc = "敏感配置（$KeyHint）"
+                    step = "请删掉 $KeyHint 这一行（或替换密码值）后再发送。"
+                }
+            }
+            return @{ desc = '敏感环境变量'; step = '请删掉这一行的密码变量后再发送。' }
+        }
+        'git_auth_url' {
+            return @{ desc = '带凭据的 Git 地址'; step = '请删掉链接中的用户名和密码后再发送。' }
+        }
+        'personal_pii' {
+            return @{ desc = '个人信息（手机号/邮箱/证件号）'; step = '请先隐去这一行的个人信息后再发送。' }
+        }
+        'internal_net' {
+            return @{ desc = '内网地址'; step = '如无需暴露内网地址，请替换后再发送。' }
+        }
+        'local_path_user' {
+            return @{ desc = '本机用户名路径'; step = '如需隐去用户名，请替换路径后再发送。' }
+        }
+        default {
+            return @{ desc = '可能的敏感信息'; step = '请删掉或替换这一行的敏感内容后再发送。' }
+        }
     }
 }
 
@@ -490,11 +564,19 @@ try {
                 continue
             }
             if ($act -eq 'block') {
-                [Console]::Error.WriteLine("[Songsong DLP] Blocked prompt matching rule: $($r.name). Edit prompt or manage exception in Privacy Shield before sending.")
+                $lineNum = Get-LineNumber $prompt $m.Index
+                $keyHint = Get-SafeKeyHint $r.name $token
+                $guidance = Get-RuleGuidance $r.name $keyHint
+                [Console]::Error.WriteLine("[Songsong DLP] 这条消息已被拦下（规则: $($r.name)）")
+                [Console]::Error.WriteLine("第 $lineNum 行可能包含$($guidance.desc)。")
+                [Console]::Error.WriteLine($guidance.step)
+                [Console]::Error.WriteLine("保留错误码和出错位置，AI 仍然能帮你排查问题。")
                 exit 2
             }
-            if ($warnings -notcontains $r.name) {
-                $warnings += $r.name
+            $warnLine = Get-LineNumber $prompt $m.Index
+            $warnTag = "$($r.name)(第$warnLine行)"
+            if ($warnings -notcontains $warnTag) {
+                $warnings += $warnTag
             }
         }
     }
@@ -514,30 +596,36 @@ try {
 "#
 }
 
-fn is_songsong_hook_obj(hook: &Value) -> bool {
-    hook.get("command")
-        .and_then(|c| c.as_str())
-        .is_some_and(|s| s.contains(HOOK_SCRIPT_NAME))
+fn normalize_path_for_match(raw: &str) -> String {
+    let unified = raw.trim().replace('/', "\\");
+    if cfg!(windows) {
+        unified.to_ascii_lowercase()
+    } else {
+        raw.trim().replace('\\', "/")
+    }
 }
 
-fn backup_if_exists(path: &Path) -> Result<Option<String>, String> {
-    if !path.exists() {
-        return Ok(None);
+/// Strictly verifies a hook command invokes Songsong's managed script path
+/// rather than a user-created script that happens to share the filename.
+pub fn is_managed_songsong_hook_obj(hook: &Value, managed_script_path: &Path) -> bool {
+    let Some(cmd) = hook.get("command").and_then(|c| c.as_str()) else {
+        return false;
+    };
+    let needle = normalize_path_for_match(&managed_script_path.display().to_string());
+    if needle.is_empty() {
+        return false;
     }
-    let ts = Utc::now().format("%Y%m%d%H%M%S%f");
-    let short_id = &Uuid::new_v4().simple().to_string()[..8];
-    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("config");
-    let backup = path.with_file_name(format!("{fname}.privacy-backup-{ts}-{short_id}"));
-    fs::copy(path, &backup)
-        .map_err(|e| format!("Failed to backup {}: {e}", path.display()))?;
-    Ok(Some(backup.display().to_string()))
+    let cmd_norm = normalize_path_for_match(cmd);
+    cmd_norm.contains(&needle)
 }
 
 /// Non-destructively merges Songsong's UserPromptSubmit hook into a JSON value,
-/// preserving ALL user-defined hooks and their exact order, deduplicating any
-/// prior Songsong entries so repeated installs leave at most 1 Songsong entry.
+/// preserving ALL user-defined hooks (including any user script sharing the same
+/// filename in another directory) and their exact order, deduplicating prior
+/// Songsong entries so repeated installs leave at most 1 Songsong entry.
 pub fn merge_songsong_hook_into_json_value(
     root: &mut Value,
+    managed_script_path: &Path,
     hook_command: &str,
     include_on_failure_block: bool,
 ) -> Result<(usize, bool), String> {
@@ -570,7 +658,6 @@ pub fn merge_songsong_hook_into_json_value(
 
         for group in arr.drain(..) {
             let Some(group_obj) = group.as_object() else {
-                // Keep unexpected user entries intact rather than dropping them.
                 next_groups.push(group);
                 other_count += 1;
                 continue;
@@ -578,7 +665,7 @@ pub fn merge_songsong_hook_into_json_value(
             if let Some(inner) = group_obj.get("hooks").and_then(|v| v.as_array()) {
                 let mut next_inner = Vec::new();
                 for h in inner {
-                    if is_songsong_hook_obj(h) {
+                    if is_managed_songsong_hook_obj(h, managed_script_path) {
                         if !replaced_in_place {
                             next_inner.push(song_entry.clone());
                             replaced_in_place = true;
@@ -593,7 +680,7 @@ pub fn merge_songsong_hook_into_json_value(
                     cloned.insert("hooks".to_string(), Value::Array(next_inner));
                     next_groups.push(Value::Object(cloned));
                 }
-            } else if is_songsong_hook_obj(&group) {
+            } else if is_managed_songsong_hook_obj(&group, managed_script_path) {
                 if !replaced_in_place {
                     next_groups.push(json!({ "hooks": [song_entry.clone()] }));
                     replaced_in_place = true;
@@ -618,9 +705,12 @@ pub fn merge_songsong_hook_into_json_value(
     }
 }
 
-/// Removes ONLY Songsong's hook entry from `hooks.UserPromptSubmit`, preserving
-/// all user-defined hooks and their original order.
-pub fn remove_songsong_hook_from_json_value(root: &mut Value) -> Result<bool, String> {
+/// Removes ONLY Songsong's managed hook entry from `hooks.UserPromptSubmit`,
+/// preserving all user-defined hooks (including same-named user scripts) and their order.
+pub fn remove_songsong_hook_from_json_value(
+    root: &mut Value,
+    managed_script_path: &Path,
+) -> Result<bool, String> {
     let Some(obj) = root.as_object_mut() else {
         return Err("配置根节点必须是 JSON 对象。".to_string());
     };
@@ -639,7 +729,7 @@ pub fn remove_songsong_hook_from_json_value(root: &mut Value) -> Result<bool, St
                 let kept: Vec<Value> = inner
                     .iter()
                     .filter(|h| {
-                        if is_songsong_hook_obj(h) {
+                        if is_managed_songsong_hook_obj(h, managed_script_path) {
                             changed = true;
                             false
                         } else {
@@ -655,7 +745,7 @@ pub fn remove_songsong_hook_from_json_value(root: &mut Value) -> Result<bool, St
                 }
                 continue;
             }
-            if is_songsong_hook_obj(&group) {
+            if is_managed_songsong_hook_obj(&group, managed_script_path) {
                 changed = true;
                 continue;
             }
@@ -675,7 +765,10 @@ pub fn remove_songsong_hook_from_json_value(root: &mut Value) -> Result<bool, St
     Ok(changed)
 }
 
-pub fn uninstall_songsong_hook_from_json_settings(settings_path: &Path) -> Result<bool, String> {
+pub fn uninstall_songsong_hook_from_json_settings(
+    settings_path: &Path,
+    managed_script_path: &Path,
+) -> Result<bool, String> {
     if !settings_path.is_file() {
         return Ok(false);
     }
@@ -683,13 +776,12 @@ pub fn uninstall_songsong_hook_from_json_settings(settings_path: &Path) -> Resul
         .map_err(|e| format!("Failed to read {}: {e}", settings_path.display()))?;
     let mut root: Value = serde_json::from_str(&raw)
         .map_err(|e| format!("Malformed JSON in {}: {e}", settings_path.display()))?;
-    if !remove_songsong_hook_from_json_value(&mut root)? {
+    if !remove_songsong_hook_from_json_value(&mut root, managed_script_path)? {
         return Ok(false);
     }
-    let _ = backup_if_exists(settings_path)?;
     let serialized = serde_json::to_vec_pretty(&root)
         .map_err(|e| format!("Failed to serialize hook settings: {e}"))?;
-    atomic_write_bytes(settings_path, &serialized)?;
+    atomic_write_bytes_no_bak(settings_path, &serialized)?;
     Ok(true)
 }
 
@@ -708,7 +800,10 @@ pub fn ensure_hook_script_and_policy(hook_dir: &Path) -> Result<(String, String)
         .map_err(|e| format!("Failed to create hook dir {}: {e}", hook_dir.display()))?;
     let script_path = hook_dir.join(HOOK_SCRIPT_NAME);
     let script_bytes = powershell_hook_script_content().as_bytes();
-    atomic_write_bytes(&script_path, script_bytes)?;
+    let unchanged = fs::read(&script_path).ok().as_deref() == Some(script_bytes);
+    if !unchanged {
+        atomic_write_bytes_no_bak(&script_path, script_bytes)?;
+    }
     let hook_script_sha256 = sha256_hex(script_bytes);
 
     let policy_path = hook_dir.join(DLP_POLICY_FILE);
@@ -718,8 +813,26 @@ pub fn ensure_hook_script_and_policy(hook_dir: &Path) -> Result<(String, String)
     Ok((script_path.display().to_string(), hook_script_sha256))
 }
 
+fn backup_if_exists(path: &Path) -> Result<Option<String>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = fs::read(path)
+        .map_err(|e| format!("Failed to read {} for backup: {e}", path.display()))?;
+    let ts = Utc::now().format("%Y%m%d%H%M%S");
+    let short_id = &Uuid::new_v4().simple().to_string()[..8];
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config");
+    let backup_path = path.with_file_name(format!("{name}.privacy-backup-{ts}-{short_id}"));
+    atomic_write_bytes_no_bak(&backup_path, &bytes)?;
+    Ok(Some(backup_path.display().to_string()))
+}
+
 fn install_hook_into_json_settings(
     settings_path: &Path,
+    managed_script_path: &Path,
     hook_command: &str,
     include_on_failure_block: bool,
 ) -> Result<Option<String>, String> {
@@ -733,12 +846,17 @@ fn install_hook_into_json_settings(
     };
 
     // Merge first so malformed JSON/hooks structure stops BEFORE creating a bogus backup.
-    merge_songsong_hook_into_json_value(&mut root, hook_command, include_on_failure_block)?;
+    merge_songsong_hook_into_json_value(
+        &mut root,
+        managed_script_path,
+        hook_command,
+        include_on_failure_block,
+    )?;
     let backup = backup_if_exists(settings_path)?;
 
     let serialized = serde_json::to_vec_pretty(&root)
         .map_err(|e| format!("Failed to serialize hook settings: {e}"))?;
-    atomic_write_bytes(settings_path, &serialized)?;
+    atomic_write_bytes_no_bak(settings_path, &serialized)?;
     Ok(backup)
 }
 
@@ -752,20 +870,21 @@ pub fn install_prompt_hooks_to(
     let enhanced = norm_mode == "enhanced";
 
     let (hook_script_path, hook_script_sha256) = ensure_hook_script_and_policy(hook_dir)?;
+    let managed_script = hook_dir.join(HOOK_SCRIPT_NAME);
     let cmd = build_hook_command(hook_dir, norm_mode);
 
     let mut updated_configs = Vec::new();
     let mut backups_created = Vec::new();
 
     if let Some(p) = claude_settings_path {
-        if let Some(b) = install_hook_into_json_settings(p, &cmd, enhanced)? {
+        if let Some(b) = install_hook_into_json_settings(p, &managed_script, &cmd, enhanced)? {
             backups_created.push(b);
         }
         updated_configs.push(p.display().to_string());
     }
 
     if let Some(p) = codex_hooks_path {
-        if let Some(b) = install_hook_into_json_settings(p, &cmd, false)? {
+        if let Some(b) = install_hook_into_json_settings(p, &managed_script, &cmd, false)? {
             backups_created.push(b);
         }
         updated_configs.push(p.display().to_string());
@@ -780,31 +899,36 @@ pub fn install_prompt_hooks_to(
     })
 }
 
-/// Returns `(songsong_registered, fail_closed, other_hooks_count, parse_error)`.
-pub fn inspect_json_hook_entries(path: Option<&Path>) -> (bool, bool, usize, bool) {
+/// Returns `(songsong_registered, fail_closed, other_hooks_count, parse_error, registered_command)`.
+pub fn inspect_json_hook_entries_with_cmd(
+    path: Option<&Path>,
+    managed_script_path: &Path,
+) -> (bool, bool, usize, bool, Option<String>) {
     let Some(p) = path else {
-        return (false, false, 0, false);
+        return (false, false, 0, false, None);
     };
     if !p.exists() {
-        return (false, false, 0, false);
+        return (false, false, 0, false, None);
     }
     let Ok(raw) = fs::read_to_string(p) else {
-        return (false, false, 0, true);
+        return (false, false, 0, true, None);
     };
     let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-        return (false, false, 0, true);
+        return (false, false, 0, true, None);
     };
     let Some(arr) = val.pointer("/hooks/UserPromptSubmit").and_then(|v| v.as_array()) else {
-        return (false, false, 0, false);
+        return (false, false, 0, false, None);
     };
     let mut found = false;
     let mut fail_closed = false;
     let mut other_count = 0usize;
+    let mut cmd_found: Option<String> = None;
     for group in arr {
         if let Some(inner) = group.get("hooks").and_then(|v| v.as_array()) {
             for h in inner {
-                if is_songsong_hook_obj(h) {
+                if is_managed_songsong_hook_obj(h, managed_script_path) {
                     found = true;
+                    cmd_found = h.get("command").and_then(|c| c.as_str()).map(str::to_string);
                     if h.get("onFailure").and_then(|v| v.as_str()) == Some("block") {
                         fail_closed = true;
                     }
@@ -812,13 +936,24 @@ pub fn inspect_json_hook_entries(path: Option<&Path>) -> (bool, bool, usize, boo
                     other_count += 1;
                 }
             }
-        } else if is_songsong_hook_obj(group) {
+        } else if is_managed_songsong_hook_obj(group, managed_script_path) {
             found = true;
+            cmd_found = group.get("command").and_then(|c| c.as_str()).map(str::to_string);
         } else {
             other_count += 1;
         }
     }
-    (found, fail_closed, other_count, false)
+    (found, fail_closed, other_count, false, cmd_found)
+}
+
+/// Convenience wrapper returning `(songsong_registered, fail_closed, other_hooks_count, parse_error)`.
+pub fn inspect_json_hook_entries(
+    path: Option<&Path>,
+    managed_script_path: &Path,
+) -> (bool, bool, usize, bool) {
+    let (found, fail_closed, other_count, parse_err, _) =
+        inspect_json_hook_entries_with_cmd(path, managed_script_path);
+    (found, fail_closed, other_count, parse_err)
 }
 
 pub fn read_client_hook_verifications_at(
@@ -830,11 +965,14 @@ pub fn read_client_hook_verifications_at(
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
-pub fn record_client_hook_verification_at(
+pub fn record_client_hook_verification_full_at(
     path: &Path,
     client: &str,
     script_sha256: &str,
     policy_updated_at: i64,
+    policy_sha256: &str,
+    hook_command: &str,
+    hook_mode: &str,
     note: &str,
 ) -> Result<ClientHookVerificationRecord, String> {
     let mut map = read_client_hook_verifications_at(path);
@@ -843,32 +981,65 @@ pub fn record_client_hook_verification_at(
         verified_at: Utc::now().timestamp(),
         script_sha256: script_sha256.trim().to_string(),
         policy_updated_at,
+        policy_sha256: policy_sha256.trim().to_string(),
+        hook_command: hook_command.trim().to_string(),
+        hook_mode: hook_mode.trim().to_string(),
         note: note.trim().chars().take(120).collect(),
     };
     map.insert(rec.client.clone(), rec.clone());
     let bytes = serde_json::to_vec_pretty(&map)
         .map_err(|e| format!("Failed to serialize hook verifications: {e}"))?;
-    atomic_write_bytes(path, &bytes)?;
+    atomic_write_bytes_no_bak(path, &bytes)?;
     Ok(rec)
+}
+
+pub fn record_client_hook_verification_at(
+    path: &Path,
+    client: &str,
+    script_sha256: &str,
+    policy_updated_at: i64,
+    note: &str,
+) -> Result<ClientHookVerificationRecord, String> {
+    record_client_hook_verification_full_at(
+        path,
+        client,
+        script_sha256,
+        policy_updated_at,
+        "",
+        "",
+        "standard",
+        note,
+    )
 }
 
 fn verification_state(
     rec: Option<&ClientHookVerificationRecord>,
+    registered: bool,
     current_sha: Option<&str>,
     current_policy_ts: i64,
+    current_policy_sha: Option<&str>,
+    current_cmd: Option<&str>,
 ) -> (Option<i64>, bool) {
     let Some(r) = rec else {
         return (None, false);
     };
-    let stale = match current_sha {
-        Some(sha) => r.script_sha256 != sha || r.policy_updated_at < current_policy_ts,
+    if !registered {
+        return (Some(r.verified_at), true);
+    }
+    let stale_script = match current_sha {
+        Some(sha) => r.script_sha256 != sha,
         None => true,
     };
-    (Some(r.verified_at), stale)
+    let stale_policy = r.policy_updated_at < current_policy_ts
+        || (!r.policy_sha256.is_empty()
+            && current_policy_sha.is_some_and(|p| p != r.policy_sha256));
+    let stale_cmd = !r.hook_command.is_empty()
+        && current_cmd.is_some_and(|c| c.trim() != r.hook_command.trim());
+    (Some(r.verified_at), stale_script || stale_policy || stale_cmd)
 }
 
 /// Honest health check separating script existence, registration, existing hooks,
-/// script drift, policy staleness, and explicit client-side confirmation.
+/// script drift, policy/command staleness, and explicit user-recorded confirmation.
 pub fn inspect_hook_health(
     hook_dir: &Path,
     claude_settings_path: Option<&Path>,
@@ -883,23 +1054,36 @@ pub fn inspect_hook_health(
         _ => false,
     };
 
-    let (claude_hook_registered, claude_fail_closed, claude_other_hooks_count, claude_parse_error) =
-        inspect_json_hook_entries(claude_settings_path);
-    let (codex_hook_registered, _, codex_other_hooks_count, codex_parse_error) =
-        inspect_json_hook_entries(codex_hooks_path);
+    let (
+        claude_hook_registered,
+        claude_fail_closed,
+        claude_other_hooks_count,
+        claude_parse_error,
+        claude_cmd,
+    ) = inspect_json_hook_entries_with_cmd(claude_settings_path, &script_path);
+    let (codex_hook_registered, _, codex_other_hooks_count, codex_parse_error, codex_cmd) =
+        inspect_json_hook_entries_with_cmd(codex_hooks_path, &script_path);
 
-    let policy_ts = read_dlp_policy_at(&hook_dir.join(DLP_POLICY_FILE)).updated_at;
+    let policy_path = hook_dir.join(DLP_POLICY_FILE);
+    let policy_ts = read_dlp_policy_at(&policy_path).updated_at;
+    let policy_sha = fs::read(&policy_path).ok().map(|b| sha256_hex(&b));
     let verifications = read_client_hook_verifications_at(&hook_dir.join(HOOK_VERIFICATION_FILE));
 
     let (claude_client_verified_at, claude_verification_stale) = verification_state(
         verifications.get("claude_manager"),
+        claude_hook_registered,
         current_script_sha256.as_deref(),
         policy_ts,
+        policy_sha.as_deref(),
+        claude_cmd.as_deref(),
     );
     let (codex_client_verified_at, codex_verification_stale) = verification_state(
         verifications.get("codex"),
+        codex_hook_registered,
         current_script_sha256.as_deref(),
         policy_ts,
+        policy_sha.as_deref(),
+        codex_cmd.as_deref(),
     );
 
     let (codex_trust_status, detail) = if !script_installed || !codex_hook_registered {
@@ -1127,11 +1311,13 @@ mod tests {
     fn hook_merge_preserves_user_hooks_order_deduplicates_and_uninstalls_cleanly() {
         let dir = tempdir().expect("tempdir");
         let cfg = dir.path().join("hooks.json");
+        // Add a user-owned hook with the SAME filename in a different directory!
+        let user_same_name = r"C:\my-tools\dlp-pre-send-hook.ps1";
         let initial = json!({
             "hooks": {
                 "UserPromptSubmit": [
                     { "hooks": [{ "type": "command", "command": "echo user-hook-1" }] },
-                    { "hooks": [{ "type": "command", "command": "echo user-hook-2" }] }
+                    { "hooks": [{ "type": "command", "command": format!("powershell -File \"{user_same_name}\"") }] }
                 ]
             }
         });
@@ -1142,26 +1328,27 @@ mod tests {
         // Install twice (must deduplicate, keeping at most 1 Songsong entry)
         install_prompt_hooks_to(dir.path(), "standard", None, Some(&cfg)).expect("install 2");
 
+        let managed_script = dir.path().join(HOOK_SCRIPT_NAME);
         let after_install: Value =
             serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).expect("parse");
         let arr = after_install.pointer("/hooks/UserPromptSubmit").unwrap().as_array().unwrap();
-        assert_eq!(arr.len(), 3, "expected 2 user hooks + 1 songsong hook");
+        assert_eq!(arr.len(), 3, "expected 2 user hooks (incl. same-named script) + 1 songsong hook");
         assert_eq!(arr[0]["hooks"][0]["command"], "echo user-hook-1");
-        assert_eq!(arr[1]["hooks"][0]["command"], "echo user-hook-2");
-        assert!(arr[2]["hooks"][0]["command"].as_str().unwrap().contains(HOOK_SCRIPT_NAME));
+        assert!(arr[1]["hooks"][0]["command"].as_str().unwrap().contains(user_same_name));
+        assert!(is_managed_songsong_hook_obj(&arr[2]["hooks"][0], &managed_script));
 
-        let (found, _, other_count, parse_err) = inspect_json_hook_entries(Some(&cfg));
+        let (found, _, other_count, parse_err) = inspect_json_hook_entries(Some(&cfg), &managed_script);
         assert!(found && !parse_err && other_count == 2);
 
-        // Uninstall ONLY Songsong entry; original 2 hooks & order remain
-        let removed = uninstall_songsong_hook_from_json_settings(&cfg).expect("uninstall");
+        // Uninstall ONLY Songsong entry; original 2 hooks (incl. same-named script) & order remain
+        let removed = uninstall_songsong_hook_from_json_settings(&cfg, &managed_script).expect("uninstall");
         assert!(removed);
         let after_uninstall: Value =
             serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).expect("parse");
         let arr2 = after_uninstall.pointer("/hooks/UserPromptSubmit").unwrap().as_array().unwrap();
         assert_eq!(arr2.len(), 2);
         assert_eq!(arr2[0]["hooks"][0]["command"], "echo user-hook-1");
-        assert_eq!(arr2[1]["hooks"][0]["command"], "echo user-hook-2");
+        assert!(arr2[1]["hooks"][0]["command"].as_str().unwrap().contains(user_same_name));
     }
 
     #[cfg(target_os = "windows")]
@@ -1248,6 +1435,26 @@ mod tests {
         )
         .unwrap();
         assert!(after_expired.blocked, "expired allowlist entry must NOT bypass block");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn powershell_hook_reports_line_number_and_safe_key_without_leaking_secret() {
+        let dir = tempdir().expect("tempdir");
+        let res = install_prompt_hooks_to(dir.path(), "standard", None, None).expect("install");
+        let script = PathBuf::from(&res.hook_script_path);
+        let sample = "Error: ECONNREFUSED 127.0.0.1:5432\nConnecting with local config:\nDB_PASSWORD=SYNTHETIC_SECRET_VALUE_88421\nat connectDatabase (src/db.ts:42:11)";
+        let payload = serde_json::json!({ "prompt": sample }).to_string();
+        let out = execute_hook_selftest(&script, "standard", &payload, 10000).expect("run hook");
+        assert!(out.blocked && out.exit_code == Some(2), "out={out:?}");
+        assert!(out.message.contains("第 3 行"), "missing line number: {}", out.message);
+        assert!(out.message.contains("DB_PASSWORD"), "missing safe key hint: {}", out.message);
+        assert!(out.message.contains("保留错误码和出错位置"), "missing keep-safe hint: {}", out.message);
+        assert!(
+            !out.message.contains("SYNTHETIC_SECRET_VALUE_88421"),
+            "raw secret leaked into stderr: {}",
+            out.message
+        );
     }
 
     #[cfg(target_os = "windows")]

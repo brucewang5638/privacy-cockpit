@@ -84,7 +84,7 @@ export function AntigravityQuotaSection({
             className={`ag-quota-cell-pct ${quotaClass}`}
             title={blockedReason || (percentage == null ? t('overview.noQuotaData') : undefined)}
           >
-            {percentage == null ? '—' : `${percentage}%`}
+            {percentage == null ? '未知' : `${percentage}%`}
           </span>
         </div>
         <div className="ag-quota-cell-footer">

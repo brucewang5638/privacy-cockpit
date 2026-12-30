@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { createPortal } from "react-dom";
 import { useModalScrollLock } from "../../hooks/useModalScrollLock";
 import { Switch } from "../ui/Switch";
@@ -194,7 +195,7 @@ function ResumeForm({ instanceId, cli, defaultInstance, onSaving, onClose, child
                   <span title={item.thread}>{item.thread}</span>
                   <time>{item.reset ? new Date(item.reset * 1000).toLocaleString() : "—"}</time>
                   <button type="button" className="btn btn-secondary btn-sm"
-                    onClick={() => void quotaResumeQueue(instanceId, item.turn).then(setQueue, e => setError(String(e)))}>
+                    onClick={() => void quotaResumeQueue(instanceId, item.turn).then(setQueue, e => setError(displayError(e)))}>
                     {t("common.cancel")}
                   </button>
                 </div>

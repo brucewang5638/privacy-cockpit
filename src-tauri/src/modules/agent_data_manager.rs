@@ -83,7 +83,13 @@ struct ValidatedTarget {
     allowed_root: PathBuf,
 }
 
+pub const SELF_APP_AGENT_ID: &str = "songsong_desk";
+const SELF_APP_NAME: &str = "隐私工作台（自身）";
+
 static LAST_SCAN_TARGETS: LazyLock<Mutex<HashMap<String, ValidatedTarget>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+static LAST_SELF_TARGETS: LazyLock<Mutex<HashMap<String, ValidatedTarget>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 static LAST_SCAN_OVERVIEW: LazyLock<Mutex<Option<AgentDataOverview>>> =
@@ -655,18 +661,48 @@ pub(crate) fn agent_specs(
             compact(vec![push_opt(local_app, "Zed"), push_opt(roaming, "Zed")]),
         ),
         ("zcode", "ZCode", compact(vec![push_opt(roaming, "ZCode")])),
-        (
-            "songsong_desk",
-            "隐私工作台（自身）",
-            compact(vec![
-                Some(home.join(crate::modules::data_paths::DATA_DIR)),
-                Some(home.join(crate::modules::data_paths::DEV_DATA_DIR)),
-                push_opt(local_app, "privacy-cockpit"),
-                push_opt(local_app, "privacy-cockpit-dev"),
-                push_opt(local_app, "io.github.brucewang5638.privacycockpit"),
-            ]),
-        ),
     ]
+}
+
+fn self_app_roots(
+    home: &Path,
+    local_app: Option<&Path>,
+    active_data_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let candidates = [
+        active_data_dir.map(Path::to_path_buf),
+        Some(home.join(crate::modules::data_paths::DATA_DIR)),
+        Some(home.join(crate::modules::data_paths::DEV_DATA_DIR)),
+        local_app.map(|p| p.join("privacy-cockpit")),
+        local_app.map(|p| p.join("privacy-cockpit-dev")),
+        local_app.map(|p| p.join("io.github.brucewang5638.privacycockpit")),
+    ];
+    let mut seen = HashSet::new();
+    candidates
+        .into_iter()
+        .flatten()
+        .filter(|p| p.exists() && seen.insert(p.clone()))
+        .collect()
+}
+
+fn scan_self_app_with_registry(
+    home: &Path,
+    local_app: Option<&Path>,
+    active_data_dir: Option<&Path>,
+) -> (AgentStorageEntry, HashMap<String, ValidatedTarget>) {
+    let roots = self_app_roots(home, local_app, active_data_dir);
+    scan_one_spec(SELF_APP_AGENT_ID, SELF_APP_NAME, roots)
+}
+
+pub fn scan_self_app_storage() -> AgentStorageEntry {
+    let (home, _, local_app) = resolve_default_dirs();
+    let active_data_dir = crate::modules::data_paths::resolve_data_dir().ok();
+    let (entry, registry) =
+        scan_self_app_with_registry(&home, local_app.as_deref(), active_data_dir.as_deref());
+    if let Ok(mut guard) = LAST_SELF_TARGETS.lock() {
+        *guard = registry;
+    }
+    entry
 }
 
 fn scan_one_spec(
@@ -803,7 +839,14 @@ pub fn get_cached_overview() -> Option<AgentDataOverview> {
     }
     let dir = crate::modules::account::get_data_dir().ok()?;
     let bytes = fs::read(dir.join(SCAN_CACHE_FILENAME)).ok()?;
-    let overview: AgentDataOverview = serde_json::from_slice(&bytes).ok()?;
+    let mut overview: AgentDataOverview = serde_json::from_slice(&bytes).ok()?;
+    let original_len = overview.agents.len();
+    overview.agents.retain(|a| a.agent_id != SELF_APP_AGENT_ID);
+    if overview.agents.len() != original_len {
+        let original_scanned_at = overview.scanned_at_ms;
+        overview = build_overview(overview.agents);
+        overview.scanned_at_ms = original_scanned_at;
+    }
     let (home, roaming, local_app) = resolve_default_dirs();
     let rebuilt = rebuild_registry_from_overview(&overview, &home, roaming.as_deref(), local_app.as_deref());
     if let Ok(mut reg_guard) = LAST_SCAN_TARGETS.lock() {
@@ -954,68 +997,52 @@ fn remove_single_file(path: &Path, mode: DeleteMode) -> Result<(), String> {
     }
 }
 
-fn delete_path_contents_safe(
+pub(crate) fn delete_path_contents_safe(
     target: &Path,
     mode: DeleteMode,
+    snapshot: Option<&agent_data_backup::SafetySnapshot>,
     freed: &mut u64,
     deleted_files: &mut u64,
     deleted_dirs: &mut u64,
     skipped_files: &mut u64,
 ) {
     let Ok(meta) = fs::symlink_metadata(target) else {
+        *skipped_files += 1;
         return;
     };
-    if meta.file_type().is_symlink() || is_protected_filename(target) {
+    if agent_data_backup::is_link(&meta) || is_protected_filename(target) {
         *skipped_files += 1;
         return;
     }
     if meta.is_file() {
-        let len = meta.len();
-        match remove_single_file(target, mode) {
-            Ok(()) => {
-                *freed = freed.saturating_add(len);
-                *deleted_files += 1;
-            }
-            Err(_) => {
-                *skipped_files += 1;
-            }
+        // 逐文件核对快照，避免扫描后才出现或内容变化的文件被一起删除。
+        if snapshot.is_some_and(|snap| !snap.covers(target)) || remove_single_file(target, mode).is_err() {
+            *skipped_files += 1;
+        } else {
+            *freed = freed.saturating_add(meta.len());
+            *deleted_files += 1;
         }
         return;
     }
     if !meta.is_dir() {
+        *skipped_files += 1;
         return;
     }
-
     let Ok(rd) = fs::read_dir(target) else {
         *skipped_files += 1;
         return;
     };
-    for entry in rd.flatten() {
-        let p = entry.path();
-        let Ok(m) = fs::symlink_metadata(&p) else {
+    for entry in rd {
+        let Ok(entry) = entry else {
             *skipped_files += 1;
             continue;
         };
-        if m.file_type().is_symlink() || is_protected_filename(&p) {
-            *skipped_files += 1;
-            continue;
-        }
-        if m.is_dir() {
-            delete_path_contents_safe(&p, mode, freed, deleted_files, deleted_dirs, skipped_files);
-            if fs::remove_dir(&p).is_ok() {
-                *deleted_dirs += 1;
-            }
-        } else if m.is_file() {
-            let len = m.len();
-            match remove_single_file(&p, mode) {
-                Ok(()) => {
-                    *freed = freed.saturating_add(len);
-                    *deleted_files += 1;
-                }
-                Err(_) => {
-                    *skipped_files += 1;
-                }
-            }
+        let p = entry.path();
+        let is_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
+        let before = *skipped_files;
+        delete_path_contents_safe(&p, mode, snapshot, freed, deleted_files, deleted_dirs, skipped_files);
+        if is_dir && *skipped_files == before && fs::remove_dir(&p).is_ok() {
+            *deleted_dirs += 1;
         }
     }
 }
@@ -1112,14 +1139,17 @@ fn clean_targets_from_map(
         ready.push((tid.clone(), vt.clone()));
     }
 
-    if backup_before_delete && !ready.is_empty() {
+    let snapshot = if backup_before_delete && !ready.is_empty() {
         let snap_inputs: Vec<(String, String, PathBuf)> = ready
             .iter()
             .map(|(_, vt)| (vt.agent_id.clone(), vt.agent_name.clone(), vt.path.clone()))
             .collect();
         let snap = agent_data_backup::create_pre_delete_snapshot(&snap_inputs)?;
-        report.backup_path = Some(snap.to_string_lossy().to_string());
-    }
+        report.backup_path = Some(snap.path.to_string_lossy().into_owned());
+        Some(snap)
+    } else {
+        None
+    };
 
     for (tid, vt) in ready {
         let mut freed = 0u64;
@@ -1129,6 +1159,7 @@ fn clean_targets_from_map(
         delete_path_contents_safe(
             &vt.path,
             delete_mode,
+            snapshot.as_ref(),
             &mut freed,
             &mut del_files,
             &mut del_dirs,
@@ -1203,6 +1234,43 @@ pub fn clean_targets_with_options(
             backup_path: report.backup_path.clone(),
             summary: format!(
                 "清理 {} 个文件（{}，跳过 {}，拒绝 {}）",
+                report.deleted_files,
+                if matches!(delete_mode, DeleteMode::Trash) {
+                    "移入回收站"
+                } else {
+                    "永久删除"
+                },
+                report.skipped_locked,
+                report.rejected
+            ),
+        });
+    }
+    Ok(report)
+}
+
+pub fn clean_self_app_targets(
+    target_ids: &[String],
+    delete_mode: DeleteMode,
+) -> Result<AgentCleanupReport, String> {
+    let snapshot = LAST_SELF_TARGETS
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let report = clean_targets_from_map(target_ids, false, delete_mode, false, &snapshot)?;
+    if report.deleted_files > 0 || report.freed_bytes > 0 {
+        append_audit_log(DataManagerAuditEntry {
+            timestamp_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+            action: "clean_targets".to_string(),
+            agent_id: SELF_APP_AGENT_ID.to_string(),
+            target_count: report.deleted_files as usize,
+            bytes: report.freed_bytes,
+            delete_mode: Some(delete_mode.as_str().to_string()),
+            backup_path: report.backup_path.clone(),
+            summary: format!(
+                "清理隐私工作台自身缓存 {} 个文件（{}，跳过 {}，拒绝 {}）",
                 report.deleted_files,
                 if matches!(delete_mode, DeleteMode::Trash) {
                     "移入回收站"
@@ -1353,17 +1421,15 @@ mod tests {
         let self_dir = home.join(crate::modules::data_paths::DATA_DIR);
         fs::create_dir_all(self_dir.join("Cache")).unwrap();
         fs::write(self_dir.join("Cache/self.bin"), vec![1u8; 64]).unwrap();
+        fs::write(self_dir.join("privacy_dpapi_vault.json"), b"vault").unwrap();
+        fs::write(self_dir.join("privacy_consent.json"), b"consent").unwrap();
+        fs::write(self_dir.join("privacy_dpapi_vault.json.bak"), b"bak").unwrap();
+        fs::write(self_dir.join("vault_manifest.json"), b"manifest").unwrap();
 
         let (overview, registry) = scan_with_registry(&home, None, Some(&local_app));
-        let self_entry = overview
-            .agents
-            .iter()
-            .find(|a| a.agent_id == "songsong_desk")
-            .expect("self entry");
-        for root in &self_entry.roots {
-            assert!(!root.contains(".cockpit_tools"));
-            assert!(!root.contains("com.jlcodes.cockpit-tools"));
-        }
+        // Data Management must strictly exclude Privacy Cockpit (self)
+        assert!(!overview.agents.iter().any(|a| a.agent_id == SELF_APP_AGENT_ID));
+        assert!(!registry.values().any(|v| v.agent_id == SELF_APP_AGENT_ID));
         assert!(!registry
             .values()
             .any(|v| v.path.to_string_lossy().contains(".cockpit_tools")
@@ -1371,6 +1437,28 @@ mod tests {
                 || v.path.to_string_lossy().contains("backups")
                 || v.path.to_string_lossy().ends_with(".bak")
                 || v.path.to_string_lossy().ends_with("vault_manifest.json")));
+
+        // Settings self-app storage scanner returns songsong_desk cleanly isolated
+        let (self_entry, self_registry) =
+            scan_self_app_with_registry(&home, Some(&local_app), None);
+        assert_eq!(self_entry.agent_id, SELF_APP_AGENT_ID);
+        assert_eq!(self_entry.sizes.cache, 64);
+        for root in &self_entry.roots {
+            assert!(!root.contains(".cockpit_tools"));
+            assert!(!root.contains("com.jlcodes.cockpit-tools"));
+        }
+        assert!(self_registry
+            .values()
+            .any(|v| v.path.to_string_lossy().contains("Cache")));
+        assert!(!self_registry.values().any(|v| {
+            let p = v.path.to_string_lossy();
+            p.contains(".cockpit_tools")
+                || p.contains("com.jlcodes.cockpit-tools")
+                || p.ends_with("privacy_dpapi_vault.json")
+                || p.ends_with("privacy_consent.json")
+                || p.ends_with(".bak")
+                || p.ends_with("vault_manifest.json")
+        }));
 
         let codex_entry = overview
             .agents

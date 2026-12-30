@@ -376,6 +376,8 @@ pub fn run_sync_blocking(app: Option<&AppHandle>, rebuild: bool) -> Result<Profi
         }
 
         let _ = set_state(&conn, "discovered_total_files", "0");
+        // Scan-progress marker only (indicates files discovered up to 90d were visited;
+        // NOT a guarantee of complete historical coverage for growth comparisons).
         let _ = set_state(&conn, "verified_recent_days", "90");
         let _ = set_state(&conn, "last_updated_at_ms", &Utc::now().timestamp_millis().to_string());
         LAST_CLEAN_SYNC_AT_MS.store(Utc::now().timestamp_millis(), Ordering::Release);

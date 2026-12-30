@@ -64,7 +64,6 @@ import { buildWindsurfAccountPresentation } from '../presentation/platformAccoun
 import { scrollElementIntoView } from '../utils/reducedMotion';
 
 import { WindsurfOverviewTabsHeader, WindsurfTab } from '../components/WindsurfOverviewTabsHeader';
-import { WindsurfInstancesContent } from './WindsurfInstancesPage';
 import { QuickSettingsPopover } from '../components/QuickSettingsPopover';
 import { useProviderAccountsPage } from '../hooks/useProviderAccountsPage';
 import { MultiSelectFilterDropdown, type MultiSelectFilterOption } from '../components/MultiSelectFilterDropdown';
@@ -1084,11 +1083,6 @@ export function WindsurfAccountsPage() {
     return sortDirection === 'desc' ? diff : -diff;
   }, [currentAccountId, recommendNowSec, resolveCreditsSummary, resolveQuotaSummary, sortBy, sortDirection]);
 
-  const sortedAccountsForInstances = useMemo(
-    () => [...accounts].sort(compareAccountsBySort),
-    [accounts, compareAccountsBySort],
-  );
-
   const filteredAccounts = useMemo(() => {
     let result = [...accounts];
     if (grouping.activeGroupId) {
@@ -1906,9 +1900,6 @@ export function WindsurfAccountsPage() {
         </>
       )}
 
-      {activeTab === 'instances' && (
-        <WindsurfInstancesContent accountsForSelect={sortedAccountsForInstances} />
-      )}
     </div>
   );
 }

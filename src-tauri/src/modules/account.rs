@@ -2700,25 +2700,23 @@ fn merge_quota_refresh_state_blocking(
     Ok(())
 }
 
+#[cfg(test)]
 #[path = "antigravity_direct_quota.rs"]
 mod direct_quota;
 #[path = "account_quota_policy.rs"]
 mod quota_policy;
 
-/// 所有桌面端配额刷新入口共用同一查询策略。
+/// 所有桌面端配额刷新入口共用官方 agy CLI 查询策略（已移除高风险 Token 直查）。
 pub async fn fetch_quota_with_fresh_token(
     account: &mut Account,
     _skip_cache: bool,
 ) -> crate::error::AppResult<QuotaData> {
     let started_at = chrono::Utc::now().timestamp_micros();
+    account.direct_quota = false;
     let launch_proxy = modules::antigravity_proxy::launch_proxy(&account.id)
         .await
         .map_err(crate::error::AppError::Account)?;
-    let result = if account.direct_quota {
-        direct_quota::fetch(account, &launch_proxy).await
-    } else {
-        modules::antigravity_cli_quota::fetch(account, &launch_proxy).await
-    };
+    let result = modules::antigravity_cli_quota::fetch(account, &launch_proxy).await;
     quota_policy::finish(account, started_at, result, merge_quota_refresh_state).await
 }
 

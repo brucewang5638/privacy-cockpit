@@ -51,6 +51,10 @@ pub struct FileProtectionVerifyReport {
     pub scanned_dir_count: usize,
     #[serde(default)]
     pub unreadable_entries: usize,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub depth_limited: bool,
     /// Honest disclosure of built-in Read vs Bash/MCP tool access boundaries.
     pub tool_scope_note: String,
     pub files: Vec<SensitiveFileCoverageItem>,
@@ -198,6 +202,43 @@ fn is_skipped_scan_dir(name: &str) -> bool {
     )
 }
 
+fn covered_by_codexignore(rel_path: &str, file_name: &str, ignore_lines: &[String]) -> bool {
+    let rel_lower = rel_path.replace('\\', "/").to_lowercase();
+    let name_lower = file_name.to_lowercase();
+    for raw in ignore_lines {
+        let pat = raw.trim();
+        if pat.is_empty() || pat.starts_with('#') || pat.starts_with('!') {
+            continue;
+        }
+        let pat_lower = pat.replace('\\', "/").to_lowercase();
+        let pat_norm = pat_lower.strip_prefix("**/").unwrap_or(&pat_lower);
+        let pat_norm = pat_norm.trim_start_matches('/');
+        if pat_norm.ends_with('/') {
+            let dir_prefix = pat_norm.trim_end_matches('/');
+            if rel_lower.starts_with(&format!("{dir_prefix}/"))
+                || rel_lower.contains(&format!("/{dir_prefix}/"))
+            {
+                return true;
+            }
+            continue;
+        }
+        if pat_norm == rel_lower || pat_norm == name_lower {
+            return true;
+        }
+        if let Some(prefix) = pat_norm.strip_suffix('*') {
+            if !pat_norm.starts_with('*') && (name_lower.starts_with(prefix) || rel_lower.starts_with(prefix)) {
+                return true;
+            }
+        }
+        if let Some(suffix) = pat_norm.strip_prefix('*') {
+            if !suffix.contains('*') && (name_lower.ends_with(suffix) || rel_lower.ends_with(suffix)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn collect_sensitive_files_recursive(
     root: &Path,
     dir: &Path,
@@ -205,9 +246,16 @@ fn collect_sensitive_files_recursive(
     max_depth: usize,
     scanned_dirs: &mut usize,
     unreadable_entries: &mut usize,
+    truncated: &mut bool,
+    depth_limited: &mut bool,
     out: &mut Vec<(String, String)>,
 ) {
-    if depth > max_depth || out.len() >= 120 {
+    if depth > max_depth {
+        *depth_limited = true;
+        return;
+    }
+    if out.len() >= 120 {
+        *truncated = true;
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -223,7 +271,10 @@ fn collect_sensitive_files_recursive(
         let p = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
         if p.is_dir() {
-            if depth < max_depth && !is_skipped_scan_dir(&name) {
+            if is_skipped_scan_dir(&name) {
+                continue;
+            }
+            if depth < max_depth {
                 collect_sensitive_files_recursive(
                     root,
                     &p,
@@ -231,8 +282,12 @@ fn collect_sensitive_files_recursive(
                     max_depth,
                     scanned_dirs,
                     unreadable_entries,
+                    truncated,
+                    depth_limited,
                     out,
                 );
+            } else {
+                *depth_limited = true;
             }
             continue;
         }
@@ -245,6 +300,7 @@ fn collect_sensitive_files_recursive(
             .unwrap_or_else(|_| name.clone());
         out.push((rel, name));
         if out.len() >= 120 {
+            *truncated = true;
             break;
         }
     }
@@ -261,11 +317,17 @@ pub fn verify_sensitive_file_access_policy(
     let deny_rules = read_claude_deny_list(claude_settings_path);
     let claude_deny_configured = !deny_rules.is_empty();
     let codex_ignore_present = workspace_dir.join(".codexignore").exists();
-    let codex_ignore_text = fs::read_to_string(workspace_dir.join(".codexignore")).unwrap_or_default();
+    let ignore_lines: Vec<String> = fs::read_to_string(workspace_dir.join(".codexignore"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
 
     let mut found_files = Vec::new();
     let mut scanned_dir_count = 0usize;
     let mut unreadable_entries = 0usize;
+    let mut truncated = false;
+    let mut depth_limited = false;
     collect_sensitive_files_recursive(
         workspace_dir,
         workspace_dir,
@@ -273,6 +335,8 @@ pub fn verify_sensitive_file_access_policy(
         3,
         &mut scanned_dir_count,
         &mut unreadable_entries,
+        &mut truncated,
+        &mut depth_limited,
         &mut found_files,
     );
     found_files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -280,8 +344,8 @@ pub fn verify_sensitive_file_access_policy(
     let mut files = Vec::new();
     for (rel_path, name) in found_files {
         let in_claude_deny = covered_by_claude_deny(&name, &deny_rules);
-        let in_soft_ignore = codex_ignore_present
-            && (codex_ignore_text.contains(".env") || codex_ignore_text.contains("*.pem") || codex_ignore_text.contains("*.key"));
+        let in_soft_ignore =
+            codex_ignore_present && covered_by_codexignore(&rel_path, &name, &ignore_lines);
 
         let (protection_level, detail) = if in_claude_deny {
             (
@@ -291,7 +355,7 @@ pub fn verify_sensitive_file_access_policy(
         } else if in_soft_ignore {
             (
                 "soft_ignore_only".to_string(),
-                "仅被 .codexignore 软忽略覆盖，不等同硬访问边界。".to_string(),
+                "仅被 .codexignore 软忽略规则精确匹配，不等同硬访问边界。".to_string(),
             )
         } else {
             (
@@ -313,6 +377,8 @@ pub fn verify_sensitive_file_access_policy(
         codex_ignore_present,
         scanned_dir_count,
         unreadable_entries,
+        truncated,
+        depth_limited,
         tool_scope_note: "Claude Code permissions.deny 仅保证内置 Read 工具拒绝；部分 Bash 命令与 MCP 工具仍可能读取文件，高敏感项目需配合操作系统权限或沙箱。".to_string(),
         files,
     })
@@ -344,6 +410,22 @@ mod tests {
         let after = verify_sensitive_file_access_policy(&ws, Some(&claude_cfg)).expect("verify after");
         assert!(after.claude_deny_configured);
         assert!(after.files.iter().all(|f| f.protection_level == "official_deny"));
+    }
+
+    #[test]
+    fn codexignore_matches_per_file_patterns_not_substrings() {
+        let dir = tempdir().expect("tempdir");
+        let ws = dir.path().join("proj");
+        fs::create_dir_all(&ws).expect("create ws");
+        fs::write(ws.join(".env"), "KEY=1").expect("env");
+        fs::write(ws.join("server.key"), "FAKE").expect("key");
+        fs::write(ws.join(".codexignore"), ".env\n").expect("ignore");
+
+        let report = verify_sensitive_file_access_policy(&ws, None).expect("verify");
+        let env_item = report.files.iter().find(|f| f.relative_path == ".env").unwrap();
+        let key_item = report.files.iter().find(|f| f.relative_path == "server.key").unwrap();
+        assert_eq!(env_item.protection_level, "soft_ignore_only");
+        assert_eq!(key_item.protection_level, "exposed");
     }
 
     #[test]

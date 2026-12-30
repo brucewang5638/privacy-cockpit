@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { ModalErrorMessage } from "./ModalErrorMessage";
 import { useDialogSession } from "../hooks/useDialogSession";
 /**
@@ -156,7 +157,7 @@ export const AccountGroupModal = ({
     } catch (err) {
       if (generation === loadGeneration.current) {
         setLoadFailed(true);
-        setError(`${t('common.failed')}: ${String(err)}`);
+        setError(`${t('common.failed')}: ${displayError(err)}`);
       }
     } finally {
       if (generation === loadGeneration.current) setLoading(false);
@@ -173,7 +174,7 @@ export const AccountGroupModal = ({
     void listAccounts().then(rows => {
       if (active) setLoadedAccounts(rows);
     }).catch(error => {
-      if (active) setError(String(error));
+      if (active) setError(displayError(error));
     });
     return () => { active = false; };
   }, [accounts, platformKey, isOpen]);
@@ -755,7 +756,7 @@ export function UniversalGroupAccountPickerModal({
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(displayError(err));
     } finally {
       setSaving(false);
     }
@@ -951,7 +952,7 @@ export const AddToGroupModal = ({ isOpen, onClose, accountIds, sourceGroupId, on
     } catch (err) {
       if (generation === loadGeneration.current) {
         setLoadFailed(true);
-        setError(`${t('common.failed')}: ${String(err)}`);
+        setError(`${t('common.failed')}: ${displayError(err)}`);
       }
     } finally {
       if (generation === loadGeneration.current) setLoading(false);
@@ -990,7 +991,7 @@ export const AddToGroupModal = ({ isOpen, onClose, accountIds, sourceGroupId, on
       await onAdded();
       onClose();
     } catch (err) {
-      setError(t(errorKey, { error: String(err) }));
+      setError(t(errorKey, { error: displayError(err) }));
     } finally {
       busyRef.current = false;
       setBusy(false);

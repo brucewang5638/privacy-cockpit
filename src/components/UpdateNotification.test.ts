@@ -5,7 +5,7 @@ import { loadHookModule, settlePromises } from '../../tests/helpers/reactHookHar
 
 type ButtonProps = {
   children?: ReactNode;
-  className?: string;
+  'aria-label'?: string;
   disabled?: boolean;
   onClick: () => void | Promise<void>;
 };
@@ -24,10 +24,6 @@ function findButtons(node: ReactNode): ButtonProps[] {
     matches.push(...findButtons(child));
   }
   return matches;
-}
-
-function findButton(node: ReactNode, className: string): ButtonProps | undefined {
-  return findButtons(node).find((button) => button.className === className);
 }
 
 function findButtonByText(node: ReactNode, text: string): ButtonProps | undefined {
@@ -85,8 +81,9 @@ function notification(optionsOrState: 'installing' | 'ready' | NotificationOptio
   component.render(() => component.exports.UpdateNotification(props));
 
   return {
-    button(className: string) {
-      const button = findButton(component.flush(), className);
+    closeButton() {
+      // 按操作含义定位，样式或图标变化不影响关闭和安装状态的验证。
+      const button = findButtons(component.flush()).find((item) => item['aria-label'] === 'common.cancel');
       assert.ok(button);
       return button;
     },
@@ -103,7 +100,7 @@ function notification(optionsOrState: 'installing' | 'ready' | NotificationOptio
 
 test('Escape keeps the update dialog open during installation', () => {
   const dialog = notification('installing');
-  assert.equal(dialog.button('modal-close').disabled, true);
+  assert.equal(dialog.closeButton().disabled, true);
   dialog.escape();
   assert.equal(dialog.closeCount(), 0);
 });
@@ -113,8 +110,10 @@ test('Escape closes the ready dialog until the user starts a restart', () => {
   dialog.escape();
   assert.equal(dialog.closeCount(), 1);
 
-  dialog.button('btn btn-primary').onClick();
-  assert.equal(dialog.button('modal-close').disabled, true);
+  const restartButton = dialog.buttonByText('update_notification.restartNow');
+  assert.ok(restartButton);
+  restartButton.onClick();
+  assert.equal(dialog.closeButton().disabled, true);
   dialog.escape();
   assert.equal(dialog.closeCount(), 1);
   dialog.unmount();
@@ -159,7 +158,7 @@ test('install failure exposes Retry Download and fallback Download Now with Esca
     onPrimaryAction: () => { primaryActionCount++; },
   });
 
-  assert.equal(dialog.button('modal-close').disabled, false);
+  assert.equal(dialog.closeButton().disabled, false);
   assert.equal(dialog.buttonByText('update_notification.restartNow'), undefined);
   const retryButton = dialog.buttonByText('update_notification.retryDownload');
   const fallbackButton = dialog.buttonByText('update_notification.action');
@@ -198,7 +197,7 @@ test('post-install relaunch failure keeps Restart CTA and unlocks Escape if retr
   await settlePromises();
 
   assert.equal(restartAttempts, 1);
-  assert.equal(dialog.button('modal-close').disabled, false);
+  assert.equal(dialog.closeButton().disabled, false);
   dialog.escape();
   assert.equal(dialog.closeCount(), 1);
   dialog.unmount();

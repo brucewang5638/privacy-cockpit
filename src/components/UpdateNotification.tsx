@@ -199,7 +199,7 @@ export const UpdateNotification: React.FC<UpdateNotificationProps> = ({
               {modalTitle}
             </h2>
             <button
-              className="modal-close"
+              className="dt-btn-ghost dt-btn-icon"
               onClick={handleClose}
               aria-label={t('common.cancel')}
               disabled={isRestarting || isInstalling}
@@ -215,7 +215,7 @@ export const UpdateNotification: React.FC<UpdateNotificationProps> = ({
           </div>
           <div className="modal-footer">
             <button
-              className="btn btn-secondary"
+              className="dt-btn"
               onClick={handleClose}
               disabled={isRestarting || isInstalling}
             >
@@ -238,7 +238,7 @@ export const UpdateNotification: React.FC<UpdateNotificationProps> = ({
             {modalTitle}
           </h2>
           <button
-            className="modal-close"
+            className="dt-btn-ghost dt-btn-icon"
             onClick={handleClose}
             aria-label={t('common.cancel')}
             disabled={isRestarting || isInstalling}
@@ -347,7 +347,7 @@ export const UpdateNotification: React.FC<UpdateNotificationProps> = ({
         </div>
         <div className="modal-footer">
           <button
-            className="btn btn-secondary"
+            className="dt-btn"
             onClick={handleClose}
             disabled={isRestarting || isInstalling}
           >
@@ -359,7 +359,7 @@ export const UpdateNotification: React.FC<UpdateNotificationProps> = ({
           </button>
           {showSkipAction && (
             <button
-              className="btn btn-ghost"
+              className="dt-btn-ghost"
               onClick={handleSkipUpdate}
               disabled={isSkipping || isRestarting || isInstalling}
             >
@@ -369,44 +369,44 @@ export const UpdateNotification: React.FC<UpdateNotificationProps> = ({
           {isError ? (
             <>
               {!manualDownloadOnly && (
-                <button className="btn btn-secondary" onClick={handleRetryDownload}>
+                <button className="dt-btn" onClick={handleRetryDownload}>
                   <RefreshCw size={16} />
                   {t('update_notification.retryDownload', 'Retry Download')}
                 </button>
               )}
-              <button className="btn btn-primary" onClick={handleFallbackDownload}>
+              <button className="dt-btn-primary" onClick={handleFallbackDownload}>
                 <Download size={16} />
                 {t('update_notification.action')}
               </button>
             </>
           ) : isAuthorizing ? null : isInstalling ? (
-            <button className="btn btn-primary" disabled>
+            <button className="dt-btn-primary" disabled>
               <RefreshCw size={16} className="spin" />
               {t('update_notification.installing', 'Installing...')}
             </button>
           ) : isRestarting ? (
-            <button className="btn btn-primary" disabled>
+            <button className="dt-btn-primary" disabled>
               <RefreshCw size={16} className="spin" />
               {t('update_notification.restarting', 'Restarting...')}
             </button>
           ) : showRestartAction ? (
-            <button className="btn btn-primary" onClick={handleRestartNow}>
+            <button className="dt-btn-primary" onClick={handleRestartNow}>
               <RefreshCw size={16} />
               {t('update_notification.restartNow', 'Restart')}
             </button>
           ) : isDownloading ? (
-            <button className="btn btn-primary" disabled>
+            <button className="dt-btn-primary" disabled>
               <RefreshCw size={16} className="spin" />
               {t('update_notification.downloading', 'Downloading...')}
             </button>
           ) : manualDownloadOnly && !checking ? (
-            <button className="btn btn-primary" onClick={handleFallbackDownload}>
+            <button className="dt-btn-primary" onClick={handleFallbackDownload}>
               <Download size={16} />
               {t('update_notification.action')}
             </button>
           ) : manualDownloadOnly ? null : (
             <button
-              className="btn btn-primary"
+              className="dt-btn-primary"
               onClick={handleTriggerUpdate}
               disabled={!onPrimaryAction}
             >

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import {
+  SELF_APP_AGENT_ID,
   getCachedAgentDataOverview,
   listDataAuditLogs,
   listLocalBackups,
@@ -15,11 +16,46 @@ import {
   type ScanProgressEvent,
 } from '../services/dataManagerService';
 
+export function sanitizeAgentOverview(overview: AgentDataOverview): AgentDataOverview {
+  const agents = overview.agents.filter((a) => a.agentId !== SELF_APP_AGENT_ID);
+  const largeItems = (overview.largeItems ?? []).filter(
+    (item) => item.agentId !== SELF_APP_AGENT_ID,
+  );
+  const totalBytes = agents.reduce((s, a) => s + a.sizes.total, 0);
+  const safeCleanableBytes = agents.reduce((s, a) => s + a.sizes.safeCleanable, 0);
+  const sessionsBytes = agents.reduce((s, a) => s + a.sizes.sessions, 0);
+  const coreBytes = agents.reduce((s, a) => s + a.sizes.core, 0);
+  return {
+    ...overview,
+    agents,
+    largeItems,
+    totalBytes,
+    safeCleanableBytes,
+    sessionsBytes,
+    coreBytes,
+  };
+}
+
 export function mergePartialEntry(
   prev: AgentDataOverview | null,
   entry: AgentStorageEntry,
 ): AgentDataOverview {
-  const existing = prev ? prev.agents.filter((a) => a.agentId !== entry.agentId) : [];
+  if (entry.agentId === SELF_APP_AGENT_ID) {
+    return (
+      prev ?? {
+        scannedAtMs: Date.now(),
+        totalBytes: 0,
+        safeCleanableBytes: 0,
+        sessionsBytes: 0,
+        coreBytes: 0,
+        agents: [],
+        largeItems: [],
+      }
+    );
+  }
+  const existing = prev
+    ? prev.agents.filter((a) => a.agentId !== entry.agentId && a.agentId !== SELF_APP_AGENT_ID)
+    : [];
   const agents = [...existing, entry].sort((a, b) => b.sizes.total - a.sizes.total);
   const totalBytes = agents.reduce((s, a) => s + a.sizes.total, 0);
   const safeCleanableBytes = agents.reduce((s, a) => s + a.sizes.safeCleanable, 0);
@@ -93,7 +129,7 @@ export const useDataManagerStore = create<DataManagerState>((set, get) => ({
     try {
       const cached = await getCachedAgentDataOverview();
       if (cached) {
-        set({ overview: cached, hydrated: true, scanError: null });
+        set({ overview: sanitizeAgentOverview(cached), hydrated: true, scanError: null });
         return;
       }
     } catch {
@@ -130,7 +166,7 @@ export const useDataManagerStore = create<DataManagerState>((set, get) => ({
         });
         const data = await scanAgentDataOverview(scanId);
         if (data) {
-          set({ overview: data, hydrated: true, scanError: null });
+          set({ overview: sanitizeAgentOverview(data), hydrated: true, scanError: null });
         }
         return data;
       } catch (err) {
@@ -153,7 +189,7 @@ export const useDataManagerStore = create<DataManagerState>((set, get) => ({
     try {
       const data = await scanSingleAgentData(agentId);
       if (data) {
-        set({ overview: data, hydrated: true });
+        set({ overview: sanitizeAgentOverview(data), hydrated: true });
       }
       return data;
     } catch (err) {

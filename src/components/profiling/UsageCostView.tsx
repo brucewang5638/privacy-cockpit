@@ -1,15 +1,20 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Pencil, X } from 'lucide-react';
 import { EChartBox, type ChartPalette } from '../charts/EChartBox';
 import { Eli5Tip } from '../common/Eli5Tip';
 import {
+  StaleProfilingRequestGuard,
   aggregateWeeklySeries,
+  isTauriRuntime,
+  queryProfilingIndex,
   type ProfilingQueryResponse,
 } from '../../services/profilingIndexService';
 import {
   formatDurationMsSafe,
   formatExactInt,
   formatPctSafe,
+  formatPricingStatusLabel,
+  formatProjectLabel,
   formatShortDate,
   formatTokensSafe,
   formatUsdSafe,
@@ -57,6 +62,14 @@ export function UsageCostView({
   );
   const [comparePrev, setComparePrev] = useState(false);
   const [sessionSort, setSessionSort] = useState<SessionSortKey>('tokens');
+  const [selectedBucket, setSelectedBucket] = useState<{
+    label: string;
+    startDay: string;
+    endDay: string;
+  } | null>(null);
+  const [drilldownResp, setDrilldownResp] = useState<ProfilingQueryResponse | null>(null);
+  const [drilldownLoading, setDrilldownLoading] = useState(false);
+  const drillGuardRef = useRef(new StaleProfilingRequestGuard());
 
   const [monthlySubUsd, setMonthlySubUsd] = useState<number | null>(readStoredMonthlySub);
   const [editingSub, setEditingSub] = useState(false);
@@ -66,13 +79,21 @@ export function UsageCostView({
   const effectiveGranularity = data.rangeDays === 90 ? granularity : 'day';
   const totalTokens = data.current.totalTokens.value ?? 0;
   const totalSessions = data.current.sessions.value ?? 0;
-  const estUsd = data.current.estimatedUsd.value ?? 0;
-  const cacheSaveUsd = data.current.cacheSavingsUsd.value ?? 0;
+  const estUsd = data.current.estimatedUsd.value;
+  const cacheSaveUsd = data.current.cacheSavingsUsd.value;
   const cacheHitPct = data.current.cacheHitPct.value ?? 0;
+  const unpricedCount = data.current.unpricedModelCount ?? 0;
+  const pricingCovPct = data.current.pricingCoveragePct?.value ?? 0;
   const avgTokensPerSession = hasSessions && totalSessions > 0 ? totalTokens / totalSessions : null;
 
   const periodSubCost = monthlySubUsd ? monthlySubUsd * (data.rangeDays / 30) : null;
-  const equivToSubRatio = periodSubCost && periodSubCost > 0 && hasSessions ? estUsd / periodSubCost : null;
+  const canComputeSubRatio =
+    periodSubCost !== null &&
+    periodSubCost > 0 &&
+    hasSessions &&
+    estUsd !== null &&
+    unpricedCount === 0;
+  const equivToSubRatio = canComputeSubRatio && estUsd !== null ? estUsd / periodSubCost : null;
 
   const saveSub = () => {
     const trimmed = subInput.trim();
@@ -261,6 +282,47 @@ export function UsageCostView({
     return list.slice(0, 15);
   }, [data.topSessions, sessionSort]);
 
+  const handleTrendClick = (params: { dataIndex?: number }) => {
+    const idx = params.dataIndex;
+    if (typeof idx !== 'number' || !curPts[idx]) return;
+    const pt = curPts[idx];
+    setSelectedBucket({
+      label: pt.startDay === pt.endDay ? pt.startDay : `${pt.startDay} 至 ${pt.endDay}`,
+      startDay: pt.startDay,
+      endDay: pt.endDay,
+    });
+    setDrilldownResp(null);
+    if (!isTauriRuntime()) return;
+    const tok = drillGuardRef.current.next();
+    setDrilldownLoading(true);
+    void queryProfilingIndex({
+      agentId: data.agentId,
+      rangeDays: (data.rangeDays === 7 || data.rangeDays === 90 ? data.rangeDays : 30) as 7 | 30 | 90,
+      project: data.projectFilter,
+      model: data.modelFilter,
+      startDay: pt.startDay,
+      endDay: pt.endDay,
+    })
+      .then((res) => {
+        if (drillGuardRef.current.isLatest(tok)) {
+          setDrilldownResp(res);
+        }
+      })
+      .finally(() => {
+        if (drillGuardRef.current.isLatest(tok)) {
+          setDrilldownLoading(false);
+        }
+      });
+  };
+
+  const drilldownValid =
+    selectedBucket &&
+    drilldownResp &&
+    drilldownResp.windowStartDay === selectedBucket.startDay &&
+    drilldownResp.windowEndDay === selectedBucket.endDay
+      ? drilldownResp
+      : null;
+
   return (
     <div className="oc-tab-stack">
       <ViewLeadBanner
@@ -272,7 +334,11 @@ export function UsageCostView({
         }
         note={
           hasSessions
-            ? `按公开参考 API 单价估算等价费用约 ${formatUsdSafe(estUsd)}（非实际账单）；缓存计费与全量输入计费差额约 ${formatUsdSafe(cacheSaveUsd)}。`
+            ? estUsd === null
+              ? `有 ${unpricedCount} 个模型查不到单价，无法估算费用。`
+              : unpricedCount > 0
+                ? `已知单价的用量占 ${pricingCovPct.toFixed(1)}%，估算费用 ${formatUsdSafe(estUsd)}。另有 ${unpricedCount} 个模型缺少单价。缓存读取预计节省 ${cacheSaveUsd !== null ? formatUsdSafe(cacheSaveUsd) : '暂无定价'}。`
+                : `按 API 单价估算 ${formatUsdSafe(estUsd)}，实际费用以账单为准。缓存读取预计节省 ${cacheSaveUsd !== null ? formatUsdSafe(cacheSaveUsd) : '—'}（按 5 分钟写入价为原价的 1.25 倍计算）。`
             : '当前范围无可用记录，可切换时间跨度或查看全部对象。'
         }
         tags={
@@ -304,14 +370,14 @@ export function UsageCostView({
       {editingSub && (
         <section className="dt-group oc-inline-form" aria-label="维护参考月订阅费用">
           <span className="oc-card-meta">
-            仅保存在本机浏览器中（可选），用于对照「API 等价费用与订阅费用之比」，不代表实际经济回报：
+            选填，只保存在本机。用来比较按量计费和订阅的费用。
           </span>
           <div className="oc-inline-form-controls">
             <input
               type="number"
               min="0"
               step="1"
-              className="oc-input"
+              className="dt-input oc-input"
               placeholder="例如 20 或 200（美元/月）"
               value={subInput}
               onChange={(e) => setSubInput(e.target.value)}
@@ -342,15 +408,29 @@ export function UsageCostView({
         </section>
       )}
 
-      {periodSubCost !== null && equivToSubRatio !== null && (
+      {periodSubCost !== null && hasSessions && (
         <section className="dt-group oc-sub-ratio-bar" aria-label="API 等价费用与订阅费用之比">
-          <div>
-            <strong>API 等价费用与订阅费用之比：{equivToSubRatio.toFixed(2)}×</strong>
-            <span className="oc-card-meta" style={{ marginLeft: 10 }}>
-              本期估算 {formatUsdSafe(estUsd)} ÷ 按 {data.rangeDays} 天折算订阅费 {formatUsdSafe(periodSubCost)}
-            </span>
-          </div>
-          <span className="oc-pill is-warn">估算对照 · 非实际经济回报</span>
+          {equivToSubRatio !== null && estUsd !== null ? (
+            <>
+              <div>
+                <strong>API 等价费用与订阅费用之比：{equivToSubRatio.toFixed(2)}×</strong>
+                <span className="oc-card-meta" style={{ marginLeft: 10 }}>
+                  本期估算 {formatUsdSafe(estUsd)} ÷ 按 {data.rangeDays} 天折算订阅费 {formatUsdSafe(periodSubCost)}
+                </span>
+              </div>
+              <span className="oc-pill is-warn">估算对照 · 非实际经济回报</span>
+            </>
+          ) : (
+            <>
+              <div>
+                <strong>暂不计算回本倍数</strong>
+                <span className="oc-card-meta" style={{ marginLeft: 10 }}>
+                  当前范围存在 {unpricedCount || '部分'} 个暂无参考定价的模型（已覆盖 {pricingCovPct.toFixed(1)}% 用量），为避免误导已暂停订阅倍率计算。
+                </span>
+              </div>
+              <span className="oc-pill is-muted">定价不完整</span>
+            </>
+          )}
         </section>
       )}
 
@@ -367,14 +447,20 @@ export function UsageCostView({
           metric={data.current.estimatedUsd}
           format="usd"
           tone="warn"
-          subText={hasSessions ? '按公开 API 单价估算，非实际账单' : undefined}
+          subText={
+            hasSessions
+              ? unpricedCount > 0
+                ? `仅含已计价部分（覆盖 ${pricingCovPct.toFixed(1)}%）`
+                : '按公开 API 单价估算，非实际账单'
+              : undefined
+          }
         />
         <MetricKpiCard
-          label="缓存费用差额（估算）"
+          label="缓存读取折扣估算"
           metric={data.current.cacheSavingsUsd}
           format="usd"
           tone="ok"
-          subText={hasSessions ? '缓存计费与全量输入计费差额' : undefined}
+          subText={hasSessions ? '不含 5m 缓存写入附加费（1.25× 假设）' : undefined}
         />
         <MetricKpiCard
           label="单场平均消耗"
@@ -455,11 +541,11 @@ export function UsageCostView({
             <span className="oc-card-title">
               资源消耗趋势（近 {data.rangeDays} 天{effectiveGranularity === 'week' ? ' · 按周' : ' · 按天'}）
             </span>
-            <Eli5Tip text="展示每日或每周 Token 构成、估算 API 等价费用与会话数；上周期覆盖完整时可叠加虚线对比。" />
+            <Eli5Tip text="按天或周看文字用量、估算费用和会话数。上期记录完整时可用虚线对比。" />
           </div>
           <div className="oc-chart-controls">
             {data.rangeDays === 90 && (
-              <div className="dt-seg" role="tablist" aria-label="聚合粒度">
+              <div className="dt-segmented" role="tablist" aria-label="聚合粒度">
                 <button
                   type="button"
                   className={`dt-seg-btn${effectiveGranularity === 'day' ? ' is-active' : ''}`}
@@ -476,7 +562,7 @@ export function UsageCostView({
                 </button>
               </div>
             )}
-            <div className="dt-seg" role="tablist" aria-label="趋势指标">
+            <div className="dt-segmented" role="tablist" aria-label="趋势指标">
               {(
                 [
                   { id: 'tokens', label: 'Token' },
@@ -506,9 +592,94 @@ export function UsageCostView({
           </div>
         </div>
         {hasTrendData ? (
-          <EChartBox option={trendOption} height={268} ariaLabel="资源消耗趋势图" />
+          <EChartBox
+            option={trendOption}
+            height={268}
+            ariaLabel="资源消耗趋势图"
+            onChartClick={handleTrendClick}
+          />
         ) : (
           <div className="oc-empty-inline oc-empty-chart">近 {data.rangeDays} 天暂无该维度的趋势记录</div>
+        )}
+        {selectedBucket && (
+          <div className="oc-drilldown-box">
+            <div className="oc-drilldown-head">
+              <span>
+                所选时段 <strong>{selectedBucket.label}</strong>
+                {drilldownValid && (
+                  <span className="oc-card-meta" style={{ marginLeft: 8 }}>
+                    共 {formatExactInt(drilldownValid.current.sessions.value)} 场 ·{' '}
+                    {formatTokensSafe(drilldownValid.current.totalTokens.value)} Token
+                  </span>
+                )}
+              </span>
+              <button
+                type="button"
+                className="dt-btn-ghost"
+                onClick={() => {
+                  drillGuardRef.current.invalidate();
+                  setSelectedBucket(null);
+                  setDrilldownResp(null);
+                }}
+              >
+                关闭
+              </button>
+            </div>
+            {drilldownLoading ? (
+              <span className="oc-card-meta">正在按该时段精确查询本机记录…</span>
+            ) : !drilldownValid || drilldownValid.topSessions.length === 0 ? (
+              <span className="oc-card-meta">该时段暂无会话记录，可点击其他峰值查看。</span>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {(drilldownValid.byProject.length > 0 || drilldownValid.byModel.length > 0) && (
+                  <div className="oc-ev-grid">
+                    {drilldownValid.byProject.slice(0, 3).map((p) => (
+                      <button
+                        key={`p-${p.project}`}
+                        type="button"
+                        className="oc-ev-chip"
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => onSelectProject(p.project)}
+                      >
+                        <span className="oc-ev-k">项目</span>
+                        <span className="oc-ev-v">
+                          {formatProjectLabel(p.project, p.isUnassigned)} · {formatTokensSafe(p.tokens)}
+                        </span>
+                      </button>
+                    ))}
+                    {drilldownValid.byModel.slice(0, 3).map((m) => (
+                      <button
+                        key={`m-${m.model}`}
+                        type="button"
+                        className="oc-ev-chip"
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => onSelectModel(m.model)}
+                      >
+                        <span className="oc-ev-k">模型</span>
+                        <span className="oc-ev-v">
+                          {m.model} · {formatTokensSafe(m.tokens)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="oc-mini-table">
+                  {drilldownValid.topSessions.slice(0, 6).map((s) => (
+                    <div key={s.fileKey} className="oc-drilldown-row">
+                      <span className="oc-pill is-muted">{resolveAgentLabel(s.agentId)}</span>
+                      <span className="oc-drilldown-proj">
+                        {formatProjectLabel(s.matchedProject ?? s.primaryProject)}
+                      </span>
+                      <span className="oc-card-meta">{s.matchedModel ?? s.primaryModel ?? '—'}</span>
+                      {s.isFilteredSubset && <span className="oc-pill is-accent">筛选切片</span>}
+                      {s.isCrossWindow && <span className="oc-pill is-warn">跨窗</span>}
+                      <span className="oc-drilldown-tok">{formatTokensSafe(s.totalTokens)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </section>
 
@@ -526,26 +697,36 @@ export function UsageCostView({
                 <EChartBox option={modelOption} height={224} ariaLabel="模型分布环图" />
               </div>
               <div className="oc-dist-list">
-                {data.byModel.slice(0, 7).map((m, idx) => (
-                  <button
-                    key={m.model}
-                    type="button"
-                    className="oc-dist-row"
-                    onClick={() => onSelectModel(m.model)}
-                  >
-                    <span
-                      className="oc-dist-dot"
-                      style={{ background: seriesColors[idx % seriesColors.length] }}
-                    />
-                    <span className="oc-dist-main">
-                      <span className="oc-dist-name" title={m.model}>{m.model}</span>
-                      <span className="oc-dist-meta">
-                        {formatTokensSafe(m.tokens)} · {formatUsdSafe(m.estimatedUsd)}（估算）
+                {data.byModel.slice(0, 7).map((m, idx) => {
+                  const pMeta = formatPricingStatusLabel(m.pricingStatus);
+                  return (
+                    <button
+                      key={m.model}
+                      type="button"
+                      className="oc-dist-row"
+                      onClick={() => onSelectModel(m.model)}
+                    >
+                      <span
+                        className="oc-dist-dot"
+                        style={{ background: seriesColors[idx % seriesColors.length] }}
+                      />
+                      <span className="oc-dist-main">
+                        <span className="oc-dist-name" title={m.model}>
+                          {m.model}
+                        </span>
+                        <span className="oc-dist-meta" title={m.pricingSource}>
+                          {formatTokensSafe(m.tokens)} ·{' '}
+                          {m.pricingStatus === 'unpriced'
+                            ? '暂无定价'
+                            : m.pricingStatus === 'explicit_free'
+                              ? '明确免费'
+                              : `${formatUsdSafe(m.estimatedUsd)}（${pMeta.label}）`}
+                        </span>
                       </span>
-                    </span>
-                    <span className="oc-dist-pct">{m.sharePct.toFixed(1)}%</span>
-                  </button>
-                ))}
+                      <span className="oc-dist-pct">{m.sharePct.toFixed(1)}%</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -584,7 +765,17 @@ export function UsageCostView({
                         {formatTokensSafe(ag.totalTokens)}
                       </td>
                       <td className="is-num">{ag.sharePct.toFixed(1)}%</td>
-                      <td className="is-num">{formatUsdSafe(ag.estimatedUsd)}</td>
+                      <td className="is-num">
+                        {(ag.unpricedTokens ?? 0) >= ag.totalTokens && ag.totalTokens > 0 ? (
+                          <span className="oc-card-meta">暂无定价</span>
+                        ) : (ag.unpricedTokens ?? 0) > 0 ? (
+                          <span title={`已计价覆盖 ${(ag.pricingCoveragePct ?? 0).toFixed(1)}%`}>
+                            {formatUsdSafe(ag.estimatedUsd)}*
+                          </span>
+                        ) : (
+                          formatUsdSafe(ag.estimatedUsd)
+                        )}
+                      </td>
                       <td className="is-num">{formatExactInt(ag.sessions)}</td>
                     </tr>
                   ))}
@@ -598,10 +789,10 @@ export function UsageCostView({
       <section className="dt-group oc-card">
         <div className="oc-card-head">
           <div className="oc-card-head-left">
-            <span className="oc-card-title">高消耗会话排行（Top {sortedSessions.length}）</span>
+            <span className="oc-card-title">用量最高的 {sortedSessions.length} 次会话</span>
             <span className="oc-card-meta">不含对话正文，仅展示脱敏统计元数据</span>
           </div>
-          <div className="dt-seg" role="tablist" aria-label="排序方式">
+          <div className="dt-segmented" role="tablist" aria-label="排序方式">
             {(
               [
                 { id: 'tokens', label: 'Token' },
@@ -640,35 +831,56 @@ export function UsageCostView({
                 </tr>
               </thead>
               <tbody>
-                {sortedSessions.map((s) => (
-                  <tr key={s.fileKey}>
-                    <td>
-                      <span className="oc-pill is-muted">{resolveAgentLabel(s.agentId)}</span>
-                    </td>
-                    <td>
-                      {s.primaryProject ? (
-                        <button
-                          type="button"
-                          className="oc-link-btn"
-                          onClick={() => onSelectProject(s.primaryProject!)}
-                        >
-                          {s.primaryProject}
-                        </button>
-                      ) : (
-                        <span className="oc-card-meta">未识别</span>
-                      )}
-                    </td>
-                    <td className="oc-mono-sm">{s.primaryModel || '—'}</td>
-                    <td className="is-num" title={formatExactInt(s.totalTokens)}>
-                      {formatTokensSafe(s.totalTokens)}
-                    </td>
-                    <td className="is-num">{formatPctSafe(s.cacheHitPct, 1)}</td>
-                    <td className="is-num">{formatUsdSafe(s.estimatedUsd)}</td>
-                    <td className="is-num">{formatExactInt(s.turns)}</td>
-                    <td className="is-num">{formatDurationMsSafe(s.activeDurationMs)}</td>
-                    <td className="is-num oc-card-meta">{formatShortDate(s.endedAtMs ?? s.startedAtMs)}</td>
-                  </tr>
-                ))}
+                {sortedSessions.map((s) => {
+                  const displayProj = s.matchedProject ?? s.primaryProject;
+                  const displayModel = s.matchedModel ?? s.primaryModel;
+                  return (
+                    <tr key={s.fileKey}>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                          <span className="oc-pill is-muted">{resolveAgentLabel(s.agentId)}</span>
+                          {s.isChildThread && <span className="oc-pill is-accent">子线程</span>}
+                          {s.isFilteredSubset && <span className="oc-pill is-accent">筛选切片</span>}
+                          {s.isCrossWindow && (
+                            <span
+                              className="oc-pill is-warn"
+                              title={`本期 ${formatTokensSafe(s.totalTokens)} / 全周期 ${formatTokensSafe(s.lifetimeTotalTokens ?? s.totalTokens)}`}
+                            >
+                              跨窗
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td>
+                        {displayProj ? (
+                          <button
+                            type="button"
+                            className="oc-link-btn"
+                            onClick={() => onSelectProject(displayProj)}
+                          >
+                            {formatProjectLabel(displayProj)}
+                          </button>
+                        ) : (
+                          <span className="oc-card-meta">未归属项目</span>
+                        )}
+                      </td>
+                      <td className="oc-mono-sm">{displayModel || '—'}</td>
+                      <td
+                        className="is-num"
+                        title={`本期精确值 ${formatExactInt(s.totalTokens)}${s.isCrossWindow ? ` · 全周期 ${formatExactInt(s.lifetimeTotalTokens ?? s.totalTokens)}` : ''}`}
+                      >
+                        {formatTokensSafe(s.totalTokens)}
+                      </td>
+                      <td className="is-num">{formatPctSafe(s.cacheHitPct, 1)}</td>
+                      <td className="is-num">
+                        {s.estimatedUsd > 0 ? formatUsdSafe(s.estimatedUsd) : '—'}
+                      </td>
+                      <td className="is-num">{formatExactInt(s.turns)}</td>
+                      <td className="is-num">{formatDurationMsSafe(s.activeDurationMs)}</td>
+                      <td className="is-num oc-card-meta">{formatShortDate(s.endedAtMs ?? s.startedAtMs)}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

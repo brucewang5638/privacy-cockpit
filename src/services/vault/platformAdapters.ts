@@ -1,4 +1,6 @@
+import { quotaIssue } from '../../utils/antigravityQuotaIssue';
 import i18n from '../../i18n';
+import { getPlatformPlanBadge } from '../../presentation/platformPlanBadge';
 import type { PlatformId } from '../../types/platform';
 import type { Account } from '../../types/account';
 import {
@@ -58,7 +60,7 @@ function pctToTone(pct: number): QuotaTone {
   return 'ok';
 }
 
-function formatTs(ts: unknown): string | undefined {
+function formatTs(ts: unknown, seconds = false): string | undefined {
   if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return undefined;
   const ms = ts > 1e12 ? ts : ts * 1000;
   const d = new Date(ms);
@@ -67,7 +69,8 @@ function formatTs(ts: unknown): string | undefined {
   const dd = String(d.getDate()).padStart(2, '0');
   const hh = String(d.getHours()).padStart(2, '0');
   const mi = String(d.getMinutes()).padStart(2, '0');
-  return `${d.getFullYear()}/${mm}/${dd} ${hh}:${mi}`;
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${d.getFullYear()}/${mm}/${dd} ${hh}:${mi}${seconds ? ':' + ss : ''}`;
 }
 
 function formatRelativeReset(ts: number | null | undefined, nowMs: number): string | undefined {
@@ -517,6 +520,7 @@ export function adaptCodexAccount(
     label: pres.displayName || raw.email || raw.id,
     subLabel: raw.email && raw.email !== pres.displayName ? raw.email : teamName,
     planBadge: pres.planLabel || raw.plan_type || undefined,
+    planClass: pres.planClass,
     planTitle: pres.planTitle,
     active: activeId === raw.id,
     authStatus,
@@ -531,7 +535,8 @@ export function adaptCodexAccount(
       addedSource: codexAddedSource,
       createdAtText: formatTs(raw.created_at),
       lastSyncedAtText: formatTs(raw.subscription_query_last_success_at ?? raw.token_updated_at),
-      lastRefreshedAtText: formatTs(raw.quota_error?.timestamp ?? raw.token_updated_at),
+      // 只显示成功读取额度的时间，切号、续登录和失败都不更新它。
+      lastRefreshedAtText: formatTs(raw.usage_updated_at, true),
       lastSwitchedAtText: formatTs(raw.last_switched_at ?? raw.last_used),
       lastError: raw.quota_error?.message || raw.reauth_reason || raw.subscription_query_last_error,
     },
@@ -695,14 +700,19 @@ export function adaptAntigravityAccount(
       persistent: true,
     });
   }
-  if (raw.quota_error?.message) {
+  const issue = quotaIssue(raw);
+  const agyErrorDetail = raw.agy_quota_check?.error?.detail?.trim();
+  const agyErrorReason = raw.agy_quota_check?.error?.reason?.trim();
+  if (issue) {
     syncStatus = 'error';
     if (!alerts.some((a) => a.key === 'reauth_required' || a.key === 'verify_required')) {
+      const issueLabel = i18n.t(issue.key);
+      const alertDetail = agyErrorDetail ? `${issueLabel}：${agyErrorDetail}` : issueLabel;
       alerts.push({
         key: 'quota_error',
-        label: '刷新失败',
+        label: '额度未更新',
         severity: 'warning',
-        detail: raw.quota_error.message,
+        detail: alertDetail,
         persistent: true,
       });
     }
@@ -715,13 +725,25 @@ export function adaptAntigravityAccount(
   if (creditsText) detailFields.push({ key: 'ai_credits', label: '可用 AI 积分', value: creditsText });
   if (raw.quota?.subscription_tier) detailFields.push({ key: 'tier', label: '订阅层级', value: raw.quota.subscription_tier });
   if (raw.token?.oauth_client_key) detailFields.push({ key: 'oauth_client', label: 'OAuth 客户端', value: raw.token.oauth_client_key });
+  if (agyErrorDetail || agyErrorReason) {
+    detailFields.push({
+      key: 'quota_diagnostic',
+      label: '最近查询诊断',
+      value: [agyErrorReason, agyErrorDetail].filter(Boolean).join(' · '),
+      mono: true,
+    });
+  }
+
+  const accountEmail = raw.email?.trim() || raw.token?.email?.trim() || '';
+  const displayName = raw.name?.trim() || '';
 
   return {
     id: raw.id,
     platformId,
-    label: raw.name?.trim() || raw.email || raw.id,
-    subLabel: raw.name?.trim() && raw.email ? raw.email : undefined,
+    label: accountEmail || displayName || raw.id,
+    subLabel: accountEmail && displayName && displayName !== accountEmail ? displayName : undefined,
     planBadge: pres.planLabel || raw.quota?.subscription_tier || undefined,
+    planClass: pres.planClass,
     planTitle: pres.planTitle,
     active: activeId === raw.id,
     authStatus,
@@ -737,9 +759,9 @@ export function adaptAntigravityAccount(
       addedSource: raw.token?.oauth_client_key || 'OAuth / 本机',
       createdAtText: formatTs(raw.created_at),
       lastSyncedAtText: formatTs(raw.quota?.last_updated),
-      lastRefreshedAtText: formatTs(raw.quota?.quota_summary_updated_at ?? raw.quota?.last_updated),
+      lastRefreshedAtText: formatTs(raw.quota?.quota_summary_updated_at ?? raw.quota?.last_updated, true),
       lastSwitchedAtText: formatTs(raw.last_switched_at ?? raw.last_used),
-      lastError: raw.quota_error?.message || raw.disabled_reason,
+      lastError: issue ? i18n.t(issue.key) : raw.disabled_reason,
     },
     extras: {
       orgId: raw.quota?.project_id || raw.token?.project_id,
@@ -798,7 +820,7 @@ export function adaptGeminiDesktopAccount(
     quotaMetrics.push({
       key: 'overage_credits',
       label: usage.overage_credits.title || '扩展 AI 积分',
-      valueText: rem != null ? String(rem) : '—',
+      valueText: rem != null ? String(rem) : '未知',
       percentage: 0,
       tone: 'neutral',
       subText: usage.overage_credits.use_overage_ai_credits ? '已开启超额使用' : '未开启超额使用',
@@ -842,12 +864,18 @@ export function adaptGeminiDesktopAccount(
   if (raw.auth_source) detailFields.push({ key: 'auth_source', label: '认证来源', value: raw.auth_source });
   if (raw.user_alias) detailFields.push({ key: 'alias', label: '客户端别名', value: raw.user_alias });
 
+  const accountEmail = raw.email?.trim() || '';
+  const displayName = raw.display_name?.trim() || '';
+  const planPres = getPlatformPlanBadge('gemini_desktop', raw, i18n.t);
+
   return {
     id: raw.id,
     platformId: 'gemini_desktop',
-    label: raw.display_name || raw.email || raw.id,
-    subLabel: raw.display_name && raw.email ? raw.email : undefined,
-    planBadge: raw.plan_tier || usage?.user_tier || raw.source_antigravity_plan || undefined,
+    label: accountEmail || displayName || raw.id,
+    subLabel: accountEmail && displayName && displayName !== accountEmail ? displayName : undefined,
+    planBadge: planPres.label || raw.plan_tier || usage?.user_tier || raw.source_antigravity_plan || undefined,
+    planClass: planPres.className,
+    planTitle: planPres.title,
     active: activeId === raw.id,
     authStatus,
     resourceStatus: deriveResourceStatus(quotaMetrics, alerts),
@@ -863,7 +891,7 @@ export function adaptGeminiDesktopAccount(
       addedSource: raw.auth_source,
       createdAtText: formatTs(raw.created_at),
       lastSyncedAtText: formatTs(raw.updated_at),
-      lastRefreshedAtText: formatTs(usage?.fetched_at),
+      lastRefreshedAtText: formatTs(usage?.fetched_at, true),
       lastSwitchedAtText: formatTs(raw.last_switched_at ?? raw.last_used_at),
       lastError: raw.reauth_reason || usage?.error_message || undefined,
     },
@@ -997,10 +1025,12 @@ export function adaptGenericAccount(
     }
   }
 
-  const email = typeof obj.email === 'string' ? obj.email : '';
-  const name = typeof obj.name === 'string' ? obj.name : '';
-  const label = pres?.displayName || name || email || `${platformId}-${id.slice(0, 6)}`;
-  const subLabel = email && email !== label ? email : undefined;
+  const email = typeof obj.email === 'string' ? obj.email.trim() : '';
+  const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+  const presDisplay = pres?.displayName?.trim() || '';
+  const label = email || presDisplay || name || `${platformId}-${id.slice(0, 6)}`;
+  const secondary = name || (presDisplay && presDisplay !== label ? presDisplay : '');
+  const subLabel = secondary && secondary !== label ? secondary : undefined;
   const planBadge =
     pres?.planLabel ||
     (typeof obj.plan_type === 'string' && obj.plan_type ? obj.plan_type : undefined);
@@ -1032,6 +1062,7 @@ export function adaptGenericAccount(
     label,
     subLabel,
     planBadge,
+    planClass: pres?.planClass,
     planTitle: pres?.planTitle,
     active: activeId === id,
     authStatus,
@@ -1043,10 +1074,10 @@ export function adaptGenericAccount(
     footerMeta: pres?.cycleText || pres?.sublineText || claudeApiBaseUrl || undefined,
     switchedAtText: formatTs(obj.last_switched_at ?? obj.last_used),
     provenance: {
-      addedSource: claudeAddedSource || (typeof obj.auth_source === 'string' ? obj.auth_source : '账号库'),
+      addedSource: claudeAddedSource || (typeof obj.auth_source === 'string' ? obj.auth_source : '账号中心'),
       createdAtText: formatTs(obj.created_at),
       lastSyncedAtText: formatTs(obj.updated_at ?? obj.last_used),
-      lastRefreshedAtText: formatTs(obj.quota_updated_at ?? obj.last_used),
+      lastRefreshedAtText: formatTs(obj.quota_updated_at, true),
       lastSwitchedAtText: formatTs(obj.last_switched_at ?? obj.last_used),
       lastError: errObj?.message || (typeof obj.quota_query_last_error === 'string' ? obj.quota_query_last_error : undefined),
     },

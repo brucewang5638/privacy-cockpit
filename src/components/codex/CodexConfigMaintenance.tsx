@@ -1,3 +1,4 @@
+import { displayError } from '../../utils/displayError';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
@@ -46,7 +47,7 @@ function MaintenanceRows({ instanceId = '__default__', preview, generalSettings,
     } catch (err) {
       if (id === request.current) {
         setStatus(undefined);
-        setError(String(err));
+        setError(displayError(err));
       }
     }
   }, [instanceId]);

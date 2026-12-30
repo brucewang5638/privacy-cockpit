@@ -36,13 +36,13 @@ const VERIFIED_INFO: AgentVerificationInfo = {
 const COMMUNITY_UNVERIFIED_INFO: AgentVerificationInfo = {
   status: 'community_unverified',
   isVerified: false,
-  compactLabel: '待社区验证',
-  pillLabel: '待社区验证',
+  compactLabel: '未验证',
+  pillLabel: '未验证',
   tooltip:
-    '除 Claude、Codex、Antigravity 三个主力外，其余平台尚未完成实测验证，需要社区共同验证与反馈',
-  bannerTitle: '待社区验证',
+    '未做过实测验证，暂不清楚实际表现与可用情况。目前仅 Claude、Codex、Antigravity 已实测验证。',
+  bannerTitle: '该平台未做过实测验证',
   bannerDetail:
-    '目前仅 Claude、Codex、Antigravity 三个主力 Agent 已完成端到端实测验证；其余平台已提供适配入口但暂未逐一实测，实际读取、切换、防护与日志解析效果欢迎社区验证并反馈。',
+    '目前仅对 Claude、Codex、Antigravity 做过完整实测；该平台我们暂未验证过，不确定实际读取、切号、防护或统计是否可用，请谨慎使用。',
 };
 
 export function isAgentVerified(platformId: PlatformId | string): boolean {

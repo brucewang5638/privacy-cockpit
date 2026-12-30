@@ -54,7 +54,7 @@ export function formatSessionUsageCostUsd(value: number | null | undefined): str
   return `$${value.toFixed(4)}`;
 }
 
-export const SESSION_USAGE_SUMMARY_PENDING = "—";
+export const SESSION_USAGE_SUMMARY_PENDING = "未知";
 
 export type SessionUsageSummaryLoadState =
   | "scanning"

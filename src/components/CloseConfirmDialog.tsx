@@ -1,3 +1,4 @@
+import { displayError } from '../utils/displayError';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
@@ -37,7 +38,7 @@ export function CloseConfirmDialog({ trayVisible, onClose }: CloseConfirmDialogP
       });
       onClose();
     } catch (err) {
-      setError(String(err));
+      setError(displayError(err));
       setLoading(false);
     }
   };
@@ -105,6 +106,7 @@ export function CloseConfirmDialog({ trayVisible, onClose }: CloseConfirmDialogP
         <label className="close-dialog-remember">
           <input
             type="checkbox"
+            className="dt-checkbox"
             checked={rememberChoice}
             onChange={(e) => setRememberChoice(e.target.checked)}
           />

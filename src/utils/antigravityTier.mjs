@@ -12,7 +12,7 @@ export default (() => {
   return function getAntigravityTierBadge(quota) {
     const rawTier = quota?.subscription_tier?.trim();
     if (!rawTier || rawTier.toLowerCase() === 'unknown') {
-      return { tier: 'UNKNOWN', label: '—', className: 'unknown' };
+      return { tier: 'UNKNOWN', label: '未知', className: 'unknown' };
     }
 
     const slug = rawTier.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');

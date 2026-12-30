@@ -3,7 +3,7 @@
 //! Security guarantees:
 //! 1. Root tokenization (`$HOME`, `$APPDATA`, `$LOCALAPPDATA`) enables safe cross-machine restore.
 //! 2. Zip Slip protection rejects `..`, absolute paths, drive prefixes, and symlinks.
-//! 3. Cache/logs/temp directories are ALWAYS excluded from backups.
+//! 3. 普通迁移包排除缓存和日志，删除前快照必须包含本次选中的全部文件。
 //! 4. Credentials (`auth.json`, DPAPI vault, etc.) are excluded by default (`include_credentials = false`)
 //!    and only restored when the user explicitly opts in (`allow_credentials = true`).
 //! 5. SHA-256 verification runs on preview and import; any mismatch aborts cleanly.
@@ -618,45 +618,143 @@ pub fn export_agent_backup(req: &ExportBackupRequest) -> Result<ExportBackupRepo
     Ok(report)
 }
 
-/// Creates a safety snapshot under `<data_dir>/backups/pre-delete-<ts>.zip` before deleting files.
-pub fn create_pre_delete_snapshot(paths: &[(String, String, PathBuf)]) -> Result<PathBuf, String> {
-    if paths.is_empty() {
-        return Err("没有需要备份的路径".to_string());
+// 普通导出允许部分成功；删除和覆盖前只接受逐项校验过、可恢复的完整快照。
+pub(crate) struct SafetySnapshot {
+    pub path: PathBuf,
+    files: HashMap<PathBuf, (u64, String)>,
+}
+
+impl SafetySnapshot {
+    // 归档后新增或改写的文件不在本次授权范围内，保留原件。
+    pub fn covers(&self, path: &Path) -> bool {
+        let Some((len, digest)) = self.files.get(path) else { return false };
+        let Ok(meta) = fs::symlink_metadata(path) else { return false };
+        if !meta.is_file() || is_link(&meta) || meta.len() != *len {
+            return false;
+        }
+        let Ok(mut file) = File::open(path) else { return false };
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash).is_ok() && format!("{:x}", hash.finalize()) == *digest
     }
+}
+
+pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // 包括目录联接点，不能只依赖 is_symlink。
+        if meta.file_attributes() & 0x400 != 0 { return true; }
+    }
+    meta.file_type().is_symlink()
+}
+
+fn write_safety_snapshot(
+    dir: &Path,
+    prefix: &str,
+    items: &[(String, String, String, PathBuf)],
+    home: &Path,
+    roaming: Option<&Path>,
+    local_app: Option<&Path>,
+) -> Result<SafetySnapshot, String> {
+    if items.is_empty() || items.len() > MAX_BACKUP_FILES {
+        return Err(format!("无法完整备份 {} 个文件，请分批操作。", items.len()));
+    }
+    // 校验前不让临时包出现在恢复列表；失败或异常退出该函数时自动清理。
+    fs::create_dir_all(dir).map_err(|e| format!("创建备份目录失败: {e}"))?;
+    let staging = tempfile::tempdir_in(dir).map_err(|e| format!("创建临时快照目录失败: {e}"))?;
+    let temp = staging.path().join("snapshot.zip");
+    let credentials = items.iter().any(|(_, _, kind, _)| kind == "credential");
+    let (count, _, skipped, warnings) =
+        write_zip_from_items(&temp, items, credentials, home, roaming, local_app)?;
+    if count != items.len() || skipped > 0 {
+        return Err(format!("备份不完整（{count}/{}），已取消本次操作并保留原文件。{}",
+            items.len(), warnings.first().map(String::as_str).unwrap_or("请检查文件读取权限和路径。")));
+    }
+
+    let mut archive = ZipArchive::new(File::open(&temp).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("快照回读失败: {e}"))?;
+    let manifest = read_manifest(&mut archive)?;
+    if manifest.entries.len() != items.len() {
+        return Err("快照清单不完整，已取消本次操作。".into());
+    }
+    let mut files = HashMap::new();
+    for (entry, (_, _, _, path)) in manifest.entries.into_iter().zip(items) {
+        let dest = resolve_token_root(&entry.root_token, home, roaming, local_app)?
+            .join(validate_safe_relative(&entry.relative_path)?);
+        validate_safe_relative(&entry.archive_path)?;
+        let mut member = archive.by_name(&entry.archive_path).map_err(|e| format!("快照缺少文件: {e}"))?;
+        let mut hash = Sha256::new();
+        let len = std::io::copy(&mut member, &mut hash).map_err(|e| format!("快照校验失败: {e}"))?;
+        if &dest != path || len != entry.size_bytes || format!("{:x}", hash.finalize()) != entry.sha256
+            || files.insert(path.clone(), (len, entry.sha256)).is_some()
+        {
+            return Err(format!("快照校验失败，已保留原文件 {}", path.display()));
+        }
+    }
+    drop(archive);
+    let path = dir.join(format!("{prefix}-{}-{}.zip", now_ms(), uuid::Uuid::new_v4()));
+    fs::rename(&temp, &path).map_err(|e| format!("保存快照失败: {e}"))?;
+    Ok(SafetySnapshot { path, files })
+}
+
+// 删除前不能套用普通导出的日志过滤器，也不能静默跳过不可读目录或超限文件。
+fn collect_delete_files(
+    path: &Path,
+    depth: usize,
+    files: &mut HashSet<PathBuf>,
+) -> Result<(), String> {
+    let failed = |e| format!("无法完整备份 {}，已取消清理: {e}", path.display());
+    let meta = fs::symlink_metadata(path).map_err(failed)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    if is_link(&meta) || is_protected_filename(path) || depth > 10
+        || (meta.is_dir() && matches!(name.as_str(), "worktrees" | "backups" | ".git" | "node_modules"))
+    {
+        return Err(format!("目标受保护、为链接或目录过深，已取消清理: {}", path.display()));
+    }
+    if meta.is_dir() {
+        for entry in fs::read_dir(path).map_err(failed)? {
+            collect_delete_files(&entry.map_err(failed)?.path(), depth + 1, files)?;
+        }
+    } else if !meta.is_file() || meta.len() > MAX_SINGLE_FILE_BYTES {
+        return Err(format!("无法备份特殊文件或超过 256 MiB 的文件，已取消清理: {}", path.display()));
+    } else {
+        files.insert(path.to_owned());
+        if files.len() > MAX_BACKUP_FILES {
+            return Err("备份文件超过上限，请分批清理。".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn create_pre_delete_snapshot(
+    paths: &[(String, String, PathBuf)],
+) -> Result<SafetySnapshot, String> {
     let (home, roaming, local_app) = resolve_default_dirs();
-    let bdir = backups_dir()?;
-    let dest = bdir.join(format!("pre-delete-{}.zip", now_ms()));
+    pre_delete_snapshot_at(paths, &backups_dir()?, &home, roaming.as_deref(), local_app.as_deref())
+}
+
+fn pre_delete_snapshot_at(
+    paths: &[(String, String, PathBuf)],
+    dir: &Path,
+    home: &Path,
+    roaming: Option<&Path>,
+    local_app: Option<&Path>,
+) -> Result<SafetySnapshot, String> {
     let mut items = Vec::new();
     let mut seen = HashSet::new();
-    for (aid, aname, p) in paths {
-        if !p.exists() {
-            continue;
-        }
-        let Ok(meta) = fs::symlink_metadata(p) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_file() {
-            if !is_protected_filename(p) && seen.insert(p.clone()) {
-                items.push((aid.clone(), aname.clone(), "session".to_string(), p.clone()));
-            }
-        } else if meta.is_dir() {
-            let mut sub = Vec::new();
-            collect_files_recursive(p, &mut sub, 0);
-            for f in sub {
-                if !is_protected_filename(&f) && seen.insert(f.clone()) {
-                    items.push((aid.clone(), aname.clone(), "session".to_string(), f));
-                }
+    for (aid, aname, path) in paths {
+        let mut files = HashSet::new();
+        collect_delete_files(path, 0, &mut files)?;
+        for file in files {
+            if seen.insert(file.clone()) {
+                items.push((aid.clone(), aname.clone(), "session".to_string(), file));
             }
         }
+        if items.len() > MAX_BACKUP_FILES {
+            return Err("备份文件超过上限，请分批清理。".into());
+        }
     }
-    if items.is_empty() {
-        return Err("待删除目标中不包含可备份的普通文件".to_string());
-    }
-    write_zip_from_items(&dest, &items, false, &home, roaming.as_deref(), local_app.as_deref())?;
-    Ok(dest)
+    write_safety_snapshot(dir, "pre-delete", &items, home, roaming, local_app)
 }
 
 fn read_manifest(archive: &mut ZipArchive<File>) -> Result<BackupManifest, String> {
@@ -832,19 +930,23 @@ fn import_backup_with_dirs(
         planned.push((entry, dest, data));
     }
 
-    let backup_path = if overwrite && !to_backup_existing.is_empty() {
-        fs::create_dir_all(backup_dir).map_err(|e| format!("创建回滚快照目录失败: {e}"))?;
-        let snap = backup_dir.join(format!("pre-import-{}.zip", now_ms()));
-        write_zip_from_items(&snap, &to_backup_existing, true, home, roaming, local_app)?;
-        Some(snap.to_string_lossy().to_string())
+    let rollback = if overwrite && !to_backup_existing.is_empty() {
+        Some(write_safety_snapshot(backup_dir, "pre-import", &to_backup_existing, home, roaming, local_app)?)
     } else {
         None
     };
+    let backup_path = rollback.as_ref().map(|snap| snap.path.to_string_lossy().into_owned());
 
     let mut imported_files = 0usize;
     let mut overwritten_files = 0usize;
     for (_entry, dest, data) in planned {
-        let existed = dest.exists();
+        let existed = dest.try_exists().map_err(|e| format!("检查导入目标失败: {e}"))?;
+        // 预览后新建或已经变更的目标不允许被旧快照覆盖。
+        if existed && !rollback.as_ref().is_some_and(|snap| snap.covers(&dest)) {
+            skipped_existing += 1;
+            warnings.push(format!("导入目标有变化，已保留: {}", dest.display()));
+            continue;
+        }
         atomic_write::write_bytes_atomic(&dest, &data)?;
         imported_files += 1;
         if existed {
@@ -1044,6 +1146,96 @@ mod tests {
         assert_eq!(over.overwritten_files, 2);
         assert!(over.backup_path.is_some());
         assert_eq!(fs::read(dst_codex.join("config.toml")).unwrap(), b"model = \"gpt\"");
+    }
+
+    #[test]
+    fn deletion_snapshot_aborts_on_oversize_protected_or_missing_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let bdir = dir.path().join("backups");
+        fs::create_dir_all(&home).unwrap();
+        let small = home.join("small.jsonl");
+        let large = home.join("large.jsonl");
+        fs::write(&small, b"original").unwrap();
+        File::create(&large).unwrap().set_len(MAX_SINGLE_FILE_BYTES + 1).unwrap();
+        let take = |path| pre_delete_snapshot_at(
+            &[("codex".into(), "Codex".into(), small.clone()), ("codex".into(), "Codex".into(), path)],
+            &bdir, &home, None, None,
+        );
+        assert!(take(large.clone()).err().unwrap().contains("large.jsonl"));
+        assert!(take(home.join("gone")).is_err());
+        let protected = home.join("nested");
+        fs::create_dir_all(&protected).unwrap();
+        fs::write(protected.join("auth.json"), b"protected").unwrap();
+        assert!(take(protected).is_err());
+        assert_eq!(fs::read(small).unwrap(), b"original");
+        assert_eq!(fs::metadata(large).unwrap().len(), MAX_SINGLE_FILE_BYTES + 1);
+        assert!(!bdir.exists() || fs::read_dir(bdir).unwrap().count() == 0);
+    }
+
+    #[test]
+    fn cleanup_only_deletes_verified_files_and_snapshot_restores_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let bdir = dir.path().join("backups");
+        let root = home.join("sessions");
+        fs::create_dir_all(root.join("logs")).unwrap();
+        let log = root.join("logs/run.log");
+        let changed = root.join("chat.jsonl");
+        fs::write(&log, b"original log").unwrap();
+        fs::write(&changed, b"old").unwrap();
+        let snapshot = pre_delete_snapshot_at(
+            &[("codex".into(), "Codex".into(), root.clone())], &bdir, &home, None, None,
+        ).unwrap();
+        // 模拟备份刚结束时客户端又改写同长度文件、创建新文件。
+        fs::write(&changed, b"new").unwrap();
+        fs::write(root.join("new.jsonl"), b"extra").unwrap();
+        let (mut bytes, mut files, mut dirs, mut skipped) = (0, 0, 0, 0);
+        agent_data_manager::delete_path_contents_safe(
+            &root, agent_data_manager::DeleteMode::Permanent, Some(&snapshot),
+            &mut bytes, &mut files, &mut dirs, &mut skipped,
+        );
+        assert_eq!((files, skipped), (1, 2));
+        assert!(!log.exists());
+        assert_eq!(fs::read(root.join("new.jsonl")).unwrap(), b"extra");
+        let restored = import_backup_with_dirs(&ImportBackupRequest {
+            archive_path: snapshot.path.to_string_lossy().into_owned(),
+            conflict_policy: "skip".into(),
+            allow_credentials: false,
+            agent_ids: vec![],
+        }, &home, None, None, &bdir).unwrap();
+        assert_eq!(restored.imported_files, 1);
+        assert_eq!(fs::read(log).unwrap(), b"original log");
+        assert_eq!(fs::read(changed).unwrap(), b"new");
+    }
+
+    #[test]
+    fn partial_rollback_snapshot_must_not_overwrite_any_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let backups = dir.path().join("backups");
+        fs::create_dir_all(&home).unwrap();
+        let small = home.join("small.jsonl");
+        let large = home.join("large.jsonl");
+        let archive = backups.join("source.zip");
+        let items: Vec<_> = [small.clone(), large.clone()].into_iter().map(|path| {
+            fs::write(&path, b"replacement").unwrap();
+            ("codex".into(), "Codex".into(), "session".into(), path)
+        }).collect();
+        write_zip_from_items(&archive, &items, false, &home, None, None).unwrap();
+        fs::write(&small, b"keep me").unwrap();
+        // 只设置文件长度，避免给测试分配 256 MiB 内存。
+        File::create(&large).unwrap().set_len(MAX_SINGLE_FILE_BYTES + 1).unwrap();
+        let result = import_backup_with_dirs(&ImportBackupRequest {
+            archive_path: archive.to_string_lossy().into_owned(),
+            conflict_policy: "overwrite_with_backup".into(),
+            allow_credentials: false,
+            agent_ids: vec![],
+        }, &home, None, None, &backups);
+        assert!(result.unwrap_err().contains("large.jsonl"));
+        assert_eq!(fs::read(small).unwrap(), b"keep me");
+        assert_eq!(fs::metadata(large).unwrap().len(), MAX_SINGLE_FILE_BYTES + 1);
+        assert_eq!(fs::read_dir(backups).unwrap().count(), 1);
     }
 
     #[test]

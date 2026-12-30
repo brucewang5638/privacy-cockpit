@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -9,9 +9,13 @@ import {
 import { EChartBox, type ChartPalette } from '../charts/EChartBox';
 import { Eli5Tip } from '../common/Eli5Tip';
 import {
+  StaleProfilingRequestGuard,
   aggregateWeeklySeries,
   buildFactualOverviewSummary,
   buildKeyChangeInsights,
+  buildOverviewDiscoveries,
+  isTauriRuntime,
+  queryProfilingIndex,
   type ProfilingQueryResponse,
   type ProfilingViewId,
 } from '../../services/profilingIndexService';
@@ -22,6 +26,7 @@ import {
   formatDurationMsSafe,
   formatExactInt,
   formatPctSafe,
+  formatProjectLabel,
   formatShortDate,
   formatTokensSafe,
   formatUsdSafe,
@@ -49,7 +54,7 @@ function formatDiagnosticSuggestion(kind: string): string {
     case 'repeated_failure':
       return '建议检查重复报错原因，尝试补充上下文或拆分步骤。';
     case 'repeated_file_read':
-      return '短时重复读取同一文件，可确认是否缺少关键摘要或缓存上下文。';
+      return 'AI 反复读了同一文件，试着直接指出相关段落。';
     case 'bloated_context':
       return '高轮次长会话，可考虑适时开启新会话以降低缓存读取成本。';
     case 'high_abort_rate':
@@ -58,7 +63,7 @@ function formatDiagnosticSuggestion(kind: string): string {
     case 'frequent_compaction':
       return '上下文频繁压缩可能丢失早期细节，建议按阶段拆分任务。';
     case 'high_cost_low_interaction':
-      return '少量指令触发了较大 Token 消耗，建议确认是否携带了过大上下文。';
+      return '指令少但用量高，看看是否带了太多文件。';
     default:
       return '点击查看对应会话与统计证据，自行判断是否需要优化。';
   }
@@ -83,6 +88,9 @@ export function OverviewProfileTab({
     startDay: string;
     endDay: string;
   } | null>(null);
+  const [drilldownResp, setDrilldownResp] = useState<ProfilingQueryResponse | null>(null);
+  const [drilldownLoading, setDrilldownLoading] = useState(false);
+  const drillGuardRef = useRef(new StaleProfilingRequestGuard());
 
   const [distGroup, setDistGroup] = useState<DistGroupMode>(
     data.agentId === 'all' && data.byAgent.length > 1 ? 'agent' : 'model',
@@ -97,6 +105,10 @@ export function OverviewProfileTab({
 
   const summary = useMemo(
     () => buildFactualOverviewSummary(data, resolveAgentLabel),
+    [data, resolveAgentLabel],
+  );
+  const discoveries = useMemo(
+    () => buildOverviewDiscoveries(data, resolveAgentLabel),
     [data, resolveAgentLabel],
   );
   const changeInsights = useMemo(() => buildKeyChangeInsights(data), [data]);
@@ -243,7 +255,7 @@ export function OverviewProfileTab({
             );
           }
           lines.push(
-            `<span style="color:${palette.accent};font-size:11px">点击下钻查看该时段高消耗会话</span>`,
+            `<span style="color:${palette.accent};font-size:11px">点击查看这段时间用量高的会话</span>`,
           );
           return lines.join('<br/>');
         },
@@ -273,15 +285,15 @@ export function OverviewProfileTab({
 
   const drilldownSessions = useMemo(() => {
     if (!selectedBucket) return [];
-    return data.topSessions
-      .filter((s) => {
-        const ts = s.endedAtMs ?? s.startedAtMs;
-        if (!ts) return false;
-        const d = formatShortDate(ts);
-        return d >= selectedBucket.startDay && d <= selectedBucket.endDay;
-      })
-      .slice(0, 5);
-  }, [data.topSessions, selectedBucket]);
+    if (
+      drilldownResp &&
+      drilldownResp.windowStartDay === selectedBucket.startDay &&
+      drilldownResp.windowEndDay === selectedBucket.endDay
+    ) {
+      return drilldownResp.topSessions.slice(0, 6);
+    }
+    return [];
+  }, [drilldownResp, selectedBucket]);
 
   const distMetricLabel =
     distMetric === 'tokens'
@@ -413,6 +425,28 @@ export function OverviewProfileTab({
       startDay: pt.startDay,
       endDay: pt.endDay,
     });
+    setDrilldownResp(null);
+    if (!isTauriRuntime()) return;
+    const tok = drillGuardRef.current.next();
+    setDrilldownLoading(true);
+    void queryProfilingIndex({
+      agentId: data.agentId,
+      rangeDays: (data.rangeDays === 7 || data.rangeDays === 90 ? data.rangeDays : 30) as 7 | 30 | 90,
+      project: data.projectFilter,
+      model: data.modelFilter,
+      startDay: pt.startDay,
+      endDay: pt.endDay,
+    })
+      .then((res) => {
+        if (drillGuardRef.current.isLatest(tok)) {
+          setDrilldownResp(res);
+        }
+      })
+      .finally(() => {
+        if (drillGuardRef.current.isLatest(tok)) {
+          setDrilldownLoading(false);
+        }
+      });
   };
 
   return (
@@ -443,6 +477,25 @@ export function OverviewProfileTab({
             </li>
           ))}
         </ul>
+
+        {discoveries.length > 0 && (
+          <div className="oc-discovery-strip" aria-label="关键画像发现">
+            {discoveries.map((disc) => (
+              <button
+                key={disc.id}
+                type="button"
+                className={`oc-discovery-card is-${disc.tone}`}
+                onClick={() => onSelectView(disc.targetView)}
+              >
+                <div className="oc-discovery-title">{disc.title}</div>
+                <div className="oc-discovery-detail">{disc.detail}</div>
+                <span className="oc-discovery-action">
+                  {disc.actionLabel} <ArrowRight size={11} />
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* 2. Two-Tier KPI Hierarchy: 4 Primary + 4 Secondary */}
@@ -451,7 +504,7 @@ export function OverviewProfileTab({
           label="活跃天数"
           metric={data.current.activeDays}
           format="days"
-          subText={`当前连击 ${formatExactInt(data.currentStreakDays)} 天 · 最长 ${formatExactInt(data.longestStreakDays)} 天`}
+          subText={`近 90 天连击 ${formatExactInt(data.currentStreakDays)} 天 · 最长 ${formatExactInt(data.longestStreakDays)} 天`}
           delta={data.growth.previousWindowCovered ? data.growth.activeDays : undefined}
           onClick={() => onSelectView('habits')}
         />
@@ -460,8 +513,10 @@ export function OverviewProfileTab({
           metric={data.current.sessions}
           format="count"
           subText={
-            data.current.prompts.value !== null
-              ? `${formatExactInt(data.current.prompts.value)} 条用户指令`
+            hasSessions
+              ? data.current.childSessions?.value
+                ? `主会话 ${formatExactInt(data.current.mainSessions?.value)} · 子线程 ${formatExactInt(data.current.childSessions.value)}`
+                : `${formatExactInt(data.current.prompts.value)} 条用户指令`
               : undefined
           }
           delta={data.growth.previousWindowCovered ? data.growth.sessions : undefined}
@@ -472,8 +527,10 @@ export function OverviewProfileTab({
           metric={data.current.distinctProjects}
           format="count"
           subText={
-            data.current.projectSwitches.value !== null
-              ? `切换 ${formatExactInt(data.current.projectSwitches.value)} 次`
+            hasSessions
+              ? (data.current.unassignedProjectSessions ?? 0) > 0
+                ? `归属覆盖 ${(data.current.projectAttributionCoveragePct ?? 0).toFixed(0)}% · 切换 ${formatExactInt(data.current.projectSwitches.value)} 次`
+                : `切换 ${formatExactInt(data.current.projectSwitches.value)} 次`
               : undefined
           }
           delta={data.growth.previousWindowCovered ? data.growth.distinctProjects : undefined}
@@ -521,33 +578,41 @@ export function OverviewProfileTab({
           </div>
           <div
             className={`oc-sec-val${!hasSessions || data.current.estimatedUsd.value === null ? ' is-muted' : ' is-warn'}`}
-            title="按内置公开 API 单价表估算，不代表你实际支付的订阅费用或账单金额"
+            title={data.current.estimatedUsd.note || '按公开 API 价格估算，实际费用以账单为准。'}
           >
             {hasSessions && data.current.estimatedUsd.value !== null
               ? formatUsdSafe(data.current.estimatedUsd.value)
-              : '—'}
+              : hasSessions
+                ? '暂无定价'
+                : '—'}
           </div>
           <span className="oc-sec-sub">
-            {hasSessions ? '按参考 API 单价估算，非实际账单' : '当前范围暂无已索引记录'}
+            {hasSessions
+              ? (data.current.unpricedModelCount ?? 0) > 0
+                ? `已覆盖 ${(data.current.pricingCoveragePct?.value ?? 0).toFixed(1)}% 用量定价`
+                : '按参考 API 单价估算，非实际账单'
+              : '当前范围暂无已索引记录'}
           </span>
         </button>
 
         <button type="button" className="oc-sec-cell" onClick={() => onSelectView('usage-cost')}>
           <div className="oc-sec-top">
-            <span className="oc-kpi-label">缓存费用差额（估算）</span>
+            <span className="oc-kpi-label">缓存读取折扣估算</span>
             <MetricCredibilityBadge credibility={data.current.cacheSavingsUsd.credibility} />
           </div>
           <div
             className={`oc-sec-val${!hasSessions || data.current.cacheSavingsUsd.value === null ? ' is-muted' : ' is-ok'}`}
-            title="按参考 API 价格估算「命中缓存计费」与「全量输入计费」的费用差额，非实际现金节省"
+            title={data.current.cacheSavingsUsd.note || '只估算重复读取节省的费用，不含短期缓存写入费。'}
           >
             {hasSessions && data.current.cacheSavingsUsd.value !== null
               ? formatUsdSafe(data.current.cacheSavingsUsd.value)
-              : '—'}
+              : hasSessions
+                ? '暂无定价'
+                : '—'}
           </div>
           <span className="oc-sec-sub">
             {hasSessions
-              ? `缓存命中 ${formatPctSafe(cacheHitRate ?? 0, 1)}`
+              ? `缓存命中 ${formatPctSafe(cacheHitRate ?? 0, 1)} · 写入按 5m 1.25×`
               : '当前范围暂无已索引记录'}
           </span>
         </button>
@@ -578,11 +643,11 @@ export function OverviewProfileTab({
               <span className="oc-card-title">
                 使用趋势（近 {data.rangeDays} 天{effectiveGranularity === 'week' ? ' · 按周' : ' · 按天'}）
               </span>
-              <Eli5Tip text="与顶部时间范围严格对齐；开启「对比上周期」可叠加前一段等长周期虚线。点击任意柱/点查看当日高消耗会话。" />
+              <Eli5Tip text="虚线显示上期数据。点图表，查看这段时间用量高的会话。" />
             </div>
             <div className="oc-chart-controls">
               {data.rangeDays === 90 && (
-                <div className="dt-seg" role="tablist" aria-label="聚合粒度">
+                <div className="dt-segmented" role="tablist" aria-label="聚合粒度">
                   <button
                     type="button"
                     className={`dt-seg-btn${effectiveGranularity === 'day' ? ' is-active' : ''}`}
@@ -599,7 +664,7 @@ export function OverviewProfileTab({
                   </button>
                 </div>
               )}
-              <div className="dt-seg" role="tablist" aria-label="趋势指标">
+              <div className="dt-segmented" role="tablist" aria-label="趋势指标">
                 {(
                   [
                     { id: 'tokens', label: 'Token' },
@@ -651,25 +716,41 @@ export function OverviewProfileTab({
             <div className="oc-drilldown-box">
               <div className="oc-drilldown-head">
                 <span>
-                  下钻时段：<strong>{selectedBucket.label}</strong>
+                  所选时段 <strong>{selectedBucket.label}</strong>
+                  {drilldownResp && (
+                    <span className="oc-card-meta" style={{ marginLeft: 8 }}>
+                      共 {formatExactInt(drilldownResp.current.sessions.value)} 场 ·{' '}
+                      {formatTokensSafe(drilldownResp.current.totalTokens.value)} Token
+                    </span>
+                  )}
                 </span>
                 <button
                   type="button"
                   className="dt-btn-ghost"
-                  onClick={() => setSelectedBucket(null)}
+                  onClick={() => {
+                    drillGuardRef.current.invalidate();
+                    setSelectedBucket(null);
+                    setDrilldownResp(null);
+                  }}
                 >
                   关闭
                 </button>
               </div>
-              {drilldownSessions.length === 0 ? (
-                <span className="oc-card-meta">该时段未命中前 30 名高消耗会话，可前往「用量与成本」查看更多。</span>
+              {drilldownLoading ? (
+                <span className="oc-card-meta">正在按该时段精确查询本机记录…</span>
+              ) : drilldownSessions.length === 0 ? (
+                <span className="oc-card-meta">该时段暂无会话记录，可切换其他柱状区间查看。</span>
               ) : (
                 <div className="oc-mini-table">
                   {drilldownSessions.map((s) => (
                     <div key={s.fileKey} className="oc-drilldown-row">
                       <span className="oc-pill is-muted">{resolveAgentLabel(s.agentId)}</span>
-                      <span className="oc-drilldown-proj">{s.primaryProject || '未识别项目'}</span>
-                      <span className="oc-card-meta">{s.primaryModel || '—'}</span>
+                      <span className="oc-drilldown-proj">
+                        {formatProjectLabel(s.matchedProject ?? s.primaryProject)}
+                      </span>
+                      <span className="oc-card-meta">{s.matchedModel ?? s.primaryModel ?? '—'}</span>
+                      {s.isFilteredSubset && <span className="oc-pill is-accent">筛选切片</span>}
+                      {s.isCrossWindow && <span className="oc-pill is-warn">跨窗</span>}
                       <span className="oc-drilldown-tok">{formatTokensSafe(s.totalTokens)}</span>
                     </div>
                   ))}
@@ -688,10 +769,10 @@ export function OverviewProfileTab({
                   <span className="oc-card-subtag">按 {distMetricLabel}</span>
                 )}
               </span>
-              <Eli5Tip text="明确标注当前百分比所代表的统计口径，避免将 Token 占比误解为使用频率或工作贡献度。" />
+              <Eli5Tip text="比例随上方选项变化。Token 统计文字用量，无法衡量工作贡献。" />
             </div>
             <div className="oc-chart-controls">
-              <div className="dt-seg" role="tablist" aria-label="分布维度">
+              <div className="dt-segmented" role="tablist" aria-label="分布维度">
                 {data.agentId === 'all' && data.byAgent.length > 0 && (
                   <button
                     type="button"
@@ -718,7 +799,7 @@ export function OverviewProfileTab({
               </div>
               {effectiveDistGroup === 'agent' && (
                 <select
-                  className="oc-select oc-select-sm"
+                  className="dt-select"
                   aria-label="Agent 占比统计口径"
                   value={distMetric}
                   onChange={(e) => setDistMetric(e.target.value as DistMetricMode)}
@@ -823,13 +904,13 @@ export function OverviewProfileTab({
               <span className="oc-card-title">值得关注的问题与建议</span>
             </div>
             <button type="button" className="dt-btn-ghost" onClick={() => onSelectView('diagnosis')}>
-              <span>查看全部诊断（{data.diagnostics.length}）</span>
+              <span>查看问题（{formatExactInt(data.totalDiagnosticsCount ?? data.diagnostics.length)}）</span>
               <ArrowRight size={12} />
             </button>
           </div>
           {overviewDiagnostics.length === 0 ? (
             <div className="oc-empty-inline">
-              当前筛选范围内未检测到连续失败、重复读取或超长高耗等疑似异常。
+              没有发现连续报错、反复读取或用量异常高的会话。
             </div>
           ) : (
             <div className="oc-diag-action-list">
@@ -883,7 +964,7 @@ export function OverviewProfileTab({
                   onClick={() => onSelectProject(p.project)}
                   title={`点击筛选项目：${p.project}`}
                 >
-                  <span className="oc-proj-name">{p.project}</span>
+                  <span className="oc-proj-name">{formatProjectLabel(p.project, p.isUnassigned)}</span>
                   <span className="oc-proj-bar-wrap">
                     <span
                       className="oc-proj-bar"
