@@ -72,13 +72,41 @@ function collectPortableFiles({ releaseDir, executablePath }) {
   // Tauri places externalBin and bundle resources in this directory. Keep the
   // directory name because the runtime resolves it relative to the executable.
   const resourcesDir = path.join(releaseDir, 'resources');
+  const seenArchivePaths = new Set(files.map((f) => f.archivePath));
   if (fs.existsSync(resourcesDir)) {
     for (const sourcePath of listFilesRecursive(resourcesDir)) {
-      files.push({
-        sourcePath,
-        archivePath: path.join('resources', path.relative(resourcesDir, sourcePath)).replaceAll(path.sep, '/'),
-      });
+      const archivePath = path.join('resources', path.relative(resourcesDir, sourcePath)).replaceAll(path.sep, '/');
+      if (!seenArchivePaths.has(archivePath)) {
+        seenArchivePaths.add(archivePath);
+        files.push({ sourcePath, archivePath });
+      }
     }
+  }
+
+  // Also backfill any bundle resources declared in src-tauri/tauri.conf.json
+  // that Tauri didn't mirror into `releaseDir/resources` (e.g. local/CI layout drift).
+  const repoRoot = path.resolve(__dirname, '..', '..');
+  const tauriConfPath = path.join(repoRoot, 'src-tauri', 'tauri.conf.json');
+  const tauriConfDir = path.dirname(tauriConfPath);
+  if (fs.existsSync(tauriConfPath)) {
+    const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
+    const resourceMap = tauriConf?.bundle?.resources;
+    if (resourceMap && typeof resourceMap === 'object' && !Array.isArray(resourceMap)) {
+      for (const [srcRel, dstRel] of Object.entries(resourceMap)) {
+        const archivePath = path.posix.join('resources', String(dstRel).replaceAll('\\', '/'));
+        if (seenArchivePaths.has(archivePath)) continue;
+        const resolvedSrc = path.resolve(tauriConfDir, srcRel);
+        if (fs.statSync(resolvedSrc, { throwIfNoEntry: false })?.isFile()) {
+          seenArchivePaths.add(archivePath);
+          files.push({ sourcePath: resolvedSrc, archivePath });
+        }
+      }
+    }
+  }
+
+  // Fail closed if Claude Desktop auth helper is missing from the portable archive.
+  if (!seenArchivePaths.has('resources/scripts/claude-desktop-auth-helper.cjs')) {
+    throw new Error('Required portable resource missing: resources/scripts/claude-desktop-auth-helper.cjs');
   }
 
   // Some Windows toolchains emit a loader/runtime DLL beside the executable.

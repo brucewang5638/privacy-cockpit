@@ -18,13 +18,23 @@ test('builds a portable archive with the executable, resources and loader DLL', 
   fs.writeFileSync(path.join(releaseDir, 'resources', 'sidecar.exe'), 'sidecar');
   fs.writeFileSync(path.join(releaseDir, 'resources', 'scripts', 'helper.cjs'), 'helper');
 
-  assert.deepEqual(
-    collectPortableFiles({
-      releaseDir,
-      executablePath: path.join(releaseDir, 'privacy-cockpit.exe'),
-    }).map((file) => file.archivePath),
-    ['cockpit-cli-bundled.exe', 'privacy-cockpit.exe', 'resources/scripts/helper.cjs', 'resources/sidecar.exe', 'WebView2Loader.dll'],
-  );
+  const collected = collectPortableFiles({
+    releaseDir,
+    executablePath: path.join(releaseDir, 'privacy-cockpit.exe'),
+  }).map((file) => file.archivePath);
+  for (const required of [
+    'cockpit-cli-bundled.exe',
+    'privacy-cockpit.exe',
+    'resources/scripts/helper.cjs',
+    'resources/scripts/claude-desktop-auth-helper.cjs',
+    'resources/sidecar.exe',
+    'WebView2Loader.dll',
+  ]) {
+    assert.ok(collected.includes(required), `missing required archive entry: ${required}`);
+  }
+  assert.ok(collected.some((p) => p.startsWith('resources/licenses/')), 'missing licenses');
+  assert.ok(collected.some((p) => p.startsWith('resources/native-menu-icons/')), 'missing native-menu-icons');
+  assert.ok(!collected.includes('cockpit-cliproxy.exe'), 'retired engine must not be bundled');
 
   const archivePath = buildWindowsPortableArchive({
     releaseDir,
