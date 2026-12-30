@@ -93,6 +93,20 @@ export function PrivacyChangePreview({
         </div>
       </section>
 
+      {/* P2 / AGENTS.md §7: explicit 4-item reversibility guarantee before applying changes */}
+      <section className="dt-group" aria-label="改动影响与恢复说明">
+        <div className="ps-card-head ps-pad-head">
+          <span className="ps-card-title">应用前确认：影响范围与恢复条件</span>
+          <span className="ps-card-meta">可逆操作 · 不会修改未列出的文件</span>
+        </div>
+        <div className="dt-row dt-row-note" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+          <div><strong>修改什么：</strong>仅写入上方勾选的 {activeCount} 项配置（应用前自动保存独立备份）。</div>
+          <div><strong>不受影响：</strong>你的代码仓库、历史对话上下文及未勾选的客户端配置。</div>
+          <div><strong>能否恢复：</strong>支持通过「设置 → 操作记录与恢复」逐项回滚。</div>
+          <div><strong>恢复条件：</strong>若后续你或客户端手动改过目标文件，恢复会触发冲突检测并保留你的新修改。</div>
+        </div>
+      </section>
+
       {/* Targets Checklist */}
       <section className="dt-group">
         <div className="ps-card-head ps-pad-head">

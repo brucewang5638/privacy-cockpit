@@ -99,6 +99,11 @@ import {
 } from '../services/vault/vaultClientRestartService';
 import { maskSensitiveValue } from '../utils/privacy';
 import { AccountRecycleBinModal } from '../components/AccountRecycleBinModal';
+import { SwitchPreflightDialog } from '../components/vault/SwitchPreflightDialog';
+import {
+  buildSwitchPreflightPlan,
+  type SwitchPreflightPlan,
+} from '../services/vault/switchPreflightModel';
 import type { RecycleBinPlatform } from '../services/accountRecycleBinService';
 import './SongsongAccountVaultPage.css';
 
@@ -138,6 +143,7 @@ export function SongsongAccountVaultPage({
     restarted?: boolean;
   } | null>(null);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [preflightPlan, setPreflightPlan] = useState<SwitchPreflightPlan | null>(null);
   const [fingerprints, setFingerprints] = useState<FingerprintProfileView[]>([]);
   const [fpLoadState, setFpLoadState] = useState<FingerprintLoadState>({ status: 'idle' });
   const fingerprintsCountRef = useRef(0);
@@ -602,6 +608,22 @@ export function SongsongAccountVaultPage({
   const showError = (error: unknown) => setNotice({
     text: displayError(error), error: true,
   });
+  const requestSwitchAccount = (item: VaultAccountItem) => {
+    if (switching || batch) return;
+    if (isFlagshipActivePlatform(item.platformId)) {
+      setPreflightPlan(
+        buildSwitchPreflightPlan({
+          targetAccount: item,
+          platformLabel: getPlatformLabel(item.platformId, t),
+          activeState: accountsApi.activeStates[item.platformId],
+          fingerprintSyncEnabled: syncFingerprintOnAccountSwitch,
+        }),
+      );
+      return;
+    }
+    void switchAccount(item);
+  };
+
   const switchAccount = async (item: VaultAccountItem) => {
     if (switching || batch) return;
     setSwitching(true);
@@ -1259,7 +1281,7 @@ export function SongsongAccountVaultPage({
                               type="button"
                               className="dt-btn-primary"
                               disabled={Boolean(batch) || switching}
-                              onClick={() => void switchAccount(item)}
+                              onClick={() => requestSwitchAccount(item)}
                             >
                               <Play size={10} aria-hidden="true" />
                               <span>切换</span>
@@ -1523,8 +1545,8 @@ export function SongsongAccountVaultPage({
         account={resolvedDrawerAccount}
         onClose={() => setDrawerAccount(null)}
         onSwitch={(acc) => {
-          void switchAccount(acc);
           setDrawerAccount(null);
+          requestSwitchAccount(acc);
         }}
         onRefresh={(acc) => {
           accountsApi.refreshAccount(acc).catch(showError);
@@ -1600,6 +1622,18 @@ export function SongsongAccountVaultPage({
       />
 
       {/* Recycle Bin Modal (codex / antigravity / gemini_desktop) */}
+      {preflightPlan && (
+        <SwitchPreflightDialog
+          plan={preflightPlan}
+          submitting={switching}
+          onCancel={() => setPreflightPlan(null)}
+          onConfirm={() => {
+            const target = preflightPlan.targetAccount;
+            setPreflightPlan(null);
+            void switchAccount(target);
+          }}
+        />
+      )}
       {recyclePlatform && (
         <AccountRecycleBinModal
           platform={recyclePlatform}
