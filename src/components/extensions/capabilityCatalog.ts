@@ -38,6 +38,9 @@ export const CATEGORY_LABEL_MAP: Record<CapabilityCategoryId, string> =
 
 export interface PurposeSynonymGroup {
   triggers: string[];
+  /** Tokens matched ONLY against rawName / displayTitle / zhTitle / tags (never descriptions). */
+  titleTokens?: string[];
+  /** Tokens matched against titles, tags, and (word-bounded) descriptions. */
   tokens: string[];
   /** Optional secondary skills relevant to the same task (scored below direct matches). */
   relatedIds?: string[];
@@ -57,6 +60,7 @@ export const PURPOSE_SYNONYMS: PurposeSynonymGroup[] = [
       'code review',
       'code-review',
     ],
+    titleTokens: ['code-review', 'code review', '代码审查', '审代码'],
     tokens: ['code-review', 'code review', '代码审查', '审代码', 'git diff'],
     suggestLabel: '审代码',
   },
@@ -73,9 +77,26 @@ export const PURPOSE_SYNONYMS: PurposeSynonymGroup[] = [
       '查看 pull request',
       'pr',
     ],
-    tokens: ['github', 'gitlab', 'pull request', 'pull-request', 'pr', '拉取请求'],
+    // Match `github`/`gitlab` ONLY in title/tags so skill-installer's description
+    // ("from a GitHub repo path") never leaks into `查 PR`!
+    titleTokens: ['github', 'gitlab'],
+    tokens: ['pull request', 'pull-request', 'pr', '拉取请求'],
     relatedIds: ['code-review'],
     suggestLabel: '查 PR',
+  },
+  {
+    triggers: [
+      '安装技能',
+      '装技能',
+      '从 github 安装技能',
+      '从github安装技能',
+      'github 安装技能',
+      '下载技能',
+      '获取技能',
+    ],
+    titleTokens: ['skill-installer', 'find-skills'],
+    tokens: ['install', 'skill-installer', '安装技能'],
+    suggestLabel: '安装技能',
   },
   {
     triggers: ['查文档', '看文档', '写文档', '技术文档', '文档'],
@@ -461,6 +482,7 @@ export function normalizeCapabilityKey(raw: string): string {
 }
 
 export interface IntentExpansion {
+  titleTokens: string[];
   tokens: string[];
   relatedIds: string[];
 }
@@ -471,7 +493,7 @@ function queryMatchesTrigger(q: string, compact: string, trig: string): boolean 
   if (q === t || compact === tCompact) return true;
   if (q.split(/[\s,，、/]+/).includes(t)) return true;
   if (q.length <= 14 && q.includes(t) && t.length / q.length >= 0.45) return true;
-  if (compact.length <= 14 && compact.includes(tCompact) && tCompact.length / compact.length >= 0.5) {
+  if (compact.length <= 18 && compact.includes(tCompact) && tCompact.length / compact.length >= 0.45) {
     return true;
   }
   return false;
@@ -479,17 +501,23 @@ function queryMatchesTrigger(q: string, compact: string, trig: string): boolean 
 
 export function resolveIntentExpansion(rawQuery: string): IntentExpansion {
   const q = rawQuery.trim().toLowerCase();
-  if (!q) return { tokens: [], relatedIds: [] };
+  if (!q) return { titleTokens: [], tokens: [], relatedIds: [] };
   const compact = q.replace(/\s+/g, '');
+  const titleTokens = new Set<string>();
   const tokens = new Set<string>();
   const relatedIds = new Set<string>();
   for (const group of PURPOSE_SYNONYMS) {
     if (group.triggers.some((trig) => queryMatchesTrigger(q, compact, trig))) {
+      for (const tok of group.titleTokens ?? []) titleTokens.add(tok.toLowerCase());
       for (const tok of group.tokens) tokens.add(tok.toLowerCase());
       for (const rid of group.relatedIds ?? []) relatedIds.add(rid.toLowerCase());
     }
   }
-  return { tokens: [...tokens], relatedIds: [...relatedIds] };
+  return {
+    titleTokens: [...titleTokens],
+    tokens: [...tokens],
+    relatedIds: [...relatedIds],
+  };
 }
 
 export function expandQueryTerms(rawQuery: string): string[] {
@@ -500,6 +528,7 @@ export function expandQueryTerms(rawQuery: string): string[] {
     if (part.trim()) terms.add(part.trim());
   }
   const expansion = resolveIntentExpansion(q);
+  for (const tok of expansion.titleTokens) terms.add(tok);
   for (const tok of expansion.tokens) terms.add(tok);
   return [...terms];
 }

@@ -782,3 +782,150 @@ test('PDF review guarantees: exact intent ranking, zero false PR/review/long-que
     plan.entries.length,
   );
 });
+
+test('reverse search tests: 查 PR excludes skill-installer, 从 GitHub 安装技能 finds skill-installer, and coveredClients counts concrete clients', () => {
+  const clientTargets: Target[] = [
+    makeTarget({ targetId: 'cc', platformKey: 'claude_code', displayName: 'Claude Code' }),
+    makeTarget({ targetId: 'cx', platformKey: 'codex', displayName: 'Codex' }),
+    makeTarget({ targetId: 'vs', platformKey: 'vscode', displayName: 'VS Code', isDefaultInstance: true }),
+    makeTarget({ targetId: 'cp', platformKey: 'copilot_cli', displayName: 'Copilot CLI', isDefaultInstance: true }),
+    makeTarget({ targetId: 'gm', platformKey: 'gemini_cli', displayName: 'Gemini CLI', isDefaultInstance: true }),
+  ];
+  const skillsSnap: SkillsSnapshot = {
+    targets: clientTargets,
+    warnings: [],
+    entries: [
+      {
+        skillId: 'code-review',
+        name: 'code-review',
+        description: 'Review local changes',
+        isBuiltin: false,
+        inLibrary: false,
+        hasVariantConflict: false,
+        canonicalSourceTargetId: 'cc',
+        placements: clientTargets.map((t) => ({
+          targetId: t.targetId,
+          skillPath: `C:\\Users\\a\\.agents\\skills\\code-review`,
+          isSharedLink: true,
+          inheritedFrom: 'agents',
+          disabled: false,
+          fileCount: 1,
+          contentHash: 'h1',
+          matchesCanonical: true,
+        })),
+      },
+      {
+        skillId: 'skill-installer',
+        name: 'skill-installer',
+        description: 'Install Codex skills from a curated list or a GitHub repo path.',
+        isBuiltin: false,
+        inLibrary: false,
+        hasVariantConflict: false,
+        canonicalSourceTargetId: 'cx',
+        placements: [
+          {
+            targetId: 'cx',
+            skillPath: 'C:\\Users\\a\\.codex\\skills\\skill-installer',
+            isSharedLink: false,
+            disabled: false,
+            fileCount: 1,
+            contentHash: 'h2',
+            matchesCanonical: true,
+          },
+        ],
+      },
+    ],
+  };
+  const mcpSnap: McpSnapshot = {
+    targets: clientTargets,
+    warnings: [],
+    entries: [
+      {
+        serverId: 'github',
+        isBuiltin: false,
+        inLibrary: false,
+        builtinAvailable: false,
+        description: 'Read GitHub PRs and Issues',
+        hasVariantConflict: false,
+        canonicalSpec: {
+          transport: 'http',
+          command: null,
+          args: [],
+          url: 'https://api.githubcopilot.com/mcp',
+          env: {},
+          headers: {},
+          cwd: null,
+          bearerTokenEnvVar: null,
+          disabled: false,
+        },
+        placements: [
+          {
+            targetId: 'vs',
+            enabled: true,
+            matchesCanonical: true,
+            spec: {
+              transport: 'http',
+              command: null,
+              args: [],
+              url: 'https://api.githubcopilot.com/mcp',
+              env: {},
+              headers: {},
+              cwd: null,
+              bearerTokenEnvVar: null,
+              disabled: false,
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const items = buildCapabilityItems({
+    mcpRows: rowsFor(mcpSnap),
+    skillRows: rowsFor(skillsSnap),
+    mcpTargets: clientTargets,
+    skillTargets: clientTargets,
+    columns: [
+      { key: 'claude_code', title: 'Claude Code' },
+      { key: 'codex', title: 'Codex' },
+      { key: 'vscode', title: 'VS Code' },
+      { key: 'copilot_cli', title: 'Copilot CLI' },
+      { key: 'gemini_cli', title: 'Gemini CLI' },
+    ],
+    selectedAgent: 'claude_manager',
+    selectedAgentLabel: 'Claude',
+    userMetaByUid: {},
+  });
+
+  // Reverse test 1: 查 PR must NOT include skill-installer
+  const prHits = rankAndFilterCapabilities({
+    items,
+    kindFilter: 'all',
+    originTab: 'user',
+    categoryFilter: 'all',
+    statusFilter: 'all',
+    sortOrder: 'recommended',
+    query: '查 PR',
+    isScopedAgent: true,
+  });
+  assert.equal(prHits[0].rawName, 'github');
+  assert.ok(!prHits.some((h) => h.rawName === 'skill-installer'));
+
+  // Reverse test 2: 从 GitHub 安装技能 MUST find skill-installer first
+  const installHits = rankAndFilterCapabilities({
+    items,
+    kindFilter: 'all',
+    originTab: 'user',
+    categoryFilter: 'all',
+    statusFilter: 'all',
+    sortOrder: 'recommended',
+    query: '从 GitHub 安装技能',
+    isScopedAgent: true,
+  });
+  assert.equal(installHits[0].rawName, 'skill-installer');
+
+  // Client count consistency: VS Code & Copilot CLI counted separately -> 5 clients (not 4)
+  const review = items.find((i) => i.rawName === 'code-review')!;
+  assert.equal(review.coveredAgents.length, 4); // 4 platforms (github-copilot merges VS Code + Copilot CLI)
+  assert.equal(review.coveredClients.length, 5); // 5 concrete clients matching drawer & modal
+});

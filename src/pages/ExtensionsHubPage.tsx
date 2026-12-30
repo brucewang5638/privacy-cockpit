@@ -136,11 +136,20 @@ export function ExtensionsHubPage({
         }
         return [];
       });
+      if (reloadFailedTargetIds.size === 0) {
+        reloadQueues.mcp.dismiss();
+        reloadQueues.skills.dismiss();
+      }
     }
   }, [selectedAgent]);
 
   useEffect(() => {
     setPage(0);
+    // Auto-dismiss stale non-error reload banners when typing a new search
+    if (query.trim() && reloadFailedTargetIds.size === 0 && (mcpReloadNotices.size > 0 || skillsReloadNotices.size > 0)) {
+      reloadQueues.mcp.dismiss();
+      reloadQueues.skills.dismiss();
+    }
   }, [kindFilter, originTab, categoryFilter, statusFilter, sortOrder, query]);
 
   useEffect(() => {
@@ -203,6 +212,7 @@ export function ExtensionsHubPage({
         skillRows,
         mcpTargets,
         skillTargets,
+        columns,
         selectedAgent,
         selectedAgentLabel,
         userMetaByUid: metaByUid,
@@ -213,6 +223,7 @@ export function ExtensionsHubPage({
       skillRows,
       mcpTargets,
       skillTargets,
+      columns,
       selectedAgent,
       selectedAgentLabel,
       metaByUid,
@@ -452,11 +463,13 @@ export function ExtensionsHubPage({
       setDrawerUid(item.uid);
       return;
     }
+    const isGlobalSearchInstalled =
+      !isScopedAgent && query.trim().length > 0 && item.row.activeCount > 0;
+    if ((isScopedAgent && item.isActiveInScope) || isGlobalSearchInstalled) {
+      setDrawerUid(item.uid);
+      return;
+    }
     if (isScopedAgent) {
-      if (item.isActiveInScope) {
-        setDrawerUid(item.uid);
-        return;
-      }
       clearDialogErrors();
       setModal({
         type: 'deploy',
@@ -464,11 +477,6 @@ export function ExtensionsHubPage({
         replace: false,
         preselectCurrent: true,
       });
-      return;
-    }
-    if (item.status.kind === 'library_only') {
-      clearDialogErrors();
-      setModal({ type: 'deploy', items: [item], replace: false });
       return;
     }
     clearDialogErrors();
@@ -481,13 +489,28 @@ export function ExtensionsHubPage({
 
   const activeDialogError = mcpInv.dialogError || skillsInv.dialogError;
 
-  const scopedPreselectIds = useMemo(() => {
-    if (!isScopedAgent) return [];
-    return [
+  const defaultScopedClient = useMemo(() => {
+    if (!isScopedAgent) return null;
+    const candidates = [
       ...filterTargetsForAgent(mcpTargets, selectedAgent, 'mcp'),
       ...filterTargetsForAgent(skillTargets, selectedAgent, 'skills'),
-    ].map((t) => t.targetId);
+    ];
+    const unique = new Map<string, Target>();
+    for (const c of candidates) unique.set(c.targetId, c);
+    const list = [...unique.values()].sort(
+      (a, b) => Number(b.isDefaultInstance) - Number(a.isDefaultInstance),
+    );
+    return list[0] ?? null;
   }, [isScopedAgent, mcpTargets, skillTargets, selectedAgent]);
+
+  const defaultScopedClientLabel = defaultScopedClient
+    ? defaultScopedClient.displayName
+    : selectedAgentLabel;
+
+  const scopedPreselectIds = useMemo(() => {
+    if (!defaultScopedClient) return [];
+    return [defaultScopedClient.targetId];
+  }, [defaultScopedClient]);
 
   return (
     <div className="dt-page">
@@ -1099,10 +1122,10 @@ export function ExtensionsHubPage({
                                   : 'is-muted';
 
                         const globalCoverageLine = !isScopedAgent
-                          ? item.coveredAgents.length > 0
-                            ? `${item.coveredAgents.map((c) => c.displayName).slice(0, 3).join('、')}${
-                                item.coveredAgents.length > 3
-                                  ? ` 等 ${item.coveredAgents.length} 个工具`
+                          ? item.coveredClients.length > 0
+                            ? `${item.coveredClients.map((c) => c.displayName).slice(0, 3).join('、')}${
+                                item.coveredClients.length > 3
+                                  ? ` 等 ${item.coveredClients.length} 个客户端`
                                   : ''
                               }${item.isSharedInScope ? ' · 共用一份' : ''}`
                             : item.row.entry.inLibrary
@@ -1110,15 +1133,28 @@ export function ExtensionsHubPage({
                               : ''
                           : '';
 
+                        const isGlobalSearchInstalled =
+                          !isScopedAgent && query.trim().length > 0 && item.row.activeCount > 0;
+                        const isUnverifiedMcpHere =
+                          isMcp &&
+                          (item.status.kind === 'configured_unverified' ||
+                            item.status.kind === 'needs_auth');
+
                         const primaryLabel = item.status.needsAttention
                           ? item.status.nextActionLabel || '去处理'
                           : isScopedAgent
                             ? item.isActiveInScope
-                              ? '看用法'
-                              : `预览添加至 ${selectedAgentLabel}`
-                            : item.status.kind === 'library_only'
-                              ? '选择工具'
-                              : '添加到其他工具';
+                              ? isUnverifiedMcpHere
+                                ? '查看验证步骤'
+                                : '看用法'
+                              : `预览添加至 ${defaultScopedClientLabel}`
+                            : isGlobalSearchInstalled
+                              ? isUnverifiedMcpHere
+                                ? '查看验证步骤'
+                                : '看用法'
+                              : item.status.kind === 'library_only'
+                                ? '选择工具'
+                                : '添加到其他工具';
 
                         const isPrimaryAccent =
                           item.status.needsAttention ||
@@ -1247,6 +1283,7 @@ export function ExtensionsHubPage({
         item={drawerItem}
         targets={allTargetsMerged}
         columns={columns}
+        scopedAgentId={isScopedAgent ? selectedAgent : undefined}
         scopedAgentLabel={isScopedAgent ? selectedAgentLabel : undefined}
         busy={busy}
         saveKind={saveKind}

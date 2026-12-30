@@ -286,6 +286,7 @@ interface TransferExecutionItem {
   key: string;
   entry: TransferPreviewEntry;
   state: 'added' | 'replaced' | 'skipped' | 'failed';
+  verifiedOnReadback?: boolean;
   errorMessage?: string;
 }
 
@@ -295,7 +296,6 @@ interface TransferRunResult {
   snapshot: CapabilitySnapshot | null;
   authHints: string[];
   reloadTargets: string[];
-  firstAddedUid: string | null;
 }
 
 async function executeTransferPlan(params: {
@@ -365,7 +365,6 @@ async function executeTransferPlan(params: {
   const reloadTargetSet = new Set<string>();
   const postMcpMap = new Map<string, McpSnapshot>();
   const postSkillMap = new Map<string, SkillsSnapshot>();
-  let firstAddedUid: string | null = null;
 
   for (const entry of actionable) {
     const key = `${entry.uid}:${entry.targetId}`;
@@ -406,14 +405,19 @@ async function executeTransferPlan(params: {
           errorMessage: syncErr?.message || '写入目标配置失败',
         });
       } else {
-        if (snapOut) postMcpMap.set(entry.targetId, snapOut);
-        if (!firstAddedUid) firstAddedUid = entry.uid;
+        let verifiedOnReadback = false;
+        if (snapOut) {
+          postMcpMap.set(entry.targetId, snapOut);
+          const readbackRow = rowsFor(snapOut).find((r) => r.id === entry.entryId);
+          verifiedOnReadback = Boolean(readbackRow?.sites.has(entry.targetId));
+        }
         reloadTargetSet.add(entry.targetLabel);
         if (entry.needsAuthHint) authHints.add(entry.needsAuthHint);
         results.push({
           key,
           entry,
           state: entry.disposition === 'will_replace' ? 'replaced' : 'added',
+          verifiedOnReadback,
         });
       }
     } else {
@@ -444,10 +448,14 @@ async function executeTransferPlan(params: {
           errorMessage: syncErr?.message || '写入技能目录失败',
         });
       } else {
-        if (snapOut) postSkillMap.set(entry.targetId, snapOut);
-        if (!firstAddedUid) firstAddedUid = entry.uid;
+        let verifiedOnReadback = false;
+        if (snapOut) {
+          postSkillMap.set(entry.targetId, snapOut);
+          const readbackRow = rowsFor(snapOut).find((r) => r.id === entry.entryId);
+          verifiedOnReadback = Boolean(readbackRow?.sites.has(entry.targetId));
+        }
         reloadTargetSet.add(entry.targetLabel);
-        results.push({ key, entry, state: 'added' });
+        results.push({ key, entry, state: 'added', verifiedOnReadback });
       }
     }
   }
@@ -502,7 +510,6 @@ async function executeTransferPlan(params: {
     snapshot: savedSnap,
     authHints: [...authHints],
     reloadTargets: [...reloadTargetSet],
-    firstAddedUid,
   };
 }
 
@@ -587,9 +594,13 @@ function TransferResultView({
                   <span className="dt-row-label">
                     {item.entry.title}
                     {item.state === 'added'
-                      ? ` 已写入 ${item.entry.targetLabel} 并回读确认`
+                      ? item.verifiedOnReadback
+                        ? ` 已写入 ${item.entry.targetLabel} 并回读确认`
+                        : ` 已提交写入 ${item.entry.targetLabel}，但回读未检测到配置，请检查目标文件`
                       : item.state === 'replaced'
-                        ? ` 已按来源版本替换并回读确认`
+                        ? item.verifiedOnReadback
+                          ? ` 已按来源版本替换并回读确认`
+                          : ` 已提交替换 ${item.entry.targetLabel}，但回读未检测到变更，请检查目标文件`
                         : item.state === 'failed'
                           ? ` 写入 ${item.entry.targetLabel} 失败`
                           : ` 原已存在或无需重复写入`}
@@ -599,16 +610,30 @@ function TransferResultView({
                   )}
                 </div>
               </div>
-              {item.state === 'failed' && (
-                <button
-                  type="button"
-                  className="dt-btn ex-mini-btn"
-                  disabled={busy}
-                  onClick={() => onRetryFailed(item.entry)}
-                >
-                  只重试失败项
-                </button>
-              )}
+              <div className="ex-inline-actions" style={{ flexShrink: 0 }}>
+                {(item.state === 'added' || item.state === 'replaced') && onOpenUsage && (
+                  <button
+                    type="button"
+                    className="dt-btn ex-mini-btn"
+                    onClick={() => {
+                      onOpenUsage(item.entry.uid);
+                      onClose();
+                    }}
+                  >
+                    看用法
+                  </button>
+                )}
+                {item.state === 'failed' && (
+                  <button
+                    type="button"
+                    className="dt-btn ex-mini-btn"
+                    disabled={busy}
+                    onClick={() => onRetryFailed(item.entry)}
+                  >
+                    只重试失败项
+                  </button>
+                )}
+              </div>
             </div>
           );
         })}
@@ -673,18 +698,6 @@ function TransferResultView({
           )}
         </div>
         <div className="ex-inline-actions">
-          {result.firstAddedUid && onOpenUsage && (
-            <button
-              type="button"
-              className="dt-btn"
-              onClick={() => {
-                onOpenUsage(result.firstAddedUid!);
-                onClose();
-              }}
-            >
-              查看使用方法
-            </button>
-          )}
           <button type="button" className="dt-btn-primary" onClick={onClose}>
             完成
           </button>
@@ -2054,7 +2067,7 @@ export function NativeDeployModal({
               >
                 <span className="ex-inline-actions">
                   <CheckCircle2 size={13} style={{ color: 'var(--dt-ok)' }} />
-                  <strong>已添加到 {alreadyTargets.length} 个工具</strong>
+                  <strong>已添加到 {alreadyTargets.length} 个客户端</strong>
                   {!showAlready && (
                     <span className="dt-row-desc">
                       {alreadyTargets.map((t) => targetLabel(t)).join('、')}

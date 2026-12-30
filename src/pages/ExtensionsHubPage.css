@@ -644,8 +644,9 @@
 }
 
 .ex-modal-body {
-  max-height: 68vh;
+  max-height: 74vh;
   overflow-y: auto;
+  padding-bottom: 16px;
 }
 
 .ex-modal-foot {
@@ -1191,7 +1192,8 @@
   border: 1px solid var(--dt-border);
   border-radius: 8px;
   overflow: auto;
-  max-height: 240px;
+  max-height: 250px;
+  padding-bottom: 4px;
   background: var(--dt-surface);
 }
 
@@ -1315,7 +1317,7 @@
 }
 
 .ex-remote-list {
-  max-height: 240px;
+  max-height: 175px;
   overflow-y: auto;
 }
 

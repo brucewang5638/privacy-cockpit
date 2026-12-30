@@ -61,6 +61,7 @@ interface ExtensionDetailDrawerProps {
   item: CapabilityItem | null;
   targets: Target[];
   columns: Column[];
+  scopedAgentId?: string;
   scopedAgentLabel?: string;
   busy: boolean;
   saveKind: (kind: Kind, run: Parameters<Save>[0], inDialog?: boolean) => Promise<boolean>;
@@ -81,6 +82,7 @@ export function ExtensionDetailDrawer({
   item,
   targets,
   columns,
+  scopedAgentId,
   scopedAgentLabel,
   busy,
   saveKind,
@@ -351,7 +353,21 @@ export function ExtensionDetailDrawer({
             ? 'is-err'
             : 'is-muted';
 
-  const confirmScopeLabel = scopedAgentLabel || '目标 AI 工具';
+  // Prefer concrete configured client name(s) over family label (e.g. "Claude Code" instead of "Claude")
+  const scopedConfiguredClientNames =
+    scopedAgentId && scopedAgentId !== 'all'
+      ? relevantTargets
+          .filter(
+            (t) =>
+              resolveAgentPlatformId(t.platformKey) === resolveAgentPlatformId(scopedAgentId) &&
+              isActive(row.sites.get(t.targetId)),
+          )
+          .map((t) => targetDisplay(t))
+      : [];
+  const confirmScopeLabel =
+    scopedConfiguredClientNames.length > 0
+      ? scopedConfiguredClientNames.join('、')
+      : scopedAgentLabel || '目标 AI 工具';
 
   const verificationSteps = usageGuide.verificationSteps ?? [
     '确认本机启动程序、端口或远程授权已就绪。',
@@ -729,7 +745,7 @@ export function ExtensionDetailDrawer({
                     <div className="ex-title-line">
                       <FolderSymlink size={14} style={{ color: 'var(--dt-accent)', flexShrink: 0 }} />
                       <strong className="dt-row-label">
-                        {sharedSkillTargets.length} 个工具共用一份技能
+                        {sharedSkillTargets.length} 个客户端共用一份技能
                       </strong>
                     </div>
                     <span className="dt-row-desc">

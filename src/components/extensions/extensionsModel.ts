@@ -280,6 +280,36 @@ export function explainMcpVariantDiff(
   return { trivialPathOnly: false, summary: '配置项略有差异' };
 }
 
+export interface RowClientChip {
+  targetId: string;
+  platformId: string;
+  displayName: string;
+  conflict: boolean;
+}
+
+export function getRowClientChips(
+  row: Row,
+  allTargets: Target[],
+  columns: Array<{ key: string; title: string }> = [],
+): RowClientChip[] {
+  const byId = new Map(allTargets.map((t) => [t.targetId, t]));
+  const clients: RowClientChip[] = [];
+
+  for (const [targetId, placement] of row.sites.entries()) {
+    const target = byId.get(targetId);
+    if (!target || isSourceOnlyPlatform(target.platformKey)) continue;
+    if (!isActive(placement)) continue;
+    clients.push({
+      targetId,
+      platformId: resolveAgentPlatformId(target.platformKey),
+      displayName: formatTargetLabel(target, columns),
+      conflict: Boolean(placement.pendingUpdate || !placement.matchesCanonical),
+    });
+  }
+
+  return clients.sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+
 export function getRowAgentChips(row: Row, allTargets: Target[]): RowAgentChip[] {
   const byId = new Map(allTargets.map((t) => [t.targetId, t]));
   const grouped = new Map<string, RowAgentChip>();
@@ -544,6 +574,7 @@ export interface CapabilityItem {
   isSharedInScope: boolean;
   isActiveInScope: boolean;
   coveredAgents: RowAgentChip[];
+  coveredClients: RowClientChip[];
   availableSourceAgents: RowAgentChip[];
   searchGroup?: CapabilitySearchGroup;
   searchScore?: number;
@@ -773,6 +804,7 @@ export function buildCapabilityItems(params: {
   skillRows: Row[];
   mcpTargets: Target[];
   skillTargets: Target[];
+  columns?: Array<{ key: string; title: string }>;
   selectedAgent: string;
   selectedAgentLabel: string;
   userMetaByUid: Record<string, CapabilityUserMeta>;
@@ -783,6 +815,7 @@ export function buildCapabilityItems(params: {
     skillRows,
     mcpTargets,
     skillTargets,
+    columns = [],
     selectedAgent,
     selectedAgentLabel,
     userMetaByUid,
@@ -834,6 +867,7 @@ export function buildCapabilityItems(params: {
         : resolved.usageGuide;
 
       const coveredAgents = getRowAgentChips(row, allTargets);
+      const coveredClients = getRowClientChips(row, allTargets, columns);
       const excluded = isScopedAgent ? resolveAgentPlatformId(selectedAgent) : '';
       const availableSourceAgents = coveredAgents.filter((c) => c.platformId !== excluded);
       const isActiveInScope = isScopedAgent
@@ -878,6 +912,7 @@ export function buildCapabilityItems(params: {
         isSharedInScope,
         isActiveInScope,
         coveredAgents,
+        coveredClients,
         availableSourceAgents,
       });
     }
@@ -916,6 +951,7 @@ export function scoreCapabilitySearch(item: CapabilityItem, rawQuery: string): n
   const tagText = item.tags.join(' | ').toLowerCase();
   const catText = item.categories.map((c) => CATEGORY_LABEL_MAP[c] ?? '').join(' | ').toLowerCase();
   const extraSearch = item.row.search.toLowerCase();
+  const combinedHaystack = `${rawName} ${displayTitle} ${zhTitle} ${summary} ${desc} ${tagText}`;
   const expansion = resolveIntentExpansion(q);
 
   // 1. Exact title / raw name / exact curated tag match
@@ -932,7 +968,28 @@ export function scoreCapabilitySearch(item: CapabilityItem, rawQuery: string): n
   // 3. Direct match on tags / categories
   if (matchesToken(tagText, q) || matchesToken(catText, q)) return 75;
 
-  // 4. High-precision intent synonym expansion (only fires on real intent triggers)
+  // 4. Composite multi-concept query (e.g. `从 GitHub 安装技能` matches ASCII `github` + intent `install`)
+  const asciiParts = (q.match(/[a-z][a-z0-9_.-]{2,}/g) ?? []).filter((w) => w !== 'the');
+  if (asciiParts.length > 0 && expansion.tokens.length > 0) {
+    const matchesAscii = asciiParts.every((part) => matchesToken(combinedHaystack, part));
+    const matchesTitleIntent = expansion.titleTokens.some(
+      (term) => rawName === term || matchesToken(rawName, term) || matchesToken(displayTitle, term),
+    );
+    const matchesBodyIntent = expansion.tokens.some((term) => matchesToken(combinedHaystack, term));
+    if (matchesAscii && matchesTitleIntent) return 115;
+    if (matchesAscii && matchesBodyIntent) return 72;
+  }
+
+  // 5. Title-only intent tokens (prevents description-only false hits like `skill-installer` on `查 PR`)
+  for (const term of expansion.titleTokens) {
+    if (rawName === term || displayTitle === term || zhTitle === term) return 110;
+    if (matchesToken(rawName, term) || matchesToken(displayTitle, term) || matchesToken(zhTitle, term)) {
+      return 80;
+    }
+    if (matchesToken(tagText, term)) return 75;
+  }
+
+  // 6. General intent tokens matched on titles / tags
   if (expansion.tokens.length > 0) {
     for (const term of expansion.tokens) {
       if (rawName === term || displayTitle === term || zhTitle === term) return 110;
@@ -946,12 +1003,12 @@ export function scoreCapabilitySearch(item: CapabilityItem, rawQuery: string): n
     }
   }
 
-  // 5. Direct match on summary / description / command
+  // 7. Direct match on summary / description / command
   if (matchesToken(summary, q) || matchesToken(desc, q) || matchesToken(extraSearch, q)) {
     return 35;
   }
 
-  // 6. High-precision synonym match on summary / description (word-bounded!)
+  // 8. High-precision synonym match on summary / description (word-bounded!)
   if (expansion.tokens.length > 0) {
     for (const term of expansion.tokens) {
       if (matchesToken(summary, term) || matchesToken(desc, term)) return 25;
