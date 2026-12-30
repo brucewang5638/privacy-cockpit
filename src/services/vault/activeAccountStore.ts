@@ -133,6 +133,23 @@ export async function refreshFlagshipActiveAccounts(): Promise<void> {
   }
 }
 
+function makeSupersededState(platformId: PlatformId): PlatformActiveAccountState {
+  return {
+    platformId,
+    selectedAccountId: null,
+    localConfig: {
+      status: 'not_checked',
+      accountId: null,
+      displayHint: null,
+      conflictAccountIds: [],
+      reasonCode: 'REQUEST_SUPERSEDED',
+      detail: '等待最新核验',
+      checkedAt: Math.floor(Date.now() / 1000),
+    },
+    runtimeClient: DEFAULT_RUNTIME_NOT_CHECKED,
+  };
+}
+
 export async function refreshPlatformActiveAccount(
   platformId: PlatformId,
 ): Promise<PlatformActiveAccountState | null> {
@@ -145,7 +162,7 @@ export async function refreshPlatformActiveAccount(
     const state = await invoke<PlatformActiveAccountState>('get_platform_active_account_state', {
       platformId: key,
     });
-    if (seqByPlatform[key] !== seq) return activeAccountStore.getState().states[key] ?? null;
+    if (seqByPlatform[key] !== seq) return makeSupersededState(key);
     const normalizedState: PlatformActiveAccountState = { ...state, platformId: key };
     activeAccountStore.setState((prev) => ({
       states: { ...prev.states, [key]: normalizedState },
@@ -153,7 +170,7 @@ export async function refreshPlatformActiveAccount(
     }));
     return normalizedState;
   } catch (err) {
-    if (seqByPlatform[key] !== seq) return activeAccountStore.getState().states[key] ?? null;
+    if (seqByPlatform[key] !== seq) return makeSupersededState(key);
     const errState = makeReadErrorState(key, err);
     activeAccountStore.setState((prev) => ({
       states: { ...prev.states, [key]: errState },

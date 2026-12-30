@@ -63,6 +63,7 @@ import {
   type FingerprintLoadState,
 } from '../services/vault/vaultAccountPrivacySummary';
 import { useAgentTreeStore } from '../stores/useAgentTreeStore';
+import { resolveSwitchUiFeedback } from '../services/vault/switchUiFeedback';
 import { Eli5Tip } from '../components/common/Eli5Tip';
 import { Modal } from '../components/ui/Modal';
 import { SearchInput } from '../components/ui/SearchInput';
@@ -634,20 +635,17 @@ export function SongsongAccountVaultPage({
       // 切号可能创建或复用编号，不能一直显示进入页面时的快照。
       await refreshFingerprints();
       const pfLabel = getPlatformLabel(item.platformId, t);
-      if (supportsClientRestart(item.platformId)) {
-        setSwitchBanner({
-          platformId: item.platformId,
-          platformLabel: pfLabel,
-          accountLabel: item.label,
-          extraNote: result.isWarning ? undefined : result.message || undefined,
-        });
-        if (result.isWarning && result.message) {
-          setNotice({ text: result.message, error: true });
-        }
-      } else if (result.message) {
-        setNotice({ text: result.message, error: result.isWarning });
-      } else {
-        setNotice({ text: `已切换到「${maskLabel(item.label)}」（${pfLabel}）。` });
+      const feedback = resolveSwitchUiFeedback({
+        result,
+        platformId: item.platformId,
+        platformLabel: pfLabel,
+        accountLabel: item.label,
+        maskedAccountLabel: maskLabel(item.label),
+        supportsRestart: supportsClientRestart(item.platformId),
+      });
+      setSwitchBanner(feedback.banner);
+      if (feedback.notice) {
+        setNotice(feedback.notice);
       }
     } catch (error) { showError(error); } finally { setSwitching(false); }
   };

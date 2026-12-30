@@ -1,4 +1,5 @@
 import { normalizeFingerprintPlatform } from './vault/vaultAccountPrivacySummary';
+import { evaluateFlagshipSwitchConfirmation } from './vault/switchUiFeedback';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   applyRefreshOverlayToAccount,
@@ -646,29 +647,21 @@ export function useVaultAccounts(target: PlatformId | 'all') {
         notifyActiveAccountChanged(item.platformId, item.id);
         if (isFlagshipActivePlatform(item.platformId)) {
           const refreshed = await refreshPlatformActiveAccount(item.platformId);
-          const confirmed =
-            refreshed?.localConfig.status === 'confirmed' &&
-            refreshed.localConfig.accountId === item.id;
-          if (item.platformId === 'codex' && !confirmed) {
-            throw new Error(
-              refreshed?.localConfig.detail ||
-                '未能确认切换结果。请核对 Codex 里的账号和工作区，设备编号未改动。',
-            );
+          const check = evaluateFlagshipSwitchConfirmation(refreshed, item.id);
+          if (item.platformId === 'codex' && !check.confirmed) {
+            throw new Error(check.message);
           }
-          if (!confirmed && refreshed?.localConfig.status !== 'unsupported') {
+          if (!check.confirmed) {
             setItems(readSnapshot());
-            const unconfirmedMsg =
-              refreshed?.localConfig.detail ||
-              '已执行切换，但暂未确认本机登录配置已更新，请重启客户端后核对。';
-            emitMascotFeedback('attention', unconfirmedMsg);
+            emitMascotFeedback('attention', check.message);
             return {
               accountStatus: 'unconfirmed',
               deviceOutcome: 'skipped',
               localConfigStatus: 'not_checked',
               restartRequired: true,
-              message: unconfirmedMsg,
+              message: check.message,
               isWarning: true,
-              errorCode: refreshed?.localConfig.reasonCode ?? 'SWITCH_UNCONFIRMED',
+              errorCode: check.errorCode ?? 'SWITCH_UNCONFIRMED',
             };
           }
         }
