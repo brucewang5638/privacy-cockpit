@@ -1,7 +1,5 @@
 import { normalizeFingerprintPlatform } from './vault/vaultAccountPrivacySummary';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import { createStore } from 'zustand/vanilla';
 import { quotaErrorText, quotaRefreshState, refreshVaultQuota, type QuotaRefreshMethods } from './vault/vaultQuotaRefresh';
 import type { PlatformId } from '../types/platform';
 import {
@@ -126,8 +124,15 @@ import {
   saveDpapiCustomProvider,
   setActiveDpapiCustomProvider,
 } from './vault/vaultMigrationService';
+import {
+  activeAccountStore,
+  isFlagshipActivePlatform,
+  refreshFlagshipActiveAccounts,
+  refreshPlatformActiveAccount,
+} from './vault/activeAccountStore';
 import type {
   CustomProviderItem,
+  PlatformActiveAccountState,
   QuotaTone,
   UnifiedVaultAccount,
   VaultQuotaGroup,
@@ -431,17 +436,11 @@ async function updateNoteReal(pid: PlatformId, id: string, note: string): Promis
   }
 }
 
-// 本机登录仅用于显示，不能把识别结果写回账号选择或凭据。
-const codexDisplay = createStore<{ id: string | null }>(() => ({ id: null }));
-let displayRequest = 0;
-async function readCodexLogin() {
-  const seq = ++displayRequest;
-  const id = await invoke<string | null>('get_local_codex_display_account_id').catch(() => null);
-  if (seq === displayRequest) codexDisplay.setState({ id: typeof id === 'string' ? id : null });
-}
-
 export function useVaultAccounts(target: PlatformId | 'all') {
   const [items, setItems] = useState<UnifiedVaultAccount[]>([]);
+  const [activeStates, setActiveStates] = useState<
+    Partial<Record<PlatformId, PlatformActiveAccountState>>
+  >(() => activeAccountStore.getState().states);
   const [loading, setLoading] = useState(false);
   const [refreshSummary, setRefreshSummary] = useState<RefreshScheduleSummary | null>(null);
   const refreshAbortRef = useRef<AbortController | null>(null);
@@ -452,25 +451,39 @@ export function useVaultAccounts(target: PlatformId | 'all') {
       return [];
     }
 
+    const activeStateMap = activeAccountStore.getState().states;
+
     const collectFor = (pid: PlatformId): UnifiedVaultAccount[] => {
       const handle = STORE_MAP[pid];
       if (!handle) return [];
       const state = handle.getState();
-      const selected = state.currentAccountId ?? state.currentAccount?.id ?? null;
-      const activeId = pid === 'codex' ? codexDisplay.getState().id
-        : pid === 'antigravity' || pid === 'antigravity_ide'
-          ? useAccountStore.getState().currentAccountsByTarget[pid]?.id ?? null
-          : selected;
+      const storeSelected = state.currentAccountId ?? state.currentAccount?.id ?? null;
+      const unifiedState = activeStateMap[pid];
+      const isFlagship = isFlagshipActivePlatform(pid);
+
+      // Strictly separate user selection from verified local config identity.
+      const selectedId = unifiedState?.selectedAccountId ?? storeSelected;
+      const localStatus = unifiedState?.localConfig.status ?? (isFlagship ? 'not_checked' : 'unsupported');
+      const confirmedActiveId = isFlagship
+        ? localStatus === 'confirmed'
+          ? unifiedState?.localConfig.accountId ?? null
+          : null
+        : storeSelected;
+
       const rawList = Array.isArray(state.accounts) ? state.accounts : [];
       const list = filterTraeVariant(pid, rawList);
       const refreshState = quotaRefreshState.getState();
       return list
-        .map((r) => adaptGenericAccount(pid, r, activeId))
+        .map((r) => adaptGenericAccount(pid, r, confirmedActiveId))
         .filter((x): x is UnifiedVaultAccount => x !== null)
         .map((row) => {
-          const status = refreshState[`${pid}:${row.id}`] ?? (state.error ? 'error' : undefined);
-          if (!status) return row;
-          return { ...row, syncStatus: status };
+          const syncOverride = refreshState[`${pid}:${row.id}`] ?? (state.error ? 'error' : undefined);
+          return {
+            ...row,
+            localIdentityStatus: localStatus,
+            selectedInApp: Boolean(selectedId && selectedId === row.id),
+            ...(syncOverride ? { syncStatus: syncOverride } : {}),
+          };
         });
     };
 
@@ -493,6 +506,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
 
   useEffect(() => {
     setItems(readSnapshot());
+    setActiveStates(activeAccountStore.getState().states);
     if (!isTauriRuntime()) return;
     const handles =
       target === 'all'
@@ -502,10 +516,16 @@ export function useVaultAccounts(target: PlatformId | 'all') {
           : [];
     const unsubs = handles.map((h) => h.subscribe(() => setItems(readSnapshot())));
     unsubs.push(quotaRefreshState.subscribe(() => setItems(readSnapshot())));
-    if (target === 'all' || target === 'codex') {
-      unsubs.push(codexDisplay.subscribe(() => setItems(readSnapshot())));
-      // 工作台和隐私页也会单独挂载。未核实的上次选择不能标为“使用中”。
-      void readCodexLogin();
+    unsubs.push(
+      activeAccountStore.subscribe((st) => {
+        setActiveStates(st.states);
+        setItems(readSnapshot());
+      }),
+    );
+    if (target === 'all') {
+      void refreshFlagshipActiveAccounts();
+    } else if (isFlagshipActivePlatform(target)) {
+      void refreshPlatformActiveAccount(target);
     }
     return () => {
       unsubs.forEach((fn) => fn());
@@ -532,9 +552,20 @@ export function useVaultAccounts(target: PlatformId | 'all') {
             if (!h) return;
             await h.getState().fetchAccounts?.();
             if (pid === 'codex') {
-              await Promise.all([useCodexAccountStore.getState().fetchCurrentAccount(), readCodexLogin()]);
+              await Promise.all([
+                useCodexAccountStore.getState().fetchCurrentAccount(),
+                refreshPlatformActiveAccount('codex'),
+              ]);
             } else if (pid === 'antigravity' || pid === 'antigravity_ide') {
-              await useAccountStore.getState().fetchCurrentAccount(pid, { fresh: true, allowEmpty: true });
+              await Promise.all([
+                useAccountStore.getState().fetchCurrentAccount(pid, { fresh: true, allowEmpty: true }),
+                refreshPlatformActiveAccount(pid),
+              ]);
+            } else if (pid === 'claude_manager') {
+              await Promise.all([
+                h.getState().fetchCurrentAccountId?.(),
+                refreshPlatformActiveAccount('claude_manager'),
+              ]);
             } else await h.getState().fetchCurrentAccountId?.();
           },
           {
@@ -601,10 +632,32 @@ export function useVaultAccounts(target: PlatformId | 'all') {
         if (item.platformId === 'antigravity' || item.platformId === 'antigravity_ide') {
           await useAccountStore.getState().switchAccount(item.id, item.platformId);
         } else await switchAccount(item.id);
-        if (item.platformId === 'codex') {
-          await readCodexLogin();
-          if (codexDisplay.getState().id !== item.id) {
-            throw new Error('未能确认切换结果。请核对 Codex 里的账号和工作区，设备编号未改动。');
+        if (isFlagshipActivePlatform(item.platformId)) {
+          const refreshed = await refreshPlatformActiveAccount(item.platformId);
+          const confirmed =
+            refreshed?.localConfig.status === 'confirmed' &&
+            refreshed.localConfig.accountId === item.id;
+          if (item.platformId === 'codex' && !confirmed) {
+            throw new Error(
+              refreshed?.localConfig.detail ||
+                '未能确认切换结果。请核对 Codex 里的账号和工作区，设备编号未改动。',
+            );
+          }
+          if (!confirmed && refreshed?.localConfig.status !== 'unsupported') {
+            setItems(readSnapshot());
+            const unconfirmedMsg =
+              refreshed?.localConfig.detail ||
+              '已执行切换，但暂未确认本机登录配置已更新，请重启客户端后核对。';
+            emitMascotFeedback('attention', unconfirmedMsg);
+            return {
+              accountStatus: 'unconfirmed',
+              deviceOutcome: 'skipped',
+              localConfigStatus: 'not_checked',
+              restartRequired: true,
+              message: unconfirmedMsg,
+              isWarning: true,
+              errorCode: refreshed?.localConfig.reasonCode ?? 'SWITCH_UNCONFIRMED',
+            };
           }
         }
         setItems(readSnapshot());
@@ -858,6 +911,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
 
   return {
     items,
+    activeStates,
     loading,
     refreshSummary,
     refresh,

@@ -1,6 +1,9 @@
 import type { Page } from '../types/navigation';
 import type { PlatformId } from '../types/platform';
-import type { UnifiedVaultAccount } from '../services/vault/vaultTypes';
+import type {
+  PlatformActiveAccountState,
+  UnifiedVaultAccount,
+} from '../services/vault/vaultTypes';
 import type { PrivacySummary } from '../services/privacyOverview';
 import type { AgentExtensionCoverage } from '../services/extensionCoverageService';
 
@@ -42,6 +45,7 @@ export interface WorkbenchModelInput {
   tauriLive: boolean;
   loading: boolean;
   accounts: UnifiedVaultAccount[];
+  activeAccountStates?: Partial<Record<PlatformId, PlatformActiveAccountState>>;
   providersCount: number;
   privacy: PrivacySummary;
   extensionCoverage: {
@@ -125,6 +129,7 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     tauriLive,
     loading,
     accounts,
+    activeAccountStates,
     providersCount,
     privacy,
     extensionCoverage,
@@ -149,6 +154,16 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     activeAccount && (isAuthUnusable(activeAccount) || isResourceUnusable(activeAccount)),
   );
 
+  const identityIssues = Object.values(activeAccountStates ?? {}).filter(
+    (s): s is PlatformActiveAccountState =>
+      Boolean(
+        s &&
+          (s.localConfig.status === 'conflict' ||
+            s.localConfig.status === 'read_error' ||
+            s.localConfig.status === 'unmanaged'),
+      ),
+  );
+
   const activeAccountSummary = activeAccount
     ? [
         `当前 ${platformLabel(activeAccount.platformId)}`,
@@ -158,7 +173,18 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
       ]
         .filter(Boolean)
         .join(' · ')
-    : null;
+    : identityIssues.length > 0
+      ? identityIssues
+          .slice(0, 1)
+          .map((s) => {
+            const pf = platformLabel(s.platformId as PlatformId);
+            if (s.localConfig.status === 'conflict') return `${pf} 本机账号身份冲突（待核对）`;
+            if (s.localConfig.status === 'read_error') return `${pf} 本机登录读取失败`;
+            return s.localConfig.displayHint
+              ? `${pf} 本机登录未纳管（${s.localConfig.displayHint}）`
+              : `${pf} 本机登录未纳管`;
+          })[0]
+      : null;
 
   // 直接展示同一范围的检查结论，禁止用环境变量或其他账号的线路推断保护状态。
   const { conclusion, scope, workspace } = privacy;
@@ -169,6 +195,24 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
 
   // Build exception-first attention list (empty when healthy!)
   const allAttentions: WorkbenchAttentionItem[] = [];
+
+  for (const issue of identityIssues) {
+    const pid = issue.platformId as PlatformId;
+    const isErr = issue.localConfig.status === 'conflict' || issue.localConfig.status === 'read_error';
+    allAttentions.push({
+      id: `identity-${pid}-${issue.localConfig.status}`,
+      severity: isErr ? 'danger' : 'warning',
+      title:
+        issue.localConfig.status === 'conflict'
+          ? `${platformLabel(pid)} 检测到本机账号身份冲突`
+          : issue.localConfig.status === 'read_error'
+            ? `${platformLabel(pid)} 本机登录状态读取失败`
+            : `${platformLabel(pid)} 本机登录账号尚未纳管`,
+      detail: issue.localConfig.detail ?? undefined,
+      actionLabel: '去核对',
+      action: { kind: 'open_platform', platformId: pid },
+    });
+  }
 
   for (const acc of authUnusable) {
     allAttentions.push({

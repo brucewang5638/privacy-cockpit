@@ -77,6 +77,11 @@ import {
   type VaultOAuthReauthTarget,
 } from '../components/vault/AccountMigrationModal';
 import { supportsVaultOAuth } from '../services/vault/vaultOAuthService';
+import {
+  describeActiveAccountStatus,
+  isFlagshipActivePlatform,
+  refreshPlatformActiveAccount,
+} from '../services/vault/activeAccountStore';
 import { filterAndSortVaultAccounts } from '../services/vault/vaultFilterSort';
 import {
   supportsVaultWarmup,
@@ -788,6 +793,39 @@ export function SongsongAccountVaultPage({
           </div>
         )}
 
+        {platformId !== 'all' &&
+          isFlagshipActivePlatform(platformId) &&
+          accountsApi.items.length > 0 &&
+          (() => {
+            const summary = describeActiveAccountStatus(
+              accountsApi.activeStates[platformId],
+              accountsApi.items,
+            );
+            if (summary.status === 'confirmed' || summary.status === 'not_checked') {
+              return null;
+            }
+            const isErr = summary.tone === 'err';
+            return (
+              <div
+                className={`dt-notice${isErr ? ' is-error' : ''}`}
+                role={isErr ? 'alert' : 'status'}
+              >
+                <span>
+                  <strong>{summary.shortLabel}</strong> · {summary.detailText}
+                </span>
+                {summary.status === 'read_error' && (
+                  <button
+                    type="button"
+                    className="dt-btn"
+                    onClick={() => void refreshPlatformActiveAccount(platformId)}
+                  >
+                    重试核对
+                  </button>
+                )}
+              </div>
+            );
+          })()}
+
         {(fpLoadState.status === 'error' || fpLoadState.status === 'stale') && (
           <div className={`dt-notice${fpLoadState.status === 'error' ? ' is-error' : ''}`} role="alert">
             <span>
@@ -955,7 +993,18 @@ export function SongsongAccountVaultPage({
                           {platformId === 'all' && (
                             <AgentVerificationBadge platformId={item.platformId} variant="compact" />
                           )}
-                          {item.active && <span className="ss-acc-pill is-ok">当前</span>}
+                          {item.active ? (
+                            <span className="ss-acc-pill is-ok">当前</span>
+                          ) : item.selectedInApp &&
+                            item.localIdentityStatus &&
+                            item.localIdentityStatus !== 'confirmed' ? (
+                            <span
+                              className="dt-tag"
+                              title="应用内上次选择的账号；当前本机配置未确认为此账号"
+                            >
+                              上次选择
+                            </span>
+                          ) : null}
                           {item.syncStatus === 'error' && <span className="dt-tag">额度待确认</span>}
                           {item.planBadge && (
                             <span

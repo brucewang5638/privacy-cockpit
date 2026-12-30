@@ -2,6 +2,40 @@ import type { PlatformId } from '../../types/platform';
 
 export type QuotaTone = 'ok' | 'warn' | 'err' | 'neutral';
 
+/**
+ * Authoritative 7-state model for local active-account identity recognition.
+ * Matches `privacy_cockpit_core::account_identity::ActiveAccountStatus` serde schema.
+ */
+export type ActiveAccountStatus =
+  | 'confirmed'
+  | 'signed_out'
+  | 'unmanaged'
+  | 'conflict'
+  | 'read_error'
+  | 'unsupported'
+  | 'not_checked';
+
+export interface ObservedAccountIdentity {
+  status: ActiveAccountStatus;
+  accountId: string | null;
+  displayHint: string | null;
+  conflictAccountIds: string[];
+  reasonCode: string | null;
+  detail: string | null;
+  checkedAt: number | null;
+}
+
+/**
+ * Strictly separates user selection (`selectedAccountId`), local disk/system config
+ * (`localConfig`), and running client process identity (`runtimeClient`).
+ */
+export interface PlatformActiveAccountState {
+  platformId: PlatformId | string;
+  selectedAccountId: string | null;
+  localConfig: ObservedAccountIdentity;
+  runtimeClient: ObservedAccountIdentity;
+}
+
 /** Independent status axis 1: authentication / account health. */
 export type AccountAuthStatus =
   | 'ok'
@@ -144,6 +178,10 @@ export interface UnifiedVaultAccount {
   planClass?: string;
   planTitle?: string;
   active: boolean;
+  /** Live local config recognition status for this account's platform (when probed). */
+  localIdentityStatus?: ActiveAccountStatus;
+  /** True when user last selected this account inside Privacy Cockpit (never spoofed as `active`). */
+  selectedInApp?: boolean;
   authStatus: AccountAuthStatus;
   resourceStatus: AccountResourceStatus;
   syncStatus: AccountSyncStatus;

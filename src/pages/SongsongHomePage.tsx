@@ -116,12 +116,14 @@ export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
         accounts: isPrivacyModeEnabledByDefault()
           ? accountsApi.items.map((item) => ({ ...item, label: maskSensitiveValue(item.label, true) }))
           : accountsApi.items,
+        activeAccountStates: accountsApi.activeStates,
         providersCount: providersApi.providers.length,
         privacy,
         extensionCoverage,
         platformLabel: labelForPlatform,
       }),
     [
+      accountsApi.activeStates,
       accountsApi.items,
       extensionCoverage,
       labelForPlatform,
