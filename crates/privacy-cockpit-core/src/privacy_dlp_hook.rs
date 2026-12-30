@@ -386,6 +386,19 @@ pub fn scan_sensitive_content(input: &str) -> Vec<RustDlpMatch> {
     out
 }
 
+/// Returns the canonical UTF-8 with BOM bytes written to `dlp-pre-send-hook.ps1`.
+/// Windows PowerShell 5.1 treats BOM-less scripts containing non-ASCII text using
+/// the legacy ANSI code page (e.g. Windows-1252 on en-US CI runners), which can
+/// corrupt UTF-8 Chinese bytes into smart quotes and cause parser failures (exit 1).
+pub fn powershell_hook_script_bytes() -> Vec<u8> {
+    const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+    let content = powershell_hook_script_content().as_bytes();
+    let mut bytes = Vec::with_capacity(UTF8_BOM.len() + content.len());
+    bytes.extend_from_slice(&UTF8_BOM);
+    bytes.extend_from_slice(content);
+    bytes
+}
+
 pub fn powershell_hook_script_content() -> &'static str {
     r#"param(
     [ValidateSet('standard', 'enhanced')]
@@ -401,8 +414,9 @@ pub fn powershell_hook_script_content() -> &'static str {
 #   enhanced error -> fail-closed exit 2
 # NEVER writes raw prompt text to disk or logs.
 $ErrorActionPreference = 'Stop'
-[Console]::InputEncoding = [System.Text.Encoding]::UTF8
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = $utf8NoBom
+[Console]::OutputEncoding = $utf8NoBom
 
 function Get-DlpFingerprint([string]$Category, [string]$Value) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -484,7 +498,12 @@ function Get-RuleGuidance([string]$RuleName, [string]$KeyHint) {
 }
 
 try {
-    $raw = [Console]::In.ReadToEnd()
+    $stdinReader = [System.IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8NoBom)
+    try {
+        $raw = $stdinReader.ReadToEnd()
+    } finally {
+        $stdinReader.Dispose()
+    }
     if ([string]::IsNullOrWhiteSpace($raw)) { exit 0 }
     $payload = $raw | ConvertFrom-Json
     $prompt = ''
@@ -799,12 +818,12 @@ pub fn ensure_hook_script_and_policy(hook_dir: &Path) -> Result<(String, String)
     fs::create_dir_all(hook_dir)
         .map_err(|e| format!("Failed to create hook dir {}: {e}", hook_dir.display()))?;
     let script_path = hook_dir.join(HOOK_SCRIPT_NAME);
-    let script_bytes = powershell_hook_script_content().as_bytes();
-    let unchanged = fs::read(&script_path).ok().as_deref() == Some(script_bytes);
+    let script_bytes = powershell_hook_script_bytes();
+    let unchanged = fs::read(&script_path).ok().as_deref() == Some(script_bytes.as_slice());
     if !unchanged {
-        atomic_write_bytes_no_bak(&script_path, script_bytes)?;
+        atomic_write_bytes_no_bak(&script_path, &script_bytes)?;
     }
-    let hook_script_sha256 = sha256_hex(script_bytes);
+    let hook_script_sha256 = sha256_hex(&script_bytes);
 
     let policy_path = hook_dir.join(DLP_POLICY_FILE);
     if !policy_path.exists() {
@@ -1435,6 +1454,22 @@ mod tests {
         )
         .unwrap();
         assert!(after_expired.blocked, "expired allowlist entry must NOT bypass block");
+    }
+
+    #[test]
+    fn powershell_hook_script_has_utf8_bom_and_consistent_sha256() {
+        let bytes = powershell_hook_script_bytes();
+        assert_eq!(&bytes[..3], &[0xEF, 0xBB, 0xBF], "PowerShell 5.1 script must start with UTF-8 BOM");
+        let body = std::str::from_utf8(&bytes[3..]).expect("script body must be valid UTF-8");
+        assert_eq!(body, powershell_hook_script_content());
+        assert!(body.contains("[System.Text.UTF8Encoding]::new($false)"));
+        assert!(body.contains("StreamReader"));
+
+        let dir = tempdir().expect("tempdir");
+        let (path, sha) = ensure_hook_script_and_policy(dir.path()).expect("ensure hook");
+        let on_disk = fs::read(&path).expect("read installed hook script");
+        assert_eq!(on_disk, bytes);
+        assert_eq!(sha, sha256_hex(&on_disk));
     }
 
     #[cfg(target_os = "windows")]

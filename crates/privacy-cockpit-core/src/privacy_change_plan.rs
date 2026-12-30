@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use crate::privacy_dlp_hook::{
     build_hook_command, default_dlp_policy, inspect_json_hook_entries,
-    merge_songsong_hook_into_json_value, normalize_hook_mode, powershell_hook_script_content,
+    merge_songsong_hook_into_json_value, normalize_hook_mode, powershell_hook_script_bytes,
     remove_songsong_hook_from_json_value, DLP_POLICY_FILE, HOOK_SCRIPT_NAME,
 };
 use crate::privacy_file_guard::CLAUDE_DENY_PATTERNS;
@@ -877,10 +877,10 @@ pub fn build_change_plan_full_at(
         && (want_codex || want_claude)
         && has_action(requested_actions, "hooks");
     if want_install_hooks {
-        let script_bytes = powershell_hook_script_content().as_bytes();
+        let script_bytes = powershell_hook_script_bytes();
         let script_exists = managed_script_path.exists();
         let existing_script_bytes = fs::read(&managed_script_path).ok();
-        let script_same = existing_script_bytes.as_deref() == Some(script_bytes);
+        let script_same = existing_script_bytes.as_deref() == Some(script_bytes.as_slice());
         if !script_same {
             let shared_scope_note =
                 "共享组件 · Codex 与 Claude Code 共用此脚本（任一客户端引用时都会受影响）"
@@ -1627,7 +1627,7 @@ pub fn apply_change_plan_full_at(
         let existed_before = target_path.exists();
         let new_bytes_res: Result<Vec<u8>, String> = (|| {
             if group.iter().any(|t| t.target_id == "shared_hook_script") {
-                Ok(powershell_hook_script_content().as_bytes().to_vec())
+                Ok(powershell_hook_script_bytes())
             } else if group.iter().any(|t| t.target_id == "shared_dlp_policy") {
                 serde_json::to_vec_pretty(&default_dlp_policy())
                     .map_err(|e| format!("序列化默认规则失败：{e}"))
