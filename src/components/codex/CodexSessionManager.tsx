@@ -1,6 +1,6 @@
 import { displayError } from '../../utils/displayError';
 import { QuickActions } from '../quick-actions/QuickActions';
-import { SessionNavigator } from '../workspace/features/SessionNavigator';
+import { SessionNavigator } from '../data-manager/SessionNavigator';
 import { useDurableUiSetting } from '../../hooks/useDurableUiSetting';
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';

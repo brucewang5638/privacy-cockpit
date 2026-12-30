@@ -1,9 +1,8 @@
 import { displayError } from './utils/displayError';
-import { DialogFrame } from './components/DialogFrame';
 import { readMainWindowPreferences } from './services/mainWindowPreferences';
-import { CLI_PATH_LABELS, isCliPathApp, readCliLaunchPath, saveCliLaunchPath, type CliPathApp } from './utils/cliLaunchPath';
-import { AcpRuntimeHelp, checkAcpRuntime } from './components/codex/AcpRuntimeHelp';
-import { APP_PATH_LABELS, INSTANCE_START_COMMANDS, LAUNCH_ONLY_COMMANDS, isLaunchPathApp, readMissingLaunchPathApp, type LaunchPathApp } from './utils/appLaunchPath';
+import { CLI_PATH_LABELS, isCliPathApp, readCliLaunchPath, saveCliLaunchPath } from './utils/cliLaunchPath';
+import { checkAcpRuntime } from './components/codex/AcpRuntimeHelp';
+import { APP_PATH_LABELS, INSTANCE_START_COMMANDS, LAUNCH_ONLY_COMMANDS, isLaunchPathApp, readMissingLaunchPathApp } from './utils/appLaunchPath';
 import { useWorkbuddyAiAccountStore } from './stores/useWorkbuddyAiAccountStore';
 import { useZcodeAccountStore } from './stores/useZcodeAccountStore';
 import { useT3codeAccountStore } from './stores/useT3codeAccountStore';
@@ -28,11 +27,6 @@ import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { useTranslation } from 'react-i18next';
-import { FolderOpen, RefreshCw } from 'lucide-react';
-import { WorkspaceProvider } from './components/workspace/WorkspaceProvider';
-import { InterfaceLayoutProvider } from './components/layout/InterfaceLayout';
-import './components/workspace/workspace.css';
-import './components/layout/InterfaceLayout.css';
 import { VisibleBootPage } from './components/BootReadyMarker';
 import { GlobalModal } from './components/GlobalModal';
 import { AntigravityRecoveryDialog } from './components/antigravity/AntigravityRecoveryDialog';
@@ -44,7 +38,6 @@ import {
   LOCAL_ENVIRONMENT_ID,
   useRemoteEnvironmentStore,
 } from './stores/useRemoteEnvironmentStore';
-import type { QuickSettingsType } from './components/QuickSettingsPopover';
 import type { LogViewerMode } from './components/LogViewerModal';
 import { useMainWindowNavigation } from './hooks/useMainWindowNavigation';
 import { isPageAvailable, type Page } from './types/navigation';
@@ -184,470 +177,31 @@ const LogViewerModal = lazy(() =>
   import('./components/LogViewerModal').then((module) => ({ default: module.LogViewerModal })),
 );
 
-const ACTIVE_PAGE_STORAGE_KEY = 'agtools.active_page';
-const RENDERABLE_PAGE_VALUES: readonly Page[] = [
-  'dashboard',
-  'api-relay',
-  'overview',
-  'gemini-desktop',
-  'antigravity-usage',
-  'antigravity-forecast',
-  'codex',
-  'claude',
-  'claude-cli',
-  'codex-api-service',
-  'github-copilot',
-  'windsurf',
-  'kiro',
-  'cursor',
-  'grok',
-  'codebuddy',
-  'codebuddy-cn',
-  'qoder',
-  'qoder-cn',
-  'zcode',
-  't3code',
-  'orca',
-  'trae',
-  'trae-solo',
-  'trae-cn',
-  'trae-solo-cn',
-  'workbuddy',
-  'workbuddy_ai',
-  'minimaxcode',
-  'zed',
-  'privacy-shield',
-  'model-providers',
-  'extensions-hub',
-  'data-manager',
-  'warmup',
-  'usage-forecast',
-  'wakeup',
-  'verification',
-  'mcp-manager',
-  'skills-manager',
-  'manual',
-  'settings',
-];
-const RENDERABLE_PAGE_SET = new Set<string>(RENDERABLE_PAGE_VALUES.filter(isPageAvailable));
-
-function normalizeStoredActivePage(value: string | null): Page | null {
-  const normalized = value?.trim();
-  if (!normalized) {
-    return null;
-  }
-  return RENDERABLE_PAGE_SET.has(normalized) ? (normalized as Page) : null;
-}
-
-/** 启动页偏好：`last` 表示恢复上次页面，其它为具体 Page id */
-function normalizeStartupPagePreference(value: string | null | undefined): 'last' | Page {
-  if (resolveAntigravityStartupTarget(value)) return 'overview';
-  const normalized = value?.trim().toLowerCase();
-  if (!normalized || normalized === 'last') {
-    return 'last';
-  }
-  return RENDERABLE_PAGE_SET.has(normalized) ? (normalized as Page) : 'last';
-}
-
-interface GeneralConfigTheme {
-  theme: string;
-  theme_color?: string;
-  reduced_motion_enabled: boolean;
-  ui_scale?: number;
-}
-
-interface GeneralConfigLanguage {
-  language: string;
-}
-
-interface GeneralConfig extends GeneralConfigTheme, GeneralConfigLanguage {
-  opencode_app_path: string;
-  antigravity_app_path: string;
-  antigravity_legacy_app_path: string;
-  codex_app_path: string;
-  codex_launch_on_switch: boolean;
-  top_right_ad_visible?: boolean;
-  vscode_app_path: string;
-  windsurf_app_path: string;
-  kiro_app_path: string;
-  cursor_app_path: string;
-  claude_app_path: string;
-  claude_app_scan_roots: string;
-  codebuddy_app_path: string;
-  codebuddy_cn_app_path: string;
-  qoder_app_path: string;
-  qoder_cn_app_path: string;
-  trae_app_path: string;
-  trae_solo_app_path: string;
-  trae_cn_app_path: string;
-  trae_solo_cn_app_path: string;
-  trae_app_scan_roots: string;
-  trae_solo_app_scan_roots: string;
-  trae_cn_app_scan_roots: string;
-  trae_solo_cn_app_scan_roots: string;
-  workbuddy_app_path: string;
-  minimax_code_app_path: string;
-  workbuddy_ai_app_path: string;
-  zcode_app_path: string;
-  t3code_app_path: string;
-  orca_app_path: string;
-  minimax_code_auto_refresh_minutes: number;
-  minimax_code_region: string;
-  minimax_code_quota_alert_enabled: boolean;
-  minimax_code_quota_alert_threshold: number;
-  zed_app_path: string;
-}
-
-type AppPathMissingDetail = {
-  acpRuntime?: 'antigravity' | 'workbuddy';
-  pathRuntimeTarget?: string;
-  invalidWorkbuddyPath?: string;
-  app: LaunchPathApp | CliPathApp;
-  resume?: () => Promise<void>;
-  cancel?: () => void;
-  retry?:
-    | { kind: 'configure' | 'cli'; runtimeTarget?: undefined }
-    | { kind: 'default'; runtimeTarget?: string }
-    | { kind: 'launchOnly'; runtimeTarget?: string; instanceId?: string }
-    | { kind: 'instance'; instanceId?: string; runtimeTarget?: string }
-    | { kind: 'switchAccount'; accountId?: string; runtimeTarget?: string; launch?: boolean }
-    | { kind: 'codexCommand'; command: 'switch_codex_account' | 'codex_local_access_activate'; args: Record<string, unknown>; runtimeTarget?: undefined; instanceId?: undefined; accountId?: undefined };
-};
-
-type AppLaunchCandidate = {
-  target_type: string;
-  label: string;
-  target: string;
-  source: string;
-  supports_multi_instance: boolean;
-};
-
-function isClaudeWindowsAppLaunchTarget(value: string): boolean {
-  const trimmed = value.trim().toLowerCase();
-  return trimmed.startsWith('shell:appsfolder\\') || trimmed.startsWith('shell:appsfolder/');
-}
-
-
-function isTraePlatformApp(app: string): app is 'trae' | 'trae_solo' | 'trae_cn' | 'trae_solo_cn' {
-  return app === 'trae' || app === 'trae_solo' || app === 'trae_cn' || app === 'trae_solo_cn';
-}
-
-type TraePlatformApp = 'trae' | 'trae_solo' | 'trae_cn' | 'trae_solo_cn';
-
-function getTraeAppPath(config: GeneralConfig, app: TraePlatformApp): string {
-  switch (app) {
-    case 'trae_solo':
-      return config.trae_solo_app_path;
-    case 'trae_cn':
-      return config.trae_cn_app_path;
-    case 'trae_solo_cn':
-      return config.trae_solo_cn_app_path;
-    case 'trae':
-    default:
-      return config.trae_app_path;
-  }
-}
-
-const EXTERNAL_IMPORT_DEDUPE_WINDOW_MS = 30 * 1000;
-
-type WakeupHistoryRecord = {
-  id: string;
-  timestamp: number;
-  triggerType: string;
-  triggerSource: string;
-  taskName?: string;
-  accountEmail: string;
-  modelId: string;
-  prompt?: string;
-  success: boolean;
-  message?: string;
-  duration?: number;
-};
-
-type WakeupTaskResultPayload = {
-  taskId: string;
-  lastRunAt: number;
-  records: WakeupHistoryRecord[];
-};
-
-type QuotaAlertPayload = {
-  platform?: string;
-  current_account_id?: string;
-  current_email?: string;
-  accountId?: string;
-  email?: string;
-  message?: string;
-  threshold?: number;
-  threshold_display?: string | null;
-  lowest_percentage?: number;
-  low_models?: string[];
-  recommended_account_id?: string | null;
-  recommended_email?: string | null;
-  triggered_at?: number;
-};
-
-type QuotaAlertPlatform =
-  | 'antigravity'
-  | 'codex'
-  | 'claude'
-  | 'github_copilot'
-  | 'windsurf'
-  | 'kiro'
-  | 'cursor'
-  | 'grok'
-  | 'codebuddy'
-  | 'codebuddy_cn'
-  | 'qoder'
-  | 'qoder_cn'
-  | 'trae'
-  | 'workbuddy'
-  | 'workbuddy_ai'
-  | 'minimaxcode'
-  | 'zed';
-function buildExternalImportDedupeKey(payload: {
-  providerId: string;
-  page: string;
-  token: string;
-  importUrl?: string | null;
-  apiBaseUrl?: string | null;
-  minAppVersion?: string | null;
-  rawUrl?: string | null;
-}): string {
-  return [
-    payload.providerId,
-    payload.page,
-    payload.rawUrl ?? '',
-    payload.importUrl ?? '',
-    payload.apiBaseUrl ?? '',
-    payload.minAppVersion ?? '',
-    payload.token,
-  ].join('|');
-}
-
-function parseVersionParts(value: string | null | undefined): number[] {
-  if (!value) return [];
-  return value
-    .trim()
-    .replace(/^v/i, '')
-    .split(/[^\d]+/)
-    .filter(Boolean)
-    .map((part) => Number.parseInt(part, 10))
-    .filter((part) => Number.isFinite(part) && part >= 0);
-}
-
-function isVersionLowerThan(currentVersion: string, minimumVersion: string): boolean {
-  const currentParts = parseVersionParts(currentVersion);
-  const minimumParts = parseVersionParts(minimumVersion);
-  if (currentParts.length === 0 || minimumParts.length === 0) {
-    return false;
-  }
-  const maxLength = Math.max(currentParts.length, minimumParts.length);
-  for (let index = 0; index < maxLength; index += 1) {
-    const current = currentParts[index] ?? 0;
-    const minimum = minimumParts[index] ?? 0;
-    if (current < minimum) return true;
-    if (current > minimum) return false;
-  }
-  return false;
-}
-
-function normalizeQuotaAlertPlatform(platform: string | undefined): QuotaAlertPlatform {
-  switch (platform) {
-    case 'codex':
-      return 'codex';
-    case 'claude':
-    case 'claude-cli':
-      return 'claude';
-    case 'github_copilot':
-      return 'github_copilot';
-    case 'windsurf':
-      return 'windsurf';
-    case 'kiro':
-      return 'kiro';
-    case 'cursor':
-      return 'cursor';
-    case 'grok':
-      return 'grok';
-    case 'codebuddy':
-      return 'codebuddy';
-    case 'codebuddy_cn':
-      return 'codebuddy_cn';
-    case 'qoder':
-      return 'qoder';
-    case 'qoder_cn':
-      return 'qoder_cn';
-    case 'trae':
-    case 'trae-solo':
-    case 'trae_solo':
-    case 'trae-cn':
-    case 'trae_cn':
-    case 'trae-solo-cn':
-    case 'trae_solo_cn':
-      return 'trae';
-    case 'workbuddy':
-      return 'workbuddy';
-    case 'workbuddy_ai':
-      return 'workbuddy_ai';
-    case 'minimaxcode':
-      return 'minimaxcode';
-    case 'zed':
-      return 'zed';
-    default:
-      return 'antigravity';
-  }
-}
-
-function getQuotaAlertPlatformLabel(
-  platform: QuotaAlertPlatform,
-  t: (key: string, defaultValue: string) => string,
-): string {
-  switch (platform) {
-    case 'codex':
-      return t('nav.codex', 'Codex');
-    case 'claude':
-      return t('nav.claude', 'Claude');
-    case 'github_copilot':
-      return t('nav.githubCopilot', 'GitHub Copilot');
-    case 'windsurf':
-      return 'Devin';
-    case 'kiro':
-      return 'Kiro';
-    case 'cursor':
-      return 'Cursor';
-    case 'grok':
-      return 'Grok CLI';
-    case 'codebuddy':
-      return 'CodeBuddy';
-    case 'codebuddy_cn':
-      return t('nav.codebuddyCn', 'CodeBuddy CN');
-    case 'qoder':
-      return t('nav.qoder', 'Qoder');
-    case 'qoder_cn':
-      return t('nav.qoderCn', 'Qoder CN');
-    case 'trae':
-      return t('nav.trae', 'Trae');
-    case 'workbuddy':
-      return t('nav.workbuddy', 'WorkBuddy');
-    case 'workbuddy_ai':
-      return t('nav.workbuddyAi', 'WorkBuddy AI');
-    case 'minimaxcode':
-      return t('nav.minimaxcode', 'MiniMax Code');
-    case 'zed':
-      return t('nav.zed', 'Zed');
-    default:
-      return t('nav.overview', 'Antigravity IDE');
-  }
-}
-
-function getQuotaAlertTargetPage(platform: QuotaAlertPlatform): Page {
-  switch (platform) {
-    case 'codex':
-      return 'codex';
-    case 'claude':
-      return 'claude';
-    case 'github_copilot':
-      return 'github-copilot';
-    case 'windsurf':
-      return 'windsurf';
-    case 'kiro':
-      return 'kiro';
-    case 'cursor':
-      return 'cursor';
-    case 'grok':
-      return 'grok';
-    case 'codebuddy':
-      return 'codebuddy';
-    case 'codebuddy_cn':
-      return 'codebuddy-cn';
-    case 'qoder':
-      return 'qoder';
-    case 'qoder_cn':
-      return 'qoder-cn';
-    case 'trae':
-      return 'trae';
-    case 'workbuddy_ai':
-      return 'workbuddy_ai';
-    case 'workbuddy':
-      return 'workbuddy';
-    case 'minimaxcode':
-      return 'minimaxcode';
-    case 'zed':
-      return 'zed';
-    default:
-      return 'overview';
-  }
-}
-
-function getQuotaAlertQuickSettingsType(
-  platform: QuotaAlertPlatform,
-): QuickSettingsType {
-  switch (platform) {
-    case 'codex':
-      return 'codex';
-    case 'claude':
-      return 'claude';
-    case 'github_copilot':
-      return 'github_copilot';
-    case 'windsurf':
-      return 'windsurf';
-    case 'kiro':
-      return 'kiro';
-    case 'cursor':
-      return 'cursor';
-    case 'grok':
-      return 'grok';
-    case 'codebuddy':
-      return 'codebuddy';
-    case 'codebuddy_cn':
-      return 'codebuddy_cn';
-    case 'qoder':
-      return 'qoder';
-    case 'qoder_cn':
-      return 'qoder_cn';
-    case 'trae':
-      return 'trae';
-    case 'workbuddy_ai':
-      return 'workbuddy_ai';
-    case 'workbuddy':
-      return 'workbuddy';
-    case 'minimaxcode':
-      return 'minimaxcode';
-    case 'zed':
-      return 'zed';
-    default:
-      return 'antigravity';
-  }
-}
-
-function isElementVisible(element: HTMLElement): boolean {
-  return element.getClientRects().length > 0;
-}
-
-function triggerPageRefreshButton(): boolean {
-  const buttons = Array.from(
-    document.querySelectorAll<HTMLButtonElement>('button.btn.btn-secondary.icon-only:not(:disabled)'),
-  );
-
-  const target = buttons.find((button) => {
-    if (!isElementVisible(button)) {
-      return false;
-    }
-    return !!button.querySelector('svg.lucide-refresh-cw');
-  });
-
-  if (!target) {
-    return false;
-  }
-
-  target.click();
-  return true;
-}
-
-function isWindowsPlatform(): boolean {
-  const navWithUAData = navigator as Navigator & { userAgentData?: { platform?: string } };
-  const platform = navWithUAData.userAgentData?.platform || navigator.platform || '';
-  return platform.toLowerCase().includes('win');
-}
+import { MissingAppPathDialog } from './app/windows/MissingAppPathDialog';
+import { ClientInitializationStatus } from './components/ClientInitializationStatus';
+import {
+  ACTIVE_PAGE_STORAGE_KEY,
+  EXTERNAL_IMPORT_DEDUPE_WINDOW_MS,
+  buildExternalImportDedupeKey,
+  getQuotaAlertPlatformLabel,
+  getQuotaAlertQuickSettingsType,
+  getQuotaAlertTargetPage,
+  getTraeAppPath,
+  isClaudeWindowsAppLaunchTarget,
+  isTraePlatformApp,
+  isVersionLowerThan,
+  isWindowsPlatform,
+  normalizeQuotaAlertPlatform,
+  normalizeStartupPagePreference,
+  normalizeStoredActivePage,
+  triggerPageRefreshButton,
+  type AppLaunchCandidate,
+  type AppPathMissingDetail,
+  type GeneralConfig,
+  type QuotaAlertPayload,
+  type QuotaAlertPlatform,
+  type WakeupTaskResultPayload,
+} from './app/navigation/pageRouting';
 
 function MainApp() {
   const { t, i18n } = useTranslation();
@@ -3194,182 +2748,33 @@ function MainApp() {
       )}
 
       {appPathMissing && (
-        <div className="modal-overlay" style={{ zIndex: 10100 }}>
-          <DialogFrame className="modal app-path-missing-modal"
-            title={appPathMissing.retry?.kind === 'configure' ? appPathMissingPathLabel : t('appPath.missing.title')}
-            onClose={closeMissingAppPath} closeDisabled={appPathMissingBusy}>
-
-            <div className="modal-body qs-body">
-              <div className="qs-section">
-                {appPathMissing.acpRuntime && <AcpRuntimeHelp
-                  key={appPathMissing.acpRuntime} platform={appPathMissing.acpRuntime}
-                  reported inPathDialog onReady={() => {
-                    if (!appPathSetting && appPathRequests.current[0] === appPathMissing) advanceAppPathRequest();
-                  }} />}
-                <p className="app-path-missing-desc">
-                  {appPathMissing.invalidWorkbuddyPath
-                    ? t('workbuddy.errors.nodeAppPath', { path: appPathMissing.invalidWorkbuddyPath })
-                    : appPathMissing.retry?.kind === 'configure' ? t('appPath.missing.configureHint')
-                    : isCliPathApp(appPathMissing.app) ? t('appPath.missing.cliHint', { app: appPathMissingAppName })
-                    : t('appPath.missing.desc', { app: appPathMissingAppName })}
-                </p>
-                {appPathMissing.retry?.kind === 'launchOnly' && (
-                  <p className="app-path-missing-hint">{t('appPath.missing.accountAlreadySwitched')}</p>
-                )}
-                {claudeMultiInstanceNeedsExe ? (
-                  <p className="app-path-missing-hint">
-                    {t(
-                      'appPath.missing.claudeMultiInstanceRequiresExe',
-                      'Claude 应用多开需要真实 Claude.exe 路径；Microsoft Store 启动目标仅适用于默认桌面端。',
-                    )}
-                  </p>
-                ) : null}
-              </div>
-
-              <div className="qs-section">
-                <div className="qs-section-header">
-                  <FolderOpen size={15} />
-                  <span>{appPathMissingPathLabel}</span>
-                </div>
-                <div className="qs-path-control">
-                  <input
-                    type="text"
-                    className="dt-input qs-path-input"
-                    aria-label={appPathMissingPathLabel}
-                    autoFocus
-                    value={appPathDraft}
-                    placeholder={
-                      claudeWindowsTarget
-                        ? t(
-                            'appPath.missing.claudeTargetPlaceholder',
-                            'Claude.exe 路径或 shell:AppsFolder\\...',
-                          )
-                        : t('settings.general.codexAppPathPlaceholder', '默认路径')
-                    }
-                    onChange={(e) => {
-                      setAppPathActionError('');
-                      setAppPathScanError('');
-                      setAppLaunchCandidates([]);
-                      setAppPathDraft(e.target.value);
-                    }}
-                    disabled={appPathMissingBusy}
-                  />
-                  <div className="qs-path-actions">
-                    <button
-                      className="dt-btn"
-                      onClick={handlePickMissingAppPath}
-                      disabled={appPathMissingBusy}
-                    >
-                      {t('settings.general.codexPathSelect', '选择')}
-                    </button>
-                    <button
-                      className="dt-btn"
-                      onClick={handleResetMissingAppPath}
-                      disabled={appPathMissingBusy}
-                      title={
-                        appPathDetecting
-                          ? t('common.loading', '加载中...')
-                          : isWindowsPlatform()
-                            ? t('appPath.missing.scanApps', '检测运行中应用')
-                            : (
-                            appPathMissing.app === 'vscode'
-                              ? t('settings.general.vscodePathReset', '重置默认')
-                              : appPathMissing.app === 'windsurf'
-                                ? t('settings.general.windsurfPathReset', '重置默认')
-                                : appPathMissing.app === 'kiro'
-                                  ? t('settings.general.kiroPathReset', '重置默认')
-                                  : appPathMissing.app === 'cursor'
-                                  ? t('settings.general.cursorPathReset', '重置默认')
-                                    : appPathMissing.app === 'codebuddy'
-                                      ? t('settings.general.codebuddyPathReset', '重置默认')
-                                    : appPathMissing.app === 'codebuddy_cn'
-                                      ? t('settings.general.codebuddyPathReset', '重置默认')
-                                    : appPathMissing.app === 'qoder'
-                                      ? t('settings.general.qoderPathReset', '重置默认')
-                                    : appPathMissing.app === 'qoder_cn'
-                                      ? t('settings.general.qoderCnPathReset', '重置默认')
-                                    : isTraePlatformApp(appPathMissing.app)
-                                      ? t('settings.general.traePathReset', '重置默认')
-                                    : t('settings.general.codexPathReset', '重置默认')
-                          )
-                      }
-                    >
-                      {isWindowsPlatform() ? (
-                        appPathDetecting
-                          ? t('common.loading', '加载中...')
-                          : t('appPath.missing.scanApps', '检测运行中应用')
-                      ) : (
-                        <RefreshCw size={12} className={appPathDetecting ? 'spin' : undefined} />
-                      )}
-                    </button>
-                  </div>
-                </div>
-                {isWindowsPlatform() ? (
-                  <>
-                    {appLaunchCandidates.length > 0 ? (
-                      <div className="app-path-candidate-list">
-                        {appLaunchCandidates.map((candidate) => (
-                          <button
-                            key={`${candidate.target_type}:${candidate.target}`}
-                            type="button"
-                            className={`app-path-candidate-item${
-                              appPathDraft.trim() === candidate.target ? ' selected' : ''
-                            }`}
-                            onClick={() => handleSelectAppLaunchCandidate(candidate)}
-                            disabled={
-                              appPathMissingBusy ||
-                              (claudeMultiInstanceNeedsExe && !candidate.supports_multi_instance)
-                            }
-                          >
-                            <div className="app-path-candidate-main">
-                              <span>{candidate.label || appPathMissingAppName}</span>
-                              <span className="app-path-candidate-badge">
-                                {candidate.target_type === 'windows_app'
-                                  ? t('appPath.missing.windowsApp', 'Microsoft Store')
-                                  : 'EXE'}
-                              </span>
-                            </div>
-                            <div className="app-path-candidate-target">{candidate.target}</div>
-                            {!candidate.supports_multi_instance ? (
-                              <div className="app-path-candidate-note">
-                                {t(
-                                  'appPath.missing.defaultOnly',
-                                  '仅适用于默认桌面端；应用多开请选择真实 Claude.exe',
-                                )}
-                              </div>
-                            ) : null}
-                          </button>
-                        ))}
-                      </div>
-                    ) : null}
-                  </>
-                ) : null}
-                {appPathScanError || appPathActionError ? (
-                  <p className="app-path-missing-error">
-                    {appPathScanError || appPathActionError}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-
-            <div className="modal-footer">
-              <button
-                className="dt-btn"
-                onClick={closeMissingAppPath}
-                disabled={appPathMissingBusy}
-              >
-                {t('common.cancel', '取消')}
-              </button>
-              <button
-                className="dt-btn-primary"
-                onClick={handleSaveMissingAppPath}
-                disabled={appPathMissingBusy || (!appPathDraft.trim() && appPathMissing.retry?.kind !== 'configure')}
-              >
-                {t(appPathMissing.retry?.kind === 'configure' ? 'common.save' : 'appPath.missing.saveAndRetry')}
-              </button>
-            </div>
-          </DialogFrame>
-        </div>
+        <MissingAppPathDialog
+          appPathMissing={appPathMissing}
+          appPathMissingAppName={appPathMissingAppName}
+          appPathMissingPathLabel={appPathMissingPathLabel}
+          appPathMissingBusy={appPathMissingBusy}
+          appPathSetting={appPathSetting}
+          appPathDetecting={appPathDetecting}
+          appPathDraft={appPathDraft}
+          appLaunchCandidates={appLaunchCandidates}
+          appPathActionError={appPathActionError}
+          appPathScanError={appPathScanError}
+          claudeWindowsTarget={claudeWindowsTarget}
+          claudeMultiInstanceNeedsExe={claudeMultiInstanceNeedsExe}
+          isCurrentRequest={(detail) => appPathRequests.current[0] === detail}
+          onAdvanceRequest={advanceAppPathRequest}
+          onClose={closeMissingAppPath}
+          onDraftChange={(value) => {
+            setAppPathActionError('');
+            setAppPathScanError('');
+            setAppLaunchCandidates([]);
+            setAppPathDraft(value);
+          }}
+          onPickPath={handlePickMissingAppPath}
+          onResetPath={handleResetMissingAppPath}
+          onSavePath={handleSaveMissingAppPath}
+          onSelectCandidate={handleSelectAppLaunchCandidate}
+        />
       )}
       
       <Suspense fallback={null}>
@@ -3474,10 +2879,9 @@ function MainApp() {
 
 function App() {
   return <>
-    <InterfaceLayoutProvider><WorkspaceProvider><MainApp /></WorkspaceProvider></InterfaceLayoutProvider>
+    <MainApp />
     <CodexPathRecoveryDialog />
   </>;
 }
 
 export default App;
-import { ClientInitializationStatus } from './components/ClientInitializationStatus';

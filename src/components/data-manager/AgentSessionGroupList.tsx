@@ -20,7 +20,7 @@ import {
   type AgentSessionItem,
   type AgentSessionListResponse,
 } from '../../services/dataManagerService';
-import { SessionNavigator } from '../workspace/features/SessionNavigator';
+import { SessionNavigator } from './SessionNavigator';
 import {
   UNASSIGNED_PROJECT_KEY,
   UNASSIGNED_PROJECT_LABEL,

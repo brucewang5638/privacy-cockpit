@@ -136,7 +136,7 @@ test('SingleSelectDropdown and SessionNavigator share the flat dt-* control styl
   assert.doesNotMatch(dropdownCss, /border-radius:\s*14px/);
   assert.doesNotMatch(dropdownCss, /rgba\(255,\s*255,\s*255,\s*0\.98\)/);
 
-  const navSrc = read('../workspace/features/SessionNavigator.tsx');
+  const navSrc = read('../data-manager/SessionNavigator.tsx');
   assert.match(navSrc, /className="dt-btn"/);
   assert.match(navSrc, /variant="compact"/);
 });

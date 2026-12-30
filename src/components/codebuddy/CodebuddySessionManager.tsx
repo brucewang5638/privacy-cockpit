@@ -1,6 +1,6 @@
 import { displayError } from '../../utils/displayError';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { SessionNavigator } from '../workspace/features/SessionNavigator';
+import { SessionNavigator } from '../data-manager/SessionNavigator';
 import { useTranslation } from 'react-i18next';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
