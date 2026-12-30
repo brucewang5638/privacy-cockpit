@@ -17,8 +17,16 @@ export const FLAGSHIP_ACTIVE_PLATFORMS: readonly PlatformId[] = [
   'antigravity_ide',
 ];
 
+export type ActiveAccountKey = PlatformId | 'claude_code' | 'claude_desktop';
+
+export function normalizeActiveAccountPlatformId(pid: string): ActiveAccountKey {
+  const trimmed = pid.trim();
+  if (trimmed === 'claude') return 'claude_manager';
+  return trimmed as ActiveAccountKey;
+}
+
 export function isFlagshipActivePlatform(pid: PlatformId): boolean {
-  return FLAGSHIP_ACTIVE_PLATFORMS.includes(pid);
+  return FLAGSHIP_ACTIVE_PLATFORMS.includes(normalizeActiveAccountPlatformId(pid) as PlatformId);
 }
 
 const DEFAULT_RUNTIME_NOT_CHECKED: ObservedAccountIdentity = {
@@ -72,7 +80,8 @@ export async function refreshFlagshipActiveAccounts(): Promise<void> {
     };
     for (const item of list) {
       if (item && typeof item.platformId === 'string') {
-        nextStates[item.platformId as PlatformId] = item;
+        const key = normalizeActiveAccountPlatformId(item.platformId);
+        nextStates[key as PlatformId] = { ...item, platformId: key };
       }
     }
     activeAccountStore.setState({ states: nextStates, loadError: null });
@@ -92,24 +101,27 @@ export async function refreshPlatformActiveAccount(
   platformId: PlatformId,
 ): Promise<PlatformActiveAccountState | null> {
   if (!isTauriRuntime()) return null;
-  if (!isFlagshipActivePlatform(platformId)) return null;
-  const seq = (reqSeqByPlatform[platformId] ?? 0) + 1;
-  reqSeqByPlatform[platformId] = seq;
+  const normalized = normalizeActiveAccountPlatformId(platformId);
+  if (!isFlagshipActivePlatform(normalized as PlatformId)) return null;
+  const key = normalized as PlatformId;
+  const seq = (reqSeqByPlatform[key] ?? 0) + 1;
+  reqSeqByPlatform[key] = seq;
   try {
     const state = await invoke<PlatformActiveAccountState>('get_platform_active_account_state', {
-      platformId,
+      platformId: key,
     });
-    if (reqSeqByPlatform[platformId] !== seq) return activeAccountStore.getState().states[platformId] ?? null;
+    if (reqSeqByPlatform[key] !== seq) return activeAccountStore.getState().states[key] ?? null;
+    const normalizedState: PlatformActiveAccountState = { ...state, platformId: key };
     activeAccountStore.setState((prev) => ({
-      states: { ...prev.states, [platformId]: state },
+      states: { ...prev.states, [key]: normalizedState },
       loadError: null,
     }));
-    return state;
+    return normalizedState;
   } catch (err) {
-    if (reqSeqByPlatform[platformId] !== seq) return activeAccountStore.getState().states[platformId] ?? null;
-    const errState = makeReadErrorState(platformId, err);
+    if (reqSeqByPlatform[key] !== seq) return activeAccountStore.getState().states[key] ?? null;
+    const errState = makeReadErrorState(key, err);
     activeAccountStore.setState((prev) => ({
-      states: { ...prev.states, [platformId]: errState },
+      states: { ...prev.states, [key]: errState },
       loadError: displayError(err),
     }));
     return errState;

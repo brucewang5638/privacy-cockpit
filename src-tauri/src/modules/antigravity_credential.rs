@@ -1260,37 +1260,54 @@ pub(crate) enum LiveAntigravityDetection {
     NotObserved,
 }
 
-fn read_item_table_string(conn: &rusqlite::Connection, key: &str) -> Option<String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LiveAntigravityDetectionChecked {
+    Matched(String),
+    ObservedUnmanaged,
+    NotObserved,
+    ReadError(String),
+}
+
+fn read_item_table_string(conn: &rusqlite::Connection, key: &str) -> Result<Option<String>, String> {
     use rusqlite::OptionalExtension;
     conn.query_row("SELECT value FROM ItemTable WHERE key = ?", [key], |row| {
         row.get::<_, String>(0)
     })
     .optional()
-    .ok()
-    .flatten()
-    .map(|v| v.trim().to_string())
-    .filter(|v| !v.is_empty())
+    .map(|opt| opt.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+    .map_err(|e| format!("查询 state.vscdb ItemTable[{key}] 失败：{e}"))
 }
 
-pub(crate) fn read_state_db_account_observation_silent(
+pub(crate) fn read_state_db_account_observation_checked(
     db_path: &std::path::Path,
-) -> Option<StateDbAccountObservation> {
+) -> Result<Option<StateDbAccountObservation>, String> {
     use base64::{engine::general_purpose, Engine as _};
     use rusqlite::{Connection, OpenFlags};
 
+    if !db_path.exists() {
+        return Ok(None);
+    }
     if !db_path.is_file() {
-        return None;
+        return Err(format!("state.vscdb 不是普通文件：{}", db_path.display()));
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY.union(OpenFlags::SQLITE_OPEN_NO_MUTEX);
-    let conn = Connection::open_with_flags(db_path, flags).ok()?;
+    let conn = Connection::open_with_flags(db_path, flags)
+        .map_err(|e| format!("打开 {} 失败：{e}", db_path.display()))?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(300));
 
+    let unified_rt = read_item_table_string(&conn, "antigravityUnifiedStateSync.oauthToken")?;
+    let legacy_rt = if unified_rt.is_none() {
+        read_item_table_string(&conn, "jetskiStateSync.agentManagerInitState")?
+    } else {
+        None
+    };
+
     // 1. Refresh token: new unified format first, then legacy jetskiStateSync fallback.
-    let refresh_token = read_item_table_string(&conn, "antigravityUnifiedStateSync.oauthToken")
+    let refresh_token = unified_rt
         .and_then(|encoded| general_purpose::STANDARD.decode(&encoded).ok())
         .and_then(|blob| crate::utils::protobuf::extract_refresh_token_from_unified_oauth_token(&blob))
         .or_else(|| {
-            read_item_table_string(&conn, "jetskiStateSync.agentManagerInitState")
+            legacy_rt
                 .and_then(|encoded| general_purpose::STANDARD.decode(&encoded).ok())
                 .and_then(|blob| {
                     crate::utils::protobuf::extract_refresh_token_from_legacy_agent_init_state(&blob)
@@ -1300,12 +1317,15 @@ pub(crate) fn read_state_db_account_observation_silent(
         .filter(|s| !s.is_empty());
 
     // 2. Email fallback hints (only used when RT doesn't match directly, e.g. rotated RT).
-    let email = read_item_table_string(&conn, "antigravityUnifiedStateSync.userStatus")
+    let unified_user = read_item_table_string(&conn, "antigravityUnifiedStateSync.userStatus")?;
+    let last_user = read_item_table_string(&conn, "agy.onboarding.lastLoginUsername")?;
+    let cloudcode_user = read_item_table_string(&conn, "cloudcode.userState")?;
+    let email = unified_user
         .and_then(|encoded| general_purpose::STANDARD.decode(&encoded).ok())
         .and_then(|blob| crate::utils::protobuf::extract_email_from_unified_user_status(&blob))
-        .or_else(|| read_item_table_string(&conn, "agy.onboarding.lastLoginUsername"))
+        .or(last_user)
         .or_else(|| {
-            read_item_table_string(&conn, "cloudcode.userState").and_then(|raw| {
+            cloudcode_user.and_then(|raw| {
                 let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
                 normalize_non_empty(parsed.pointer("/user/email").and_then(|v| v.as_str()))
             })
@@ -1314,12 +1334,18 @@ pub(crate) fn read_state_db_account_observation_silent(
         .filter(|s| !s.is_empty());
 
     if refresh_token.is_none() && email.is_none() {
-        return None;
+        return Ok(None);
     }
-    Some(StateDbAccountObservation {
+    Ok(Some(StateDbAccountObservation {
         refresh_token,
         email,
-    })
+    }))
+}
+
+pub(crate) fn read_state_db_account_observation_silent(
+    db_path: &std::path::Path,
+) -> Option<StateDbAccountObservation> {
+    read_state_db_account_observation_checked(db_path).ok().flatten()
 }
 
 fn read_state_db_refresh_token_from_path_silent(db_path: &std::path::Path) -> Option<String> {
@@ -1413,35 +1439,42 @@ fn state_db_candidates_for_target(is_ide_target: bool) -> Vec<std::path::PathBuf
     candidates
 }
 
-pub(crate) fn detect_live_antigravity_account_id(
+pub(crate) fn detect_live_antigravity_account_checked(
     is_ide_target: bool,
     preferred_ids: &[&str],
     accounts: &[Account],
-) -> LiveAntigravityDetection {
+) -> LiveAntigravityDetectionChecked {
     let mut observed_any = false;
+    let mut read_errors: Vec<String> = Vec::new();
 
     if !is_ide_target {
         // 1. System keyring / desktop fallback / legacy desktop DB (never probed for IDE target).
-        if let Ok(Some(source)) = read_live_antigravity_credential_source_silent() {
-            observed_any = true;
-            let (rt, email) = match source {
-                LiveAntigravityCredentialSource::System(cred, _) => {
-                    let email = cred
-                        .verified_email()
-                        .or_else(|| normalize_non_empty(cred.id_token_email.as_deref()));
-                    (Some(cred.refresh_token), email)
+        match read_live_antigravity_credential_source_silent() {
+            Ok(Some(source)) => {
+                observed_any = true;
+                let (rt, email) = match source {
+                    LiveAntigravityCredentialSource::System(cred, _) => {
+                        let email = cred
+                            .verified_email()
+                            .or_else(|| normalize_non_empty(cred.id_token_email.as_deref()));
+                        (Some(cred.refresh_token), email)
+                    }
+                    LiveAntigravityCredentialSource::StateDb { refresh_token, .. } => {
+                        (Some(refresh_token), None)
+                    }
+                };
+                if let Some(id) = match_antigravity_observation_to_account(
+                    accounts,
+                    preferred_ids,
+                    rt.as_deref(),
+                    email.as_deref(),
+                ) {
+                    return LiveAntigravityDetectionChecked::Matched(id);
                 }
-                LiveAntigravityCredentialSource::StateDb { refresh_token, .. } => {
-                    (Some(refresh_token), None)
-                }
-            };
-            if let Some(id) = match_antigravity_observation_to_account(
-                accounts,
-                preferred_ids,
-                rt.as_deref(),
-                email.as_deref(),
-            ) {
-                return LiveAntigravityDetection::Matched(id);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                read_errors.push(err);
             }
         }
 
@@ -1454,30 +1487,53 @@ pub(crate) fn detect_live_antigravity_account_id(
                 Some(rt.as_str()),
                 email.as_deref(),
             ) {
-                return LiveAntigravityDetection::Matched(id);
+                return LiveAntigravityDetectionChecked::Matched(id);
             }
         }
     }
 
     // 3. state.vscdb candidates (primary for IDE target; fallback for classic/overview).
     for db_path in state_db_candidates_for_target(is_ide_target) {
-        if let Some(obs) = read_state_db_account_observation_silent(&db_path) {
-            observed_any = true;
-            if let Some(id) = match_antigravity_observation_to_account(
-                accounts,
-                preferred_ids,
-                obs.refresh_token.as_deref(),
-                obs.email.as_deref(),
-            ) {
-                return LiveAntigravityDetection::Matched(id);
+        match read_state_db_account_observation_checked(&db_path) {
+            Ok(Some(obs)) => {
+                observed_any = true;
+                if let Some(id) = match_antigravity_observation_to_account(
+                    accounts,
+                    preferred_ids,
+                    obs.refresh_token.as_deref(),
+                    obs.email.as_deref(),
+                ) {
+                    return LiveAntigravityDetectionChecked::Matched(id);
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                read_errors.push(err);
             }
         }
     }
 
     if observed_any {
-        LiveAntigravityDetection::ObservedUnmanaged
+        LiveAntigravityDetectionChecked::ObservedUnmanaged
+    } else if !read_errors.is_empty() {
+        LiveAntigravityDetectionChecked::ReadError(read_errors.join("；"))
     } else {
-        LiveAntigravityDetection::NotObserved
+        LiveAntigravityDetectionChecked::NotObserved
+    }
+}
+
+pub(crate) fn detect_live_antigravity_account_id(
+    is_ide_target: bool,
+    preferred_ids: &[&str],
+    accounts: &[Account],
+) -> LiveAntigravityDetection {
+    match detect_live_antigravity_account_checked(is_ide_target, preferred_ids, accounts) {
+        LiveAntigravityDetectionChecked::Matched(id) => LiveAntigravityDetection::Matched(id),
+        LiveAntigravityDetectionChecked::ObservedUnmanaged => {
+            LiveAntigravityDetection::ObservedUnmanaged
+        }
+        LiveAntigravityDetectionChecked::NotObserved
+        | LiveAntigravityDetectionChecked::ReadError(_) => LiveAntigravityDetection::NotObserved,
     }
 }
 

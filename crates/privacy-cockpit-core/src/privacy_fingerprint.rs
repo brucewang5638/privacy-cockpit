@@ -10,11 +10,11 @@
 //!   fresh `MachineGuid` and virtual MAC isolation.
 
 use std::collections::HashMap;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -472,13 +472,7 @@ fn profile_archive_lock_key(path: &Path) -> PathBuf {
 }
 
 struct FileLockGuard {
-    path: PathBuf,
-}
-
-impl Drop for FileLockGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
+    _file: File,
 }
 
 fn lockfile_path_for(path: &Path) -> PathBuf {
@@ -494,32 +488,29 @@ fn acquire_cross_process_lock(path: &Path) -> Result<FileLockGuard, String> {
     if let Some(parent) = lock_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|err| {
+            format!(
+                "无法打开设备编号档案写入锁（{}），已中止写入：{err}",
+                lock_path.display()
+            )
+        })?;
     let deadline = Instant::now() + Duration::from_secs(2);
-    let stale_after = Duration::from_secs(30);
     loop {
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(mut file) => {
+        match file.try_lock() {
+            Ok(()) => {
+                // Best-effort diagnostic metadata only; liveness is enforced strictly by the OS kernel lock.
+                let _ = file.set_len(0);
                 let _ = writeln!(file, "pid={} ts={}", std::process::id(), Utc::now().timestamp());
-                return Ok(FileLockGuard { path: lock_path });
+                let _ = file.flush();
+                return Ok(FileLockGuard { _file: file });
             }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                // Reclaim stale lockfile left behind by a crashed process.
-                if let Ok(meta) = fs::metadata(&lock_path) {
-                    if let Ok(modified) = meta.modified() {
-                        if SystemTime::now()
-                            .duration_since(modified)
-                            .unwrap_or_default()
-                            > stale_after
-                        {
-                            let _ = fs::remove_file(&lock_path);
-                            continue;
-                        }
-                    }
-                }
+            Err(std::fs::TryLockError::WouldBlock) => {
                 if Instant::now() >= deadline {
                     return Err(
                         "设备编号档案正被其他进程写入，请稍后重试（已中止覆盖）。".to_string(),
@@ -527,9 +518,9 @@ fn acquire_cross_process_lock(path: &Path) -> Result<FileLockGuard, String> {
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
-            Err(err) => {
+            Err(std::fs::TryLockError::Error(err)) => {
                 return Err(format!(
-                    "无法创建设备编号档案写入锁（{}），已中止写入：{err}",
+                    "无法获取设备编号档案操作系统文件锁（{}），已中止写入：{err}",
                     lock_path.display()
                 ));
             }
@@ -1186,17 +1177,30 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join(FINGERPRINT_PROFILES_FILE);
         let lock_path = lockfile_path_for(&path);
-        fs::write(&lock_path, "pid=99999\n").expect("simulate live external lock");
+        let holder = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("open lockfile");
+        holder.try_lock().expect("acquire simulated external lock");
 
         let err = upsert_generated_profile_at(&path, "codex", "blocked", "Blocked")
-            .expect_err("active external lockfile must fail closed");
+            .expect_err("active external OS lock must fail closed");
         assert!(err.contains("其他进程写入"));
         assert!(!path.exists());
 
-        fs::remove_file(&lock_path).expect("release external lock");
+        drop(holder);
         upsert_generated_profile_at(&path, "codex", "ok", "OK").expect("write succeeds after release");
         assert!(path.exists());
-        assert!(!lock_path.exists(), "lockfile must be cleaned up on drop");
+        // Verify lock is no longer held after drop (lockfile kept to avoid unlink races).
+        let check = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .expect("reopen lockfile");
+        check.try_lock().expect("lock must be released on drop");
     }
 
     #[test]

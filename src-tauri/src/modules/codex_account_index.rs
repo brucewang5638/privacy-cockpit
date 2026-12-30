@@ -275,7 +275,7 @@ pub(crate) fn list_indexed_account_ids() -> Result<HashSet<String>, String> {
         .collect())
 }
 
-fn load_account_index_checked() -> Result<CodexAccountIndex, String> {
+pub(crate) fn load_account_index_checked() -> Result<CodexAccountIndex, String> {
     load_account_index_inner(true)
 }
 

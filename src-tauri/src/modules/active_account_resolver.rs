@@ -114,35 +114,56 @@ fn match_codex_api_key_identity(
 
 pub fn resolve_codex_active_account() -> PlatformActiveAccountState {
     let checked_at = now_ts();
-    let selected_account_id = codex_account::load_account_index().current_account_id;
+    let index_res = codex_account::load_account_index_checked();
+    let selected_account_id = index_res
+        .as_ref()
+        .ok()
+        .and_then(|idx| idx.current_account_id.clone());
     let home = codex_account::get_codex_home();
     let accounts = codex_account::list_accounts();
 
-    let local_config = match codex_account::read_configured_codex_auth_value(&home) {
+    let local_config = match index_res {
         Err(err) => ObservedAccountIdentity::read_error(
-            "CODEX_AUTH_READ_ERROR",
-            format!("无法读取本机 Codex 登录配置：{err}"),
+            "CODEX_INDEX_READ_ERROR",
+            format!("无法读取账号中心 Codex 索引：{err}"),
             checked_at,
         ),
-        Ok(auth_opt) => {
-            if let Some(identity) = codex_account::read_official_oauth_identity(&home) {
-                match_codex_oauth_identity(&identity, &accounts, checked_at)
-            } else if let Some(api_key) = auth_opt
-                .as_ref()
-                .and_then(|auth| auth.get("OPENAI_API_KEY"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                match_codex_api_key_identity(api_key, &accounts, checked_at)
-            } else {
-                ObservedAccountIdentity::signed_out(
-                    "CODEX_LOCAL_SIGNED_OUT",
-                    "未检测到本机 Codex 登录凭据。",
-                    checked_at,
-                )
+        Ok(_) => match codex_account::read_configured_codex_auth_value(&home) {
+            Err(err) => ObservedAccountIdentity::read_error(
+                "CODEX_AUTH_READ_ERROR",
+                format!("无法读取本机 Codex 登录配置：{err}"),
+                checked_at,
+            ),
+            Ok(auth_opt) => {
+                if let Some(identity) = codex_account::read_official_oauth_identity(&home) {
+                    match_codex_oauth_identity(&identity, &accounts, checked_at)
+                } else if let Some(api_key) = auth_opt
+                    .as_ref()
+                    .and_then(|auth| auth.get("OPENAI_API_KEY"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    match_codex_api_key_identity(api_key, &accounts, checked_at)
+                } else if auth_opt
+                    .as_ref()
+                    .and_then(|auth| auth.get("tokens"))
+                    .is_some_and(|t| !t.is_null())
+                {
+                    ObservedAccountIdentity::read_error(
+                        "CODEX_OAUTH_PARSE_ERROR",
+                        "检测到本机 Codex tokens 字段，但无法解析出有效 OAuth 身份。",
+                        checked_at,
+                    )
+                } else {
+                    ObservedAccountIdentity::signed_out(
+                        "CODEX_LOCAL_SIGNED_OUT",
+                        "未检测到本机 Codex 登录凭据。",
+                        checked_at,
+                    )
+                }
             }
-        }
+        },
     };
 
     PlatformActiveAccountState {
@@ -185,12 +206,12 @@ pub fn resolve_antigravity_active_account(is_ide_target: bool) -> PlatformActive
                     preferred_ids.push(id);
                 }
             }
-            match antigravity_credential::detect_live_antigravity_account_id(
+            match antigravity_credential::detect_live_antigravity_account_checked(
                 is_ide_target,
                 &preferred_ids,
                 &accounts,
             ) {
-                antigravity_credential::LiveAntigravityDetection::Matched(account_id) => {
+                antigravity_credential::LiveAntigravityDetectionChecked::Matched(account_id) => {
                     let hint = accounts
                         .iter()
                         .find(|a| a.id == account_id)
@@ -198,7 +219,7 @@ pub fn resolve_antigravity_active_account(is_ide_target: bool) -> PlatformActive
                         .filter(|s| !s.is_empty());
                     ObservedAccountIdentity::confirmed(account_id, hint, checked_at)
                 }
-                antigravity_credential::LiveAntigravityDetection::ObservedUnmanaged => {
+                antigravity_credential::LiveAntigravityDetectionChecked::ObservedUnmanaged => {
                     ObservedAccountIdentity::unmanaged(
                         None,
                         if is_ide_target {
@@ -214,7 +235,18 @@ pub fn resolve_antigravity_active_account(is_ide_target: bool) -> PlatformActive
                         checked_at,
                     )
                 }
-                antigravity_credential::LiveAntigravityDetection::NotObserved => {
+                antigravity_credential::LiveAntigravityDetectionChecked::ReadError(err) => {
+                    ObservedAccountIdentity::read_error(
+                        if is_ide_target {
+                            "ANTIGRAVITY_IDE_LOCAL_READ_ERROR"
+                        } else {
+                            "ANTIGRAVITY_LOCAL_READ_ERROR"
+                        },
+                        format!("无法读取本机 Antigravity 登录凭据：{err}"),
+                        checked_at,
+                    )
+                }
+                antigravity_credential::LiveAntigravityDetectionChecked::NotObserved => {
                     ObservedAccountIdentity::signed_out(
                         if is_ide_target {
                             "ANTIGRAVITY_IDE_LOCAL_SIGNED_OUT"
@@ -267,179 +299,345 @@ fn resolve_claude_config_dir() -> Result<PathBuf, String> {
     claude_account::get_default_claude_code_config_dir()
 }
 
-pub fn resolve_claude_active_account() -> PlatformActiveAccountState {
+pub fn resolve_claude_code_active_account() -> PlatformActiveAccountState {
     let checked_at = now_ts();
-    let accounts = claude_account::list_accounts();
-    let code_current = crate::modules::provider_current_state::resolve_existing_current_account_id(
-        "claude_code_account",
-        accounts.iter().map(|a| a.id.as_str()),
-    );
-    let desktop_current =
-        crate::modules::provider_current_state::resolve_existing_current_account_id(
-            "claude_desktop_account",
-            accounts.iter().map(|a| a.id.as_str()),
-        );
-    let selected_account_id = code_current.or(desktop_current);
+    let accounts_res = claude_account::list_accounts_checked();
+    let (accounts, selected_account_id) = match &accounts_res {
+        Ok(list) => {
+            let sel = crate::modules::provider_current_state::resolve_existing_current_account_id(
+                "claude_code_account",
+                list.iter().map(|a| a.id.as_str()),
+            );
+            (list.as_slice(), sel)
+        }
+        Err(_) => (&[][..], None),
+    };
 
-    let local_config = match resolve_claude_config_dir() {
+    let local_config = match &accounts_res {
         Err(err) => ObservedAccountIdentity::read_error(
-            "CLAUDE_CONFIG_DIR_ERROR",
-            format!("无法定位 Claude Code 配置目录：{err}"),
+            "CLAUDE_INDEX_READ_ERROR",
+            format!("无法读取账号中心 Claude 列表：{err}"),
             checked_at,
         ),
-        Ok(config_dir) => {
-            let settings_path = config_dir.join("settings.json");
-            let global_path = if config_dir.join("config.json").exists() {
-                config_dir.join("config.json")
-            } else if std::env::var("CLAUDE_CONFIG_DIR")
-                .ok()
-                .is_some_and(|v| !v.trim().is_empty())
-            {
-                config_dir.join(".claude.json")
-            } else {
-                dirs::home_dir()
-                    .map(|h| h.join(".claude.json"))
-                    .unwrap_or_else(|| config_dir.join(".claude.json"))
-            };
+        Ok(_) => match resolve_claude_config_dir() {
+            Err(err) => ObservedAccountIdentity::read_error(
+                "CLAUDE_CONFIG_DIR_ERROR",
+                format!("无法定位 Claude Code 配置目录：{err}"),
+                checked_at,
+            ),
+            Ok(config_dir) => {
+                let settings_path = config_dir.join("settings.json");
+                let global_path = if config_dir.join("config.json").exists() {
+                    config_dir.join("config.json")
+                } else if std::env::var("CLAUDE_CONFIG_DIR")
+                    .ok()
+                    .is_some_and(|v| !v.trim().is_empty())
+                {
+                    config_dir.join(".claude.json")
+                } else {
+                    dirs::home_dir()
+                        .map(|h| h.join(".claude.json"))
+                        .unwrap_or_else(|| config_dir.join(".claude.json"))
+                };
 
-            let settings_res = read_json_object_optional(&settings_path);
-            let global_res = read_json_object_optional(&global_path);
+                let settings_res = read_json_object_optional(&settings_path);
+                let global_res = read_json_object_optional(&global_path);
 
-            match (settings_res, global_res) {
-                (Err(err), _) | (_, Err(err)) => ObservedAccountIdentity::read_error(
-                    "CLAUDE_LOCAL_CONFIG_READ_ERROR",
-                    format!("无法读取本机 Claude Code 登录配置：{err}"),
-                    checked_at,
-                ),
-                (Ok(settings_opt), Ok(global_opt)) => {
-                    let api_key = settings_opt
-                        .as_ref()
-                        .and_then(|v| v.get("env"))
-                        .and_then(|env| {
-                            env.get("ANTHROPIC_AUTH_TOKEN")
-                                .or_else(|| env.get("ANTHROPIC_API_KEY"))
-                        })
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-
-                    if let Some(key) = api_key {
-                        let matches: Vec<String> = accounts
-                            .iter()
-                            .filter(|a| {
-                                a.auth_mode == ClaudeAuthMode::ApiKey
-                                    && a.api_key
-                                        .as_deref()
-                                        .map(str::trim)
-                                        .is_some_and(|saved| saved == key)
+                match (settings_res, global_res) {
+                    (Err(err), _) | (_, Err(err)) => ObservedAccountIdentity::read_error(
+                        "CLAUDE_LOCAL_CONFIG_READ_ERROR",
+                        format!("无法读取本机 Claude Code 登录配置：{err}"),
+                        checked_at,
+                    ),
+                    (Ok(settings_opt), Ok(global_opt)) => {
+                        let api_key = settings_opt
+                            .as_ref()
+                            .and_then(|v| v.get("env"))
+                            .and_then(|env| {
+                                env.get("ANTHROPIC_AUTH_TOKEN")
+                                    .or_else(|| env.get("ANTHROPIC_API_KEY"))
                             })
-                            .map(|a| a.id.clone())
-                            .collect();
-                        resolve_candidate_match(
-                            matches,
-                            Vec::new(),
-                            Some("API Key 登录".to_string()),
-                            "CLAUDE_UNMANAGED_API_KEY",
-                            "检测到本机 Claude Code API Key 配置，但未在账号中心纳管。",
-                            "CLAUDE_IDENTITY_CONFLICT",
-                            checked_at,
-                        )
-                    } else if let Some(oauth) = global_opt
-                        .as_ref()
-                        .and_then(|v| v.get("oauthAccount"))
-                        .and_then(|v| v.as_object())
-                    {
-                        let uuid = oauth
-                            .get("accountUuid")
-                            .and_then(|v| v.as_str())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty());
-                        let email = oauth
-                            .get("emailAddress")
                             .and_then(|v| v.as_str())
                             .map(str::trim)
                             .filter(|s| !s.is_empty());
 
-                        if uuid.is_none() && email.is_none() {
-                            ObservedAccountIdentity::signed_out(
-                                "CLAUDE_CODE_LOCAL_SIGNED_OUT",
-                                "Claude Code 配置中未找到有效的 OAuth 账号标识。",
-                                checked_at,
-                            )
-                        } else {
-                            let strong_ids: Vec<String> = if let Some(u) = uuid {
-                                accounts
-                                    .iter()
-                                    .filter(|a| {
-                                        matches!(
-                                            a.auth_mode,
-                                            ClaudeAuthMode::OAuth | ClaudeAuthMode::SetupToken
-                                        ) && a
-                                            .account_uuid
+                        if let Some(key) = api_key {
+                            let matches: Vec<String> = accounts
+                                .iter()
+                                .filter(|a| {
+                                    a.auth_mode == ClaudeAuthMode::ApiKey
+                                        && a.api_key
                                             .as_deref()
                                             .map(str::trim)
-                                            .is_some_and(|saved| saved == u)
-                                    })
-                                    .map(|a| a.id.clone())
-                                    .collect()
+                                            .is_some_and(|saved| saved == key)
+                                })
+                                .map(|a| a.id.clone())
+                                .collect();
+                            resolve_candidate_match(
+                                matches,
+                                Vec::new(),
+                                Some("API Key 登录".to_string()),
+                                "CLAUDE_UNMANAGED_API_KEY",
+                                "检测到本机 Claude Code API Key 配置，但未在账号中心纳管。",
+                                "CLAUDE_IDENTITY_CONFLICT",
+                                checked_at,
+                            )
+                        } else if let Some(oauth) = global_opt
+                            .as_ref()
+                            .and_then(|v| v.get("oauthAccount"))
+                            .and_then(|v| v.as_object())
+                        {
+                            let uuid = oauth
+                                .get("accountUuid")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            let email = oauth
+                                .get("emailAddress")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+
+                            if uuid.is_none() && email.is_none() {
+                                ObservedAccountIdentity::signed_out(
+                                    "CLAUDE_CODE_LOCAL_SIGNED_OUT",
+                                    "Claude Code 配置中未找到有效的 OAuth 账号标识。",
+                                    checked_at,
+                                )
                             } else {
-                                Vec::new()
-                            };
-                            let fallback_ids: Vec<String> =
-                                if strong_ids.is_empty() && email.is_some() {
-                                    let target_email = email.unwrap();
+                                let strong_ids: Vec<String> = if let Some(u) = uuid {
                                     accounts
                                         .iter()
                                         .filter(|a| {
                                             matches!(
                                                 a.auth_mode,
                                                 ClaudeAuthMode::OAuth | ClaudeAuthMode::SetupToken
-                                            ) && a.email.trim().eq_ignore_ascii_case(target_email)
-                                                && (uuid.is_none()
-                                                    || a.account_uuid
-                                                        .as_deref()
-                                                        .map(str::trim)
-                                                        .filter(|s| !s.is_empty())
-                                                        .is_none())
+                                            ) && a
+                                                .account_uuid
+                                                .as_deref()
+                                                .map(str::trim)
+                                                .is_some_and(|saved| saved == u)
                                         })
                                         .map(|a| a.id.clone())
                                         .collect()
                                 } else {
                                     Vec::new()
                                 };
-                            let hint = email.map(mask_email_hint);
-                            resolve_candidate_match(
-                                strong_ids,
-                                fallback_ids,
-                                hint,
-                                "CLAUDE_UNMANAGED_LOGIN",
-                                "检测到本机 Claude Code OAuth 登录，但尚未纳管到账号中心。",
-                                "CLAUDE_IDENTITY_CONFLICT",
+                                let fallback_ids: Vec<String> =
+                                    if strong_ids.is_empty() && email.is_some() {
+                                        let target_email = email.unwrap();
+                                        accounts
+                                            .iter()
+                                            .filter(|a| {
+                                                matches!(
+                                                    a.auth_mode,
+                                                    ClaudeAuthMode::OAuth | ClaudeAuthMode::SetupToken
+                                                ) && a.email.trim().eq_ignore_ascii_case(target_email)
+                                                    && (uuid.is_none()
+                                                        || a.account_uuid
+                                                            .as_deref()
+                                                            .map(str::trim)
+                                                            .filter(|s| !s.is_empty())
+                                                            .is_none())
+                                            })
+                                            .map(|a| a.id.clone())
+                                            .collect()
+                                    } else {
+                                        Vec::new()
+                                    };
+                                let hint = email.map(mask_email_hint);
+                                resolve_candidate_match(
+                                    strong_ids,
+                                    fallback_ids,
+                                    hint,
+                                    "CLAUDE_UNMANAGED_LOGIN",
+                                    "检测到本机 Claude Code OAuth 登录，但尚未纳管到账号中心。",
+                                    "CLAUDE_IDENTITY_CONFLICT",
+                                    checked_at,
+                                )
+                            }
+                        } else {
+                            ObservedAccountIdentity::signed_out(
+                                "CLAUDE_CODE_LOCAL_SIGNED_OUT",
+                                "未检测到本机 Claude Code 登录配置。",
                                 checked_at,
                             )
                         }
-                    } else if !accounts.is_empty()
-                        && accounts.iter().all(|a| {
-                            matches!(
-                                a.auth_mode,
-                                ClaudeAuthMode::DesktopOAuth | ClaudeAuthMode::DesktopGateway
-                            )
-                        })
-                    {
-                        ObservedAccountIdentity::unsupported(
-                            "CLAUDE_DESKTOP_LOCAL_DETECTION_UNSUPPORTED",
-                            "Claude Desktop 独立 Profile 暂不支持实时本机身份核对，仅记录上次选择。",
-                        )
-                    } else {
-                        ObservedAccountIdentity::signed_out(
-                            "CLAUDE_CODE_LOCAL_SIGNED_OUT",
-                            "未检测到本机 Claude Code 登录配置。",
-                            checked_at,
-                        )
                     }
                 }
             }
-        }
+        },
+    };
+
+    PlatformActiveAccountState {
+        platform_id: "claude_code".to_string(),
+        selected_account_id,
+        local_config,
+        runtime_client: default_runtime_not_checked("Claude Code"),
+    }
+}
+
+pub fn resolve_claude_desktop_active_account() -> PlatformActiveAccountState {
+    let checked_at = now_ts();
+    let accounts_res = claude_account::list_accounts_checked();
+    let selected_account_id = accounts_res.as_ref().ok().and_then(|list| {
+        crate::modules::provider_current_state::resolve_existing_current_account_id(
+            "claude_desktop_account",
+            list.iter().map(|a| a.id.as_str()),
+        )
+    });
+
+    let local_config = match &accounts_res {
+        Err(err) => ObservedAccountIdentity::read_error(
+            "CLAUDE_INDEX_READ_ERROR",
+            format!("无法读取账号中心 Claude 列表：{err}"),
+            checked_at,
+        ),
+        Ok(list) => match claude_account::get_default_claude_desktop_user_data_dir() {
+            Err(err) => ObservedAccountIdentity::read_error(
+                "CLAUDE_DESKTOP_DIR_ERROR",
+                format!("无法定位 Claude Desktop 数据目录：{err}"),
+                checked_at,
+            ),
+            Ok(user_data_dir) => {
+                if !user_data_dir.exists() {
+                    ObservedAccountIdentity::signed_out(
+                        "CLAUDE_DESKTOP_LOCAL_SIGNED_OUT",
+                        "未检测到 Claude Desktop 本地数据目录。",
+                        checked_at,
+                    )
+                } else {
+                    let config_path = user_data_dir.join("config.json");
+                    match read_json_object_optional(&config_path) {
+                        Err(err) => ObservedAccountIdentity::read_error(
+                            "CLAUDE_DESKTOP_CONFIG_READ_ERROR",
+                            format!("无法读取 Claude Desktop 配置：{err}"),
+                            checked_at,
+                        ),
+                        Ok(cfg_opt) => {
+                            let has_encrypted_session = user_data_dir.join("Cookies").exists()
+                                || user_data_dir.join("Network").join("Cookies").exists()
+                                || user_data_dir.join("Local State").exists();
+                            let email = cfg_opt.as_ref().and_then(|v| {
+                                v.get("email")
+                                    .or_else(|| v.pointer("/account/email"))
+                                    .or_else(|| v.pointer("/oauthAccount/emailAddress"))
+                                    .and_then(|e| e.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                            });
+                            let org_uuid = cfg_opt.as_ref().and_then(|v| {
+                                v.get("lastActiveOrg")
+                                    .or_else(|| v.pointer("/account/organizationUuid"))
+                                    .and_then(|e| e.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                            });
+
+                            if email.is_some() || org_uuid.is_some() {
+                                let desktop_accounts: Vec<_> = list
+                                    .iter()
+                                    .filter(|a| {
+                                        matches!(
+                                            a.auth_mode,
+                                            ClaudeAuthMode::DesktopOAuth
+                                                | ClaudeAuthMode::DesktopGateway
+                                        )
+                                    })
+                                    .collect();
+                                let strong_ids: Vec<String> = if let Some(em) = email {
+                                    desktop_accounts
+                                        .iter()
+                                        .filter(|a| {
+                                            a.email.trim().eq_ignore_ascii_case(em)
+                                                && org_uuid.map_or(true, |org| {
+                                                    a.organization_uuid
+                                                        .as_deref()
+                                                        .map(str::trim)
+                                                        .is_none_or(|s| s.is_empty() || s == org)
+                                                })
+                                        })
+                                        .map(|a| a.id.clone())
+                                        .collect()
+                                } else {
+                                    Vec::new()
+                                };
+                                let fallback_ids: Vec<String> =
+                                    if strong_ids.is_empty() && org_uuid.is_some() {
+                                        let target_org = org_uuid.unwrap();
+                                        desktop_accounts
+                                            .iter()
+                                            .filter(|a| {
+                                                a.organization_uuid
+                                                    .as_deref()
+                                                    .map(str::trim)
+                                                    .is_some_and(|s| s == target_org)
+                                            })
+                                            .map(|a| a.id.clone())
+                                            .collect()
+                                    } else {
+                                        Vec::new()
+                                    };
+                                resolve_candidate_match(
+                                    strong_ids,
+                                    fallback_ids,
+                                    email.map(mask_email_hint),
+                                    "CLAUDE_DESKTOP_UNMANAGED_LOGIN",
+                                    "检测到 Claude Desktop 本地配置，但未在账号中心纳管。",
+                                    "CLAUDE_DESKTOP_IDENTITY_CONFLICT",
+                                    checked_at,
+                                )
+                            } else if has_encrypted_session {
+                                ObservedAccountIdentity::unsupported(
+                                    "CLAUDE_DESKTOP_IDENTITY_ENCRYPTED",
+                                    "检测到 Claude Desktop 本地会话，但凭据受系统加密保护，当前无法自动核对真实登录账号；仅记录上次选择。",
+                                )
+                            } else {
+                                ObservedAccountIdentity::signed_out(
+                                    "CLAUDE_DESKTOP_LOCAL_SIGNED_OUT",
+                                    "未检测到 Claude Desktop 登录会话。",
+                                    checked_at,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    };
+
+    PlatformActiveAccountState {
+        platform_id: "claude_desktop".to_string(),
+        selected_account_id,
+        local_config,
+        runtime_client: default_runtime_not_checked("Claude Desktop"),
+    }
+}
+
+pub fn resolve_claude_active_account() -> PlatformActiveAccountState {
+    let code_state = resolve_claude_code_active_account();
+    let desktop_state = resolve_claude_desktop_active_account();
+    let selected_account_id = code_state
+        .selected_account_id
+        .clone()
+        .or_else(|| desktop_state.selected_account_id.clone());
+
+    use privacy_cockpit_core::account_identity::ActiveAccountStatus;
+    let local_config = match code_state.local_config.status {
+        ActiveAccountStatus::Confirmed
+        | ActiveAccountStatus::Conflict
+        | ActiveAccountStatus::Unmanaged
+        | ActiveAccountStatus::ReadError => code_state.local_config,
+        ActiveAccountStatus::SignedOut
+        | ActiveAccountStatus::Unsupported
+        | ActiveAccountStatus::NotChecked => match desktop_state.local_config.status {
+            ActiveAccountStatus::Confirmed
+            | ActiveAccountStatus::Conflict
+            | ActiveAccountStatus::Unmanaged
+            | ActiveAccountStatus::ReadError
+            | ActiveAccountStatus::Unsupported => desktop_state.local_config,
+            _ => code_state.local_config,
+        },
     };
 
     PlatformActiveAccountState {
@@ -453,7 +651,9 @@ pub fn resolve_claude_active_account() -> PlatformActiveAccountState {
 pub fn resolve_platform_active_account(platform_id: &str) -> PlatformActiveAccountState {
     match platform_id.trim() {
         "codex" => resolve_codex_active_account(),
-        "claude_manager" => resolve_claude_active_account(),
+        "claude" | "claude_manager" => resolve_claude_active_account(),
+        "claude_code" => resolve_claude_code_active_account(),
+        "claude_desktop" => resolve_claude_desktop_active_account(),
         "antigravity" => resolve_antigravity_active_account(false),
         "antigravity_ide" => resolve_antigravity_active_account(true),
         other => PlatformActiveAccountState {
@@ -472,6 +672,8 @@ pub fn list_flagship_active_account_states() -> Vec<PlatformActiveAccountState> 
     vec![
         resolve_codex_active_account(),
         resolve_claude_active_account(),
+        resolve_claude_code_active_account(),
+        resolve_claude_desktop_active_account(),
         resolve_antigravity_active_account(false),
         resolve_antigravity_active_account(true),
     ]

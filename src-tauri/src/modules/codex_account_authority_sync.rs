@@ -359,7 +359,12 @@ pub(crate) fn read_configured_codex_auth_value(base_dir: &Path) -> Result<Option
         CodexAuthCredentialsStoreMode::Keyring => read_keyring(),
         CodexAuthCredentialsStoreMode::Auto => match read_keyring() {
             Ok(Some(auth)) => Ok(Some(auth)),
-            Ok(None) | Err(_) => read_file(),
+            Ok(None) => read_file(),
+            Err(keyring_err) => match read_file() {
+                Ok(Some(auth)) => Ok(Some(auth)),
+                Ok(None) => Err(format!("读取系统凭据库失败（{keyring_err}），且未找到 auth.json")),
+                Err(file_err) => Err(format!("读取系统凭据库失败（{keyring_err}），读取 auth.json 失败（{file_err}）")),
+            },
         },
         CodexAuthCredentialsStoreMode::Ephemeral => Ok(None),
     }
