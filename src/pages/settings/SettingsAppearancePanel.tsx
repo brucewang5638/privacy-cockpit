@@ -7,6 +7,7 @@ import { AppBackgroundSettings } from './AppBackgroundSettings';
 import { SettingsDropdown } from './SettingsPresetDropdowns';
 import { useUiConfigStore } from '../../stores/useUiConfigStore';
 import type { SettingsGeneralPanelProps } from '../SettingsGeneralPanel';
+import { Switch } from '../../components/ui/Switch';
 
 export type SettingsAppearancePanelProps = SettingsGeneralPanelProps;
 

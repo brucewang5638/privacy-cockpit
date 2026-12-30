@@ -890,7 +890,9 @@ export function buildUnifiedProtectionDimensions(
       input.hookClientVerified &&
       !input.hookVerificationStale &&
       !input.hookParseError &&
-      input.hookSelfTestStatus !== 'failed' &&
+      input.hookSelfTestStatus !== 'error' &&
+      input.hookSelfTestStatus !== 'timeout' &&
+      input.hookSelfTestStatus !== 'missed_block' &&
       input.hookSelfTestStatus !== 'false_positive',
   );
   const sendingCap: CapabilityStatus = !input.hookSupported
@@ -906,7 +908,7 @@ export function buildUnifiedProtectionDimensions(
           : 'unverified';
   const sendingSource: ProtectionEvidenceSource = sendingVerified
     ? 'live_probe'
-    : input.hookSelfTestStatus && input.hookSelfTestStatus !== 'not_run'
+    : input.hookSelfTestStatus && input.hookSelfTestStatus !== 'idle'
       ? 'self_test'
       : input.hookInstalled || input.hookParseError
         ? 'file_read'
@@ -925,13 +927,13 @@ export function buildUnifiedProtectionDimensions(
   const filesConfig: ProtectionConfigState =
     input.exposedFilesCount === 0 && input.mcpHighRiskCount === 0 && (input.claudeDenyConfigured || input.codexIgnorePresent || input.mcpScanned)
       ? 'configured'
-      : input.exposedFilesCount > 0 || input.mcpHighRiskCount > 0 || input.fileUnreadableEntries > 0 || input.mcpUnreadableCount > 0
+      : input.exposedFilesCount > 0 || input.mcpHighRiskCount > 0 || (input.fileUnreadableEntries ?? 0) > 0 || input.mcpUnreadableCount > 0
         ? 'partial'
         : 'unconfigured';
   const filesCap: CapabilityStatus =
     input.mcpHighRiskCount > 0 || input.exposedFilesCount > 0
       ? 'risk'
-      : input.fileCheckFailed || input.fileUnreadableEntries > 0 || input.mcpUnreadableCount > 0 || input.fileTruncated || input.fileDepthLimited || !input.mcpScanned
+      : input.fileCheckFailed || (input.fileUnreadableEntries ?? 0) > 0 || input.mcpUnreadableCount > 0 || input.fileTruncated || input.fileDepthLimited || !input.mcpScanned
         ? 'partial'
         : input.workspaceSelected && (input.claudeDenyConfigured || input.codexIgnorePresent)
           ? 'configured'
