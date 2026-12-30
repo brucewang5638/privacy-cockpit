@@ -1,0 +1,124 @@
+{
+  "generatedAt": "2026-12-30T13:33:38.294Z",
+  "commit": "88a7f81",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "command": "cargo check --manifest-path src-tauri/Cargo.toml --lib --bins --message-format=json",
+  "totalWarnings": 923,
+  "byCrate": {
+    "privacy_cockpit_lib": 922,
+    "muda": 1
+  },
+  "byCode": {
+    "dead_code": 855,
+    "private_interfaces": 39,
+    "unused_imports": 18,
+    "unused_mut": 3,
+    "unused_variables": 3,
+    "deprecated": 2,
+    "unused_parens": 1,
+    "unused_doc_comments": 1,
+    "unreachable_code": 1
+  },
+  "topFiles": [
+    {
+      "file": "src-tauri/src/modules/codex_app_enhancements/fast.rs",
+      "count": 55
+    },
+    {
+      "file": "src-tauri/src/modules/codex_protocol.rs",
+      "count": 42
+    },
+    {
+      "file": "src-tauri/src/modules/../../../crates/cockpit-core/src/modules/provider_account_index.rs",
+      "count": 32
+    },
+    {
+      "file": "src-tauri/src/modules/codex_request_summary.rs",
+      "count": 31
+    },
+    {
+      "file": "src-tauri/src/modules/chatgpt_plan_oauth.rs",
+      "count": 29
+    },
+    {
+      "file": "src-tauri/src/modules/trae_session_transfer.rs",
+      "count": 26
+    },
+    {
+      "file": "src-tauri/src/modules/chatgpt_plan_http.rs",
+      "count": 22
+    },
+    {
+      "file": "src-tauri/src/modules/process_codex_runtime.rs",
+      "count": 22
+    },
+    {
+      "file": "src-tauri/src/modules/chatgpt_plan_service.rs",
+      "count": 20
+    },
+    {
+      "file": "src-tauri/src/modules/chatgpt_plan.rs",
+      "count": 19
+    },
+    {
+      "file": "src-tauri/src/modules/chatgpt_plan_official_health.rs",
+      "count": 18
+    },
+    {
+      "file": "src-tauri/src/modules/codex_session_resume.rs",
+      "count": 18
+    },
+    {
+      "file": "src-tauri/src/models/codex_local_access.rs",
+      "count": 17
+    },
+    {
+      "file": "src-tauri/src/modules/codex_app_enhancements.rs",
+      "count": 17
+    },
+    {
+      "file": "src-tauri/src/modules/codex_app_enhancements/browser_preload.rs",
+      "count": 17
+    },
+    {
+      "file": "src-tauri/src/modules/codex_model_catalog.rs",
+      "count": 17
+    },
+    {
+      "file": "src-tauri/src/modules/codex_agent_identity.rs",
+      "count": 15
+    },
+    {
+      "file": "src-tauri/src/modules/codex_api_identity.rs",
+      "count": 15
+    },
+    {
+      "file": "src-tauri/src/modules/chatgpt_plan_binding.rs",
+      "count": 14
+    },
+    {
+      "file": "src-tauri/src/modules/trae_instance.rs",
+      "count": 12
+    },
+    {
+      "file": "src-tauri/src/modules/claude_instance.rs",
+      "count": 11
+    },
+    {
+      "file": "src-tauri/src/modules/codex_workbuddy_models.rs",
+      "count": 11
+    },
+    {
+      "file": "src-tauri/src/modules/process_close_lifecycle.rs",
+      "count": 11
+    },
+    {
+      "file": "src-tauri/src/modules/codex_account_projection.rs",
+      "count": 10
+    },
+    {
+      "file": "src-tauri/src/commands/chatgpt_plan.rs",
+      "count": 10
+    }
+  ]
+}

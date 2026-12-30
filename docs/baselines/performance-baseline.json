@@ -1,0 +1,67 @@
+{
+  "generatedAt": "2026-12-30T13:32:48.153Z",
+  "commit": "88a7f81",
+  "env": {
+    "platform": "win32 10.0.19045 (x64)",
+    "cpus": 24,
+    "cpuModel": "Intel(R) Xeon(R) CPU E5-2696 v2 @ 2.50GHz",
+    "totalMemGB": 31.9,
+    "nodeVersion": "v24.18.0",
+    "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)"
+  },
+  "typecheck": {
+    "wallMs": 178659,
+    "diagnostics": {
+      "Files": "2049",
+      "Lines of Library": "40630",
+      "Lines of Definitions": "179646",
+      "Lines of TypeScript": "365542",
+      "Lines of JavaScript": "0",
+      "Lines of JSON": "42547",
+      "Lines of Other": "0",
+      "Identifiers": "948598",
+      "Symbols": "2199637",
+      "Types": "593768",
+      "Instantiations": "1820882",
+      "Memory used": "1915836K",
+      "Assignability cache size": "361671",
+      "Identity cache size": "64781",
+      "Subtype cache size": "17603",
+      "Strict subtype cache size": "17859",
+      "Parse time": "5.69s",
+      "ResolveModule time": "1.30s",
+      "ResolveTypeReference time": "0.03s",
+      "ResolveLibrary time": "0.03s",
+      "Program time": "8.41s",
+      "Bind time": "2.49s",
+      "Check time": "162.77s",
+      "printTime time": "0.00s",
+      "Emit time": "0.00s",
+      "Total time": "173.66s"
+    }
+  },
+  "viteBuild": {
+    "wallMs": 203905.8,
+    "cssFiles": 14,
+    "cssBytes": 1170723,
+    "largestCss": {
+      "file": "App-C-rv6FtO.css",
+      "bytes": 1017898
+    },
+    "jsFiles": 31,
+    "jsBytes": 4033182,
+    "largestJs": {
+      "file": "i18n-core-DlG4-_NG.js",
+      "bytes": 1089893
+    }
+  },
+  "syntheticBenchmarks": {
+    "sessionCount": 10000,
+    "sessionGroupMs": 8.04,
+    "sessionGroups": 80,
+    "sessionSearchMs": 12.04,
+    "sessionSearchHits": 2000,
+    "accountCount": 1000,
+    "accountSortMs": 1.47
+  }
+}

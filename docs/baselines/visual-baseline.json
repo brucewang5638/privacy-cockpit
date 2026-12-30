@@ -1,0 +1,161 @@
+{
+  "generatedAt": "2026-12-30T13:37:06.991Z",
+  "commit": "943175e",
+  "themeCssBytes": 47979,
+  "themeVarCount": 119,
+  "viewports": [
+    "1015×946（窄窗对照）",
+    "1366×768（笔记本常用）",
+    "1440×900（桌面默认）",
+    "1920×1080（大屏）"
+  ],
+  "dpiScales": [
+    "100%",
+    "125%"
+  ],
+  "themes": [
+    "dark",
+    "light"
+  ],
+  "visualDemoQuery": "?privacyVisualDemo=1",
+  "mainPages": [
+    {
+      "label": "工作台",
+      "file": "src/pages/SongsongHomePage.tsx",
+      "exists": true,
+      "lines": 447,
+      "cssFile": "src/pages/SongsongHomePage.css",
+      "cssExists": true,
+      "cssBytes": 3582
+    },
+    {
+      "label": "账号中心",
+      "file": "src/pages/SongsongAccountVaultPage.tsx",
+      "exists": true,
+      "lines": 1656,
+      "cssFile": "src/pages/SongsongAccountVaultPage.css",
+      "cssExists": true,
+      "cssBytes": 34289
+    },
+    {
+      "label": "隐私防护",
+      "file": "src/pages/PrivacyShieldPage.tsx",
+      "exists": true,
+      "lines": 735,
+      "cssFile": "src/pages/PrivacyShieldPage.css",
+      "cssExists": true,
+      "cssBytes": 31674
+    },
+    {
+      "label": "对象刻画（使用画像）",
+      "file": "src/pages/AgentProfileInsightsPage.tsx",
+      "exists": true,
+      "lines": 655,
+      "cssFile": "src/pages/AgentProfileInsightsPage.css",
+      "cssExists": true,
+      "cssBytes": 43798
+    },
+    {
+      "label": "技能与 MCP（能力中心）",
+      "file": "src/pages/ExtensionsHubPage.tsx",
+      "exists": true,
+      "lines": 1388,
+      "cssFile": "src/pages/ExtensionsHubPage.css",
+      "cssExists": true,
+      "cssBytes": 21390
+    },
+    {
+      "label": "数据管理",
+      "file": "src/pages/DataManagerPage.tsx",
+      "exists": true,
+      "lines": 1425,
+      "cssFile": "src/pages/DataManagerPage.css",
+      "cssExists": true,
+      "cssBytes": 13989
+    },
+    {
+      "label": "设置",
+      "file": "src/pages/SongsongSettingsPage.tsx",
+      "exists": true,
+      "lines": 1344,
+      "cssFile": "src/pages/SongsongSettingsPage.css",
+      "cssExists": true,
+      "cssBytes": 914
+    }
+  ],
+  "keyModals": [
+    {
+      "label": "添加账号 / 扫描导入弹窗",
+      "file": "src/components/vault/AccountMigrationModal.tsx",
+      "exists": true,
+      "lines": 1872,
+      "cssFile": null,
+      "cssExists": false,
+      "cssBytes": 0
+    },
+    {
+      "label": "账号详情抽屉",
+      "file": "src/components/vault/AccountDetailDrawer.tsx",
+      "exists": true,
+      "lines": 500,
+      "cssFile": null,
+      "cssExists": false,
+      "cssBytes": 0
+    },
+    {
+      "label": "账号回收站弹窗",
+      "file": "src/components/AccountRecycleBinModal.tsx",
+      "exists": true,
+      "lines": 266,
+      "cssFile": null,
+      "cssExists": false,
+      "cssBytes": 0
+    },
+    {
+      "label": "隐私变更预览弹窗",
+      "file": "src/components/privacy/PrivacyChangePreview.tsx",
+      "exists": true,
+      "lines": 248,
+      "cssFile": null,
+      "cssExists": false,
+      "cssBytes": 0
+    },
+    {
+      "label": "发送前粘贴检查弹窗",
+      "file": "src/components/privacy/PreSendTextChecker.tsx",
+      "exists": true,
+      "lines": 330,
+      "cssFile": null,
+      "cssExists": false,
+      "cssBytes": 0
+    },
+    {
+      "label": "泄露补救指引弹窗",
+      "file": "src/components/privacy/LeakRemediationModal.tsx",
+      "exists": true,
+      "lines": 278,
+      "cssFile": null,
+      "cssExists": false,
+      "cssBytes": 0
+    },
+    {
+      "label": "全局搜索面板（Ctrl+K）",
+      "file": "src/components/shell/SongsongShell.tsx",
+      "exists": true,
+      "lines": 1154,
+      "cssFile": "src/components/shell/SongsongShell.css",
+      "cssExists": true,
+      "cssBytes": 17121
+    },
+    {
+      "label": "更新通知弹窗",
+      "file": "src/components/UpdateNotification.tsx",
+      "exists": true,
+      "lines": 422,
+      "cssFile": null,
+      "cssExists": false,
+      "cssBytes": 0
+    }
+  ],
+  "liveScreenshotsCaptured": false
+}
