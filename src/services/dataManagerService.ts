@@ -124,6 +124,108 @@ export interface AgentSessionListResponse {
   note?: string | null;
 }
 
+/**
+ * P1-5 Unified session capability flags.
+ * Separates common browsing/grouping from platform-specific maintenance actions.
+ */
+export interface SessionCapabilities {
+  supportsSearch: boolean;
+  supportsProjectGrouping: boolean;
+  supportsExport: boolean;
+  supportsTrashRestore: boolean;
+  supportsVisibilityRepair: boolean;
+  supportsMigration: boolean;
+  supportsSingleDelete: boolean;
+}
+
+export interface UnifiedSessionRecord {
+  id: string;
+  platformId: string;
+  title: string;
+  projectPath: string | null;
+  projectName: string | null;
+  storagePath: string;
+  storageKind: string;
+  sessionKind: 'conversation' | 'subagent' | 'swarm' | 'external' | string;
+  updatedAtMs: number | null;
+  sizeBytes: number;
+  messageCount: number | null;
+  capabilities: SessionCapabilities;
+}
+
+export function getSessionCapabilitiesForPlatform(
+  platformId: string,
+  overrides?: Partial<Pick<SessionCapabilities, 'supportsExport' | 'supportsSingleDelete'>>,
+): SessionCapabilities {
+  const pid = platformId.trim().toLowerCase();
+  const isCodex = pid === 'codex';
+  const isNative =
+    isCodex || pid === 'codebuddy' || pid === 'codebuddy_cn' || pid === 'workbuddy';
+  return {
+    supportsSearch: true,
+    supportsProjectGrouping: true,
+    supportsExport: overrides?.supportsExport ?? isNative,
+    supportsTrashRestore: isCodex,
+    supportsVisibilityRepair: isCodex,
+    supportsMigration: isCodex,
+    supportsSingleDelete: overrides?.supportsSingleDelete ?? true,
+  };
+}
+
+export function adaptAgentSessionToUnified(item: AgentSessionItem): UnifiedSessionRecord {
+  return {
+    id: item.sessionId,
+    platformId: item.agentId,
+    title: item.title,
+    projectPath: item.workspacePath ?? null,
+    projectName: item.projectName ?? null,
+    storagePath: item.sourcePath,
+    storageKind: item.storageKind,
+    sessionKind: item.sessionKind ?? 'conversation',
+    updatedAtMs: item.updatedAtMs ?? null,
+    sizeBytes: item.sizeBytes,
+    messageCount: item.messageCount ?? null,
+    capabilities: getSessionCapabilitiesForPlatform(item.agentId, {
+      supportsExport: item.canExport,
+      supportsSingleDelete: item.canDeleteSingle,
+    }),
+  };
+}
+
+export function adaptCodexSessionToUnified(rec: {
+  sessionId: string;
+  title?: string | null;
+  cwd?: string | null;
+  projectName?: string | null;
+  rolloutPath?: string | null;
+  updatedAt?: number | null;
+  sizeBytes?: number | null;
+  messageCount?: number | null;
+  isSubagent?: boolean;
+}): UnifiedSessionRecord {
+  const rawTs = rec.updatedAt ?? null;
+  const updatedAtMs =
+    typeof rawTs === 'number' && Number.isFinite(rawTs) && rawTs > 0
+      ? rawTs > 1e12
+        ? rawTs
+        : rawTs * 1000
+      : null;
+  return {
+    id: rec.sessionId,
+    platformId: 'codex',
+    title: rec.title?.trim() || rec.sessionId,
+    projectPath: rec.cwd ?? null,
+    projectName: rec.projectName ?? null,
+    storagePath: rec.rolloutPath ?? '',
+    storageKind: 'rollout_jsonl',
+    sessionKind: rec.isSubagent ? 'subagent' : 'conversation',
+    updatedAtMs,
+    sizeBytes: rec.sizeBytes ?? 0,
+    messageCount: rec.messageCount ?? null,
+    capabilities: getSessionCapabilitiesForPlatform('codex'),
+  };
+}
+
 export interface ExportBackupRequest {
   agentIds?: string[];
   sessionPaths?: string[];

@@ -1,4 +1,4 @@
-import type { AgentSessionItem } from '../../services/dataManagerService';
+import type { AgentSessionItem, UnifiedSessionRecord } from '../../services/dataManagerService';
 import { formatConversationId, resolveGroupLabel } from '../../utils/sessionHelpers';
 
 export const UNASSIGNED_PROJECT_KEY = '__unassigned__';
@@ -26,6 +26,59 @@ export function isNativeSessionManagerAgent(agentId: string): boolean {
 
 export function formatShortSessionId(id: string): string {
   return formatConversationId(id);
+}
+
+export interface UnifiedSessionProjectGroup {
+  cwd: string;
+  projectName: string;
+  sessions: UnifiedSessionRecord[];
+  latestUpdatedAt: number;
+  totalBytes: number;
+}
+
+export function groupUnifiedSessionsByProject(
+  sessions: UnifiedSessionRecord[],
+  query: string = '',
+): UnifiedSessionProjectGroup[] {
+  const q = query.trim().toLowerCase();
+  const buckets = new Map<
+    string,
+    { cwd: string; projectName: string; sessions: UnifiedSessionRecord[]; latestUpdatedAt: number; totalBytes: number }
+  >();
+  for (const s of sessions) {
+    if (
+      q &&
+      !s.title.toLowerCase().includes(q) &&
+      !(s.projectName ?? '').toLowerCase().includes(q) &&
+      !(s.projectPath ?? '').toLowerCase().includes(q) &&
+      !s.id.toLowerCase().includes(q)
+    ) {
+      continue;
+    }
+    const rawWs = s.projectPath?.trim() ?? '';
+    const explicitName = s.projectName?.trim() ?? '';
+    const cwd = rawWs || (explicitName || UNASSIGNED_PROJECT_KEY);
+    const projectName = rawWs
+      ? explicitName || resolveGroupLabel(rawWs) || UNASSIGNED_PROJECT_LABEL
+      : explicitName || UNASSIGNED_PROJECT_LABEL;
+    const key = cwd === UNASSIGNED_PROJECT_KEY ? UNASSIGNED_PROJECT_KEY : normalizeWorkspaceKey(cwd);
+    const ts = s.updatedAtMs ?? 0;
+    const existing = buckets.get(key);
+    if (existing) {
+      existing.sessions.push(s);
+      if (ts > existing.latestUpdatedAt) existing.latestUpdatedAt = ts;
+      existing.totalBytes += s.sizeBytes;
+    } else {
+      buckets.set(key, {
+        cwd,
+        projectName,
+        sessions: [s],
+        latestUpdatedAt: ts,
+        totalBytes: s.sizeBytes,
+      });
+    }
+  }
+  return Array.from(buckets.values()).sort((a, b) => b.latestUpdatedAt - a.latestUpdatedAt);
 }
 
 function normalizeWorkspaceKey(rawPath: string): string {
