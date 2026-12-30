@@ -2038,7 +2038,7 @@ fn codex_manifest_gui_entry(
                 let mut executable = None;
                 for attribute in element.attributes() {
                     let attribute = attribute.ok()?;
-                    let value = attribute.decode_and_unescape_value(reader.decoder()).ok()?;
+                    let value = attribute.decoded_and_normalized_value(reader.decoder()).ok()?;
                     match attribute.key.as_ref() {
                         b"Id" => id = Some(value.into_owned()),
                         b"Executable" => executable = Some(value.into_owned()),

@@ -35,6 +35,7 @@ fn profile(data: &Path, id: &str, create: bool) -> io::Result<PathBuf> {
         &profile,
     ] {
         if create {
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
             {

@@ -47,6 +47,7 @@ impl RuntimeDirectory {
             tokio::task::spawn_blocking(|| {
                 let path =
                     std::env::temp_dir().join(format!("cockpit-mihomo-{}", uuid::Uuid::new_v4()));
+                #[cfg_attr(not(unix), allow(unused_mut))]
                 let mut builder = std::fs::DirBuilder::new();
                 #[cfg(unix)]
                 {

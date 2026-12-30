@@ -1,7 +1,6 @@
 use crate::modules::antigravity_switch_diagnostics as ag_diag;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use tauri::AppHandle;
 

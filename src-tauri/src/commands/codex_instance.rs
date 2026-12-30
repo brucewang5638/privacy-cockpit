@@ -1032,7 +1032,6 @@ async fn apply_bound_account_to_initialized_profile(
     Ok(())
 }
 
-pub use super::codex_instance_gateway_watchdog::start_mixed_model_gateway_watchdog;
 
 async fn created_instance_view_after_binding<F, Fut>(
     instance: InstanceProfile,

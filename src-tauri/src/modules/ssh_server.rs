@@ -17,7 +17,7 @@ mod batch;
 mod api_service;
 pub use crate::models::ssh_server::SshServerList;
 pub(crate) use api_service::{
-    api_service_activated, close_api_service_tunnels, default_binding_saved, run_api_service_sync,
+    close_api_service_tunnels, default_binding_saved, run_api_service_sync,
 };
 
 #[path = "ssh_server_process.rs"]

@@ -334,7 +334,7 @@ pub(crate) fn background_work_allowed() -> bool {
     let Some(remaining) = remaining_commit_bytes() else {
         return !PAUSED.load(Ordering::Relaxed);
     };
-    let changed = PAUSED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |paused| {
+    let changed = PAUSED.try_update(Ordering::Relaxed, Ordering::Relaxed, |paused| {
         let next = pause_for_commit(remaining, paused);
         (next != paused).then_some(next)
     });

@@ -18,10 +18,8 @@ mod types;
 mod runtime;
 #[path = "chatgpt_plan_official_health.rs"]
 mod official_health;
-pub(crate) use official_health::{official_route_snapshot, record_official_route_failure, record_official_route_success, fallback_epoch_matches, OfficialRouteSnapshot};
-pub(crate) use runtime::{official_runtime_overlay, authorization_epoch_matches};
 pub use status::check_authorization;
-pub(crate) use status::{observe_inference_result, token_fingerprint};
+pub(crate) use status::token_fingerprint;
 pub(crate) use status::{remember_service_mode, remember_service_mode_if_unset};
 
 pub(crate) fn inference_url(path: &str) -> String {
@@ -35,10 +33,6 @@ pub(crate) fn inference_error(status: u16, value: &serde_json::Value) -> String 
 pub use binding::{
     bind_account, unbind_account, validate_source_association_snapshot, validate_source_binding,
     validate_source_binding_snapshot, SourceAssociationSnapshot, SourceBindingSnapshot,
-};
-pub(crate) use binding::{
-    source_identity_fingerprint,
-    validate_source_association_snapshot_for_commit, validate_source_binding_snapshot_for_commit,
 };
 pub use oauth::{
     cancel_login, open_incognito_window, poll_login, start_login, submit_callback_url,

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -8,7 +7,7 @@ use tauri::{
     WebviewWindow, WebviewWindowBuilder, Window,
 };
 
-use crate::modules::{config, i18n, logger, main_window_state, process_memory, webview_creation};
+use crate::modules::{config, i18n, logger, webview_creation};
 
 pub const FLOATING_CARD_WINDOW_LABEL: &str = "floating-card";
 pub const INSTANCE_FLOATING_CARD_WINDOW_LABEL_PREFIX: &str = "instance-floating-card-";
@@ -27,12 +26,14 @@ impl From<&config::UserConfig> for FloatingCardAppearance {
         Self { minimal: value.floating_card_minimal, background_opacity: config::normalize_floating_card_background_opacity(value.floating_card_background_opacity) }
     }
 }
+#[allow(unused_imports)]
 pub use crate::modules::main_window_lifecycle::{
     destroy_main_window_to_tray, request_app_exit, resume_requested_main_window_restore,
     should_keep_alive_after_main_window_destroyed, show_main_window, show_main_window_and_navigate,
     show_main_window_and_navigate_async, take_pending_main_window_navigation, MAIN_WINDOW_LABEL,
 };
 #[cfg(windows)]
+#[allow(unused_imports)]
 pub(crate) use crate::modules::main_window_lifecycle::watch_main_webview;
 const FLOATING_CARD_WIDTH: f64 = 250.0;
 const FLOATING_CARD_FULL_HEIGHT: f64 = 290.0;

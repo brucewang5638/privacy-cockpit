@@ -227,11 +227,12 @@ pub(crate) fn codex_keychain_entry_exists_for_dir(base_dir: &Path) -> bool {
     {
         return windows_auth_store::credentials_present(base_dir);
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "windows"))]
     {
+        #[cfg(not(target_os = "macos"))]
         let _ = base_dir;
+        false
     }
-    false
 }
 
 /// 删除指定 profile 目录对应的官方钥匙串条目（macOS）。

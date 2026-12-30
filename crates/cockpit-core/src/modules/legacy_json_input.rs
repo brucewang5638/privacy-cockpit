@@ -6,7 +6,7 @@ use std::{
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub(super) enum ReadError {
+pub(crate) enum ReadError {
     Budget,
     Format,
     Io(std::io::Error),
@@ -18,7 +18,7 @@ impl From<std::io::Error> for ReadError {
     }
 }
 
-pub(super) struct Input {
+pub(crate) struct Input {
     reader: BufReader<File>,
     pub(super) offset: u64,
     pub(super) budget: u64,

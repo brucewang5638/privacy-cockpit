@@ -26,7 +26,7 @@ pub mod zed;
 
 pub use account::{Account, AccountIndex, AccountSummary, QuotaErrorInfo};
 pub use instance::{
-    CodexInstanceApiRoute, CodexInstanceModelRouting, DefaultInstanceSettings, InstanceLaunchMode,
+    CodexInstanceModelRouting, DefaultInstanceSettings, InstanceLaunchMode,
     InstanceProfile, InstanceProfileView, InstanceStore,
 };
 pub use quota::{CreditInfo, QuotaData};

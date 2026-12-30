@@ -16,8 +16,7 @@ use crate::models::codex_local_access::CodexLocalAccessServiceTierAdaptation;
 
 #[path = "codex_request_summary_session.rs"]
 mod session_scope;
-pub(crate) use session_scope::repair_batch as repair_session_scope_batch;
-
+pub(crate) 
 // Match the native protocol's explicit-thread precedence. Session-only image
 // requests use their own session UUID, never the last active conversation.
 fn effective_thread(thread: Option<String>, session: Option<String>) -> Option<String> {

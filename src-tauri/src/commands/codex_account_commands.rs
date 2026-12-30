@@ -3410,7 +3410,7 @@ pub fn close_codex_oauth_port() -> Result<u32, String> {
 
 /// 启动时根据配置自动恢复可见模型目录与代理接管状态
 #[tauri::command]
-pub async fn restore_codex_active_takeover_if_enabled(app: AppHandle) -> Result<bool, String> {
+pub async fn restore_codex_active_takeover_if_enabled(_app: AppHandle) -> Result<bool, String> {
     let cfg = config::get_user_config();
     if !cfg.codex_auto_restore_takeover_on_launch {
         return Ok(false);
