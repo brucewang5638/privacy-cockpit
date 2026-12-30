@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 // Build a Windows portable archive from the files emitted by `tauri build`.
-// The archive mirrors the layout used by the installed Tauri application:
-// the executable and native DLLs are at the root, with Tauri resources in
-// the sibling `resources` directory.
+// On Windows, Tauri v2's `app.path().resource_dir()` resolves to the directory
+// containing the executable, so all `bundle.resources` entries MUST be placed
+// at `<archiveRoot>/<dstRel>` (NOT `<archiveRoot>/resources/<dstRel>`).
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -61,6 +61,21 @@ function listFilesRecursive(rootDir) {
   return result;
 }
 
+function loadDeclaredBundleResources(repoRoot) {
+  const tauriConfPath = path.join(repoRoot, 'src-tauri', 'tauri.conf.json');
+  const tauriConfDir = path.dirname(tauriConfPath);
+  if (!fs.existsSync(tauriConfPath)) return [];
+  const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
+  const resourceMap = tauriConf?.bundle?.resources;
+  if (!resourceMap || typeof resourceMap !== 'object' || Array.isArray(resourceMap)) {
+    return [];
+  }
+  return Object.entries(resourceMap).map(([srcRel, dstRel]) => ({
+    srcPath: path.resolve(tauriConfDir, srcRel),
+    dstRel: String(dstRel).replaceAll('\\', '/').replace(/^\.\//, ''),
+  }));
+}
+
 function collectPortableFiles({ releaseDir, executablePath }) {
   const files = [{ sourcePath: executablePath, archivePath: path.basename(executablePath) }];
   const cli = path.join(releaseDir, 'cockpit-cli.exe');
@@ -69,57 +84,68 @@ function collectPortableFiles({ releaseDir, executablePath }) {
   }
   files.push({ sourcePath: cli, archivePath: 'cockpit-cli-bundled.exe' });
 
-  // Tauri places externalBin and bundle resources in this directory. Keep the
-  // directory name because the runtime resolves it relative to the executable.
-  const resourcesDir = path.join(releaseDir, 'resources');
   const seenArchivePaths = new Set(files.map((f) => f.archivePath));
-  if (fs.existsSync(resourcesDir)) {
-    for (const sourcePath of listFilesRecursive(resourcesDir)) {
-      const archivePath = path.join('resources', path.relative(resourcesDir, sourcePath)).replaceAll(path.sep, '/');
-      if (!seenArchivePaths.has(archivePath)) {
-        seenArchivePaths.add(archivePath);
-        files.push({ sourcePath, archivePath });
-      }
-    }
-  }
+  const addFile = (sourcePath, archivePath) => {
+    const normalized = String(archivePath).replaceAll('\\', '/').replace(/^\.\//, '');
+    if (!normalized || seenArchivePaths.has(normalized)) return;
+    seenArchivePaths.add(normalized);
+    files.push({ sourcePath, archivePath: normalized });
+  };
 
-  // Also backfill any bundle resources declared in src-tauri/tauri.conf.json
-  // that Tauri didn't mirror into `releaseDir/resources` (e.g. local/CI layout drift).
+  // On Windows, Tauri v2 places declared `bundle.resources` directly beside the
+  // executable (matching `app.path().resource_dir()`). Prefer emitted files in
+  // `releaseDir/<dstRel>`, then `releaseDir/resources/<dstRel>`, then the repo source.
   const repoRoot = path.resolve(__dirname, '..', '..');
-  const tauriConfPath = path.join(repoRoot, 'src-tauri', 'tauri.conf.json');
-  const tauriConfDir = path.dirname(tauriConfPath);
-  if (fs.existsSync(tauriConfPath)) {
-    const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
-    const resourceMap = tauriConf?.bundle?.resources;
-    if (resourceMap && typeof resourceMap === 'object' && !Array.isArray(resourceMap)) {
-      for (const [srcRel, dstRel] of Object.entries(resourceMap)) {
-        const archivePath = path.posix.join('resources', String(dstRel).replaceAll('\\', '/'));
-        if (seenArchivePaths.has(archivePath)) continue;
-        const resolvedSrc = path.resolve(tauriConfDir, srcRel);
-        if (fs.statSync(resolvedSrc, { throwIfNoEntry: false })?.isFile()) {
-          seenArchivePaths.add(archivePath);
-          files.push({ sourcePath: resolvedSrc, archivePath });
-        }
+  const declaredResources = loadDeclaredBundleResources(repoRoot);
+  const declaredDstSet = new Set(declaredResources.map((r) => r.dstRel));
+
+  for (const res of declaredResources) {
+    const emittedAtRoot = path.join(releaseDir, res.dstRel);
+    const emittedUnderResources = path.join(releaseDir, 'resources', res.dstRel);
+    const sourcePath = [emittedAtRoot, emittedUnderResources, res.srcPath].find(
+      (candidate) => fs.statSync(candidate, { throwIfNoEntry: false })?.isFile(),
+    );
+    if (!sourcePath) {
+      throw new Error(`Required portable bundle resource missing: ${res.dstRel}`);
+    }
+    addFile(sourcePath, res.dstRel);
+  }
+
+  // Also include any extra emitted resource subdirectories beside the executable
+  // (scripts, native-menu-icons, licenses) and any non-duplicate sidecar files under
+  // `releaseDir/resources/`.
+  for (const rootSubdir of ['scripts', 'native-menu-icons', 'licenses']) {
+    const subdirPath = path.join(releaseDir, rootSubdir);
+    if (fs.existsSync(subdirPath) && fs.statSync(subdirPath).isDirectory()) {
+      for (const sourcePath of listFilesRecursive(subdirPath)) {
+        const rel = path.relative(releaseDir, sourcePath).replaceAll(path.sep, '/');
+        addFile(sourcePath, rel);
       }
     }
   }
 
-  // Fail closed if Claude Desktop auth helper is missing from the portable archive.
-  if (!seenArchivePaths.has('resources/scripts/claude-desktop-auth-helper.cjs')) {
-    throw new Error('Required portable resource missing: resources/scripts/claude-desktop-auth-helper.cjs');
+  const resourcesDir = path.join(releaseDir, 'resources');
+  if (fs.existsSync(resourcesDir) && fs.statSync(resourcesDir).isDirectory()) {
+    for (const sourcePath of listFilesRecursive(resourcesDir)) {
+      const innerRel = path.relative(resourcesDir, sourcePath).replaceAll(path.sep, '/');
+      if (declaredDstSet.has(innerRel)) {
+        // Already placed at root-relative path matching Tauri Windows resource_dir().
+        continue;
+      }
+      addFile(sourcePath, path.posix.join('resources', innerRel));
+    }
+  }
+
+  // Fail closed if Claude Desktop auth helper is missing from the root-relative path.
+  if (!seenArchivePaths.has('scripts/claude-desktop-auth-helper.cjs')) {
+    throw new Error('Required portable resource missing: scripts/claude-desktop-auth-helper.cjs');
   }
 
   // Some Windows toolchains emit a loader/runtime DLL beside the executable.
   // Include those DLLs when present, without copying unrelated build outputs.
   for (const entry of fs.readdirSync(path.dirname(executablePath), { withFileTypes: true })) {
-    if (
-      entry.isFile() &&
-      entry.name.toLowerCase().endsWith('.dll')
-    ) {
-      files.push({
-        sourcePath: path.join(path.dirname(executablePath), entry.name),
-        archivePath: entry.name,
-      });
+    if (entry.isFile() && entry.name.toLowerCase().endsWith('.dll')) {
+      addFile(path.join(path.dirname(executablePath), entry.name), entry.name);
     }
   }
 
@@ -240,7 +266,7 @@ function buildWindowsPortableArchive({ releaseDir, outputDir, version, executabl
     archivePath: path.join(archiveRoot, 'README.txt'),
     content: Buffer.from(
       'Privacy Cockpit (隐私工作台) portable edition\r\n\r\n' +
-      `Extract this folder and run ${path.basename(executablePath)}.\r\n` +
+        `Extract this folder and run ${path.basename(executablePath)}.\r\n` +
         'To update, download the new portable ZIP and extract all files together.\r\n' +
         'Windows 10/11 with Microsoft Edge WebView2 Runtime is required.\r\n' +
         '账号和配置独立保存在当前用户目录 ~/.privacy_cockpit 下，不会随 ZIP 文件夹自动迁移。\r\n',
@@ -262,21 +288,15 @@ function main() {
     version: requiredArg(args, 'version'),
     executable: args.executable,
   });
-  console.log(`Windows portable archive created at ${outputPath}`);
+  console.log(`Windows portable archive created: ${outputPath}`);
 }
 
 if (require.main === module) {
-  try {
-    main();
-  } catch (error) {
-    console.error(`[build_windows_portable] ${error.message}`);
-    process.exit(1);
-  }
+  main();
 }
 
 module.exports = {
   buildWindowsPortableArchive,
   collectPortableFiles,
-  createZip,
-  findExecutable,
+  loadDeclaredBundleResources,
 };
