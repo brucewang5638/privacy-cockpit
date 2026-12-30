@@ -443,6 +443,7 @@ pub(crate) fn open_terminal(plan: CodexTerminalLaunchPlan, terminal: &str) -> Re
 
     #[cfg(target_os = "macos")]
     {
+        use std::time::Duration;
         let _ = terminal;
         let output =
             modules::process_timeout::output_with_timeout(&mut command, Duration::from_secs(10))
