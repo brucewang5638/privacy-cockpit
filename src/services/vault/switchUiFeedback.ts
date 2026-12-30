@@ -1,8 +1,6 @@
 import type { PlatformId } from '../../types/platform';
-import type {
-  AccountSwitchResult,
-  PlatformActiveAccountState,
-} from './vaultTypes';
+import type { AccountSwitchResult } from '../songsongVaultService';
+import type { PlatformActiveAccountState } from './vaultTypes';
 
 export const REQUEST_SUPERSEDED_REASON_CODE = 'REQUEST_SUPERSEDED';
 
