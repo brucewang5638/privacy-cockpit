@@ -27,3 +27,24 @@ test('客户端已确认验证时如实标注 hook_client_verified 边界', () =
   assert.equal(res.protectionBoundary, 'hook_client_verified');
   assert.match(res.boundaryNote, /已由你确认验证/);
 });
+
+test('多行 PEM 私钥块整块脱敏，不残留 Base64 正文', () => {
+  const sample = [
+    'log line 1',
+    '-----BEGIN RSA PRIVATE KEY-----',
+    'MIIEowIBAAKCAQEASECRETBODYLINE111111',
+    'ANOTHERSECRETBODYLINE22222222222222',
+    '-----END RSA PRIVATE KEY-----',
+    'after line sk-1234567890abcdefghij',
+  ].join('\n');
+
+  const res = inspectTextBeforeSend(sample);
+  assert.equal(res.hasRisk, true);
+  assert.ok(res.findings.some((f) => f.line === 2 && f.category === '私钥片段' && f.severity === 'high'));
+  assert.ok(res.findings.some((f) => f.line === 6 && f.category === 'API 密钥 / Token'));
+  assert.doesNotMatch(res.redactedText, /SECRETBODYLINE111111/);
+  assert.doesNotMatch(res.redactedText, /SECRETBODYLINE222222/);
+  assert.doesNotMatch(res.redactedText, /END RSA PRIVATE KEY/);
+  assert.match(res.redactedText, /\[已移除私钥块\]/);
+  assert.doesNotMatch(res.redactedText, /sk-1234567890abcdefghij/);
+});

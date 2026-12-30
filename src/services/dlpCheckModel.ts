@@ -79,13 +79,44 @@ function maskValue(raw: string): string {
   return `${trimmed.slice(0, 4)}…${trimmed.slice(-3)}`;
 }
 
+const FULL_PRIVATE_KEY_BLOCK_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+
+function lineNumberAtOffset(text: string, offset: number): number {
+  let line = 1;
+  const limit = Math.min(offset, text.length);
+  for (let i = 0; i < limit; i += 1) {
+    if (text.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
 export function inspectTextBeforeSend(
   rawText: string,
   options?: { hookClientVerified?: boolean },
 ): DlpInspectionResult {
-  const lines = rawText.split(/\r?\n/);
   const findings: DlpLineFinding[] = [];
   let seq = 0;
+
+  // Strip full multi-line PEM private key blocks FIRST so base64 key body bytes
+  // can never leak into `redactedText`. Preserve newline count so line numbers match.
+  FULL_PRIVATE_KEY_BLOCK_RE.lastIndex = 0;
+  const textWithoutPemBlocks = rawText.replace(FULL_PRIVATE_KEY_BLOCK_RE, (block, offset: number) => {
+    seq += 1;
+    const startLine = lineNumberAtOffset(rawText, offset);
+    findings.push({
+      id: `dlp-${seq}`,
+      line: startLine,
+      category: '私钥片段',
+      severity: 'high',
+      maskedMatch: maskValue(block.split(/\r?\n/, 1)[0] ?? 'PRIVATE KEY'),
+      suggestion: '立即删去整个私钥块，绝不要发给外部 AI。',
+    });
+    const newlineCount = (block.match(/\r?\n/g) ?? []).length;
+    return '[已移除私钥块]' + '\n'.repeat(newlineCount);
+  });
+
+  const lines = textWithoutPemBlocks.split(/\r?\n/);
 
   const redactedLines = lines.map((line, idx) => {
     let nextLine = line;

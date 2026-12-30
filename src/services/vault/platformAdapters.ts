@@ -242,6 +242,33 @@ export const PLATFORM_CAPABILITY_MATRIX: Record<PlatformId, VaultPlatformCapabil
     osNotes: {
       windows: '设备编号仅修改 ~/.codex/installation_id，不修改 Windows MachineGuid。',
       macos: 'Keychain 与 auth.json 双源只读探测；运行中进程仍需重启确认。',
+      linux: '仅验证了自动化逻辑；Linux 桌面真机尚未实测。',
+    },
+    osFeatureVerification: {
+      windows: {
+        accountSwitch: 'automated_tested',
+        quotaQuery: 'automated_tested',
+        sessionManagement: 'automated_tested',
+        deviceFingerprint: 'automated_tested',
+        preSendCheck: 'automated_tested',
+      },
+      macos: {
+        accountSwitch: 'implemented_unverified',
+        quotaQuery: 'automated_tested',
+        sessionManagement: 'implemented_unverified',
+        deviceFingerprint: 'implemented_unverified',
+        preSendCheck: 'implemented_unverified',
+      },
+      linux: {
+        accountSwitch: 'implemented_unverified',
+        quotaQuery: 'implemented_unverified',
+        sessionManagement: 'implemented_unverified',
+        deviceFingerprint: 'unsupported',
+        preSendCheck: 'unsupported',
+      },
+    },
+    osCapabilityOverrides: {
+      linux: { supportsDeviceFingerprint: false, supportsPreSendHook: false, deviceFingerprintTargetId: null },
     },
     featureVerification: {
       accountSwitch: 'automated_tested',
@@ -353,6 +380,21 @@ export const PLATFORM_CAPABILITY_MATRIX: Record<PlatformId, VaultPlatformCapabil
     supportsJsonImport: false,
     supportsExport: false,
     supportsNotes: true,
+    osCapabilityOverrides: {
+      windows: { supportsSwitch: false, supportsOAuth: false },
+      linux: { supportsSwitch: false, supportsOAuth: false },
+      macos: { supportsSwitch: true, supportsOAuth: true },
+    },
+    osFeatureVerification: {
+      windows: {
+        accountSwitch: 'unsupported',
+        quotaQuery: 'implemented_unverified',
+      },
+      macos: {
+        accountSwitch: 'implemented_unverified',
+        quotaQuery: 'implemented_unverified',
+      },
+    },
     unsupportedNotes: 'Gemini Desktop 桌面端切换与 OAuth 后端当前仅在 macOS 编译启用；Windows 可查看已同步的本地状态。',
   },
   grok: {
@@ -436,8 +478,16 @@ export function getPlatformCapabilitiesForOs(
   os: RuntimeOs = detectRuntimeOs(),
 ): VaultPlatformCapabilities & { os: RuntimeOs; osNote: string | null } {
   const base = getPlatformCapabilities(platformId);
+  const capOverrides = base.osCapabilityOverrides?.[os];
+  const verOverrides = base.osFeatureVerification?.[os];
+  const mergedVerification =
+    base.featureVerification && verOverrides
+      ? { ...base.featureVerification, ...verOverrides }
+      : base.featureVerification;
   return {
     ...base,
+    ...(capOverrides ?? {}),
+    featureVerification: mergedVerification,
     os,
     osNote: base.osNotes?.[os] ?? null,
   };

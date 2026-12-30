@@ -221,6 +221,26 @@ export interface VaultPlatformCapabilities {
   supportsSocks5Proxy?: boolean;
   deviceFingerprintTargetId?: string | null;
   osNotes?: Partial<Record<RuntimeOs, string>>;
+  osCapabilityOverrides?: Partial<
+    Record<
+      RuntimeOs,
+      Partial<
+        Pick<
+          VaultPlatformCapabilities,
+          | 'supportsSwitch'
+          | 'supportsOAuth'
+          | 'supportsActiveAccountDetection'
+          | 'supportsDeviceFingerprint'
+          | 'supportsPreSendHook'
+          | 'supportsSocks5Proxy'
+          | 'deviceFingerprintTargetId'
+        >
+      >
+    >
+  >;
+  osFeatureVerification?: Partial<
+    Record<RuntimeOs, Partial<PlatformFeatureVerificationMatrix>>
+  >;
   featureVerification?: PlatformFeatureVerificationMatrix;
   unsupportedNotes?: string;
 }

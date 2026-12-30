@@ -1,4 +1,5 @@
 import type { PlatformId } from '../../types/platform';
+import { maskSensitiveValue } from '../../utils/privacy';
 import { getPlatformCapabilities } from './platformAdapters';
 import type {
   PlatformActiveAccountState,
@@ -20,6 +21,7 @@ export interface SwitchPreflightCheckItem {
 
 export interface SwitchPreflightPlan {
   targetAccount: UnifiedVaultAccount;
+  maskedTargetLabel: string;
   platformLabel: string;
   fingerprintSyncEnabled: boolean;
   checks: SwitchPreflightCheckItem[];
@@ -41,21 +43,48 @@ export function buildSwitchPreflightPlan(params: {
   const { targetAccount, platformLabel, activeState, fingerprintSyncEnabled } = params;
   const pid: PlatformId = targetAccount.platformId;
   const caps = getPlatformCapabilities(pid);
-  const runtimeProbed =
-    activeState?.runtimeClient.status !== undefined &&
-    activeState.runtimeClient.status !== 'not_checked';
+  const maskedTargetLabel = maskSensitiveValue(targetAccount.label, true);
+  const runtimeStatus = activeState?.runtimeClient.status ?? 'not_checked';
+  const runtimeConfirmed = runtimeStatus === 'confirmed';
+  const runtimeProblem =
+    runtimeStatus === 'read_error' ||
+    runtimeStatus === 'conflict' ||
+    runtimeStatus === 'unmanaged';
   const fpSupported = Boolean(caps.supportsDeviceFingerprint);
 
+  const runningTasksCheck: SwitchPreflightCheckItem = runtimeConfirmed
+    ? {
+        id: 'running_tasks',
+        title: '运行中任务',
+        status: 'ok',
+        summary: '已确认当前客户端运行态身份。',
+        detail: '如果客户端仍在运行，切号后可能需要重启客户端才会读取新账号配置。',
+      }
+    : runtimeProblem
+      ? {
+          id: 'running_tasks',
+          title: '运行中任务',
+          status: 'warn',
+          summary:
+            runtimeStatus === 'read_error'
+              ? `探测运行中的 ${platformLabel} 状态失败，请手动确认无进行中任务。`
+              : runtimeStatus === 'conflict'
+                ? `检测到运行中的 ${platformLabel} 身份冲突，切号前请先核对。`
+                : `检测到未纳管的运行中 ${platformLabel} 会话，切号前请先核对。`,
+          detail:
+            activeState?.runtimeClient.detail ||
+            '如果客户端仍在运行，切号后可能需要重启客户端才会读取新账号配置。',
+        }
+      : {
+          id: 'running_tasks',
+          title: '运行中任务',
+          status: 'unknown',
+          summary: `尚未直接探测运行中的 ${platformLabel} 任务；切号前建议确认没有正在执行的请求。`,
+          detail: '如果客户端仍在运行，切号后可能需要重启客户端才会读取新账号配置。',
+        };
+
   const checks: SwitchPreflightCheckItem[] = [
-    {
-      id: 'running_tasks',
-      title: '运行中任务',
-      status: runtimeProbed ? 'ok' : 'unknown',
-      summary: runtimeProbed
-        ? '已探测当前客户端进程状态。'
-        : `尚未直接探测运行中的 ${platformLabel} 任务；切号前建议确认没有正在执行的请求。`,
-      detail: '如果客户端仍在运行，切号后可能需要重启客户端才会读取新账号配置。',
-    },
+    runningTasksCheck,
     {
       id: 'project_files',
       title: '本地项目与大上下文',
@@ -74,7 +103,7 @@ export function buildSwitchPreflightPlan(params: {
       id: 'next_request_account',
       title: '下一次请求使用的账号',
       status: 'ok',
-      summary: `目标账号：${targetAccount.label}`,
+      summary: `目标账号：${maskedTargetLabel}`,
       detail: fingerprintSyncEnabled
         ? fpSupported
           ? '已开启自动应用应用层软件编号（下次切号生效；不修改 Windows MachineGuid 或物理 MAC）。'
@@ -85,7 +114,7 @@ export function buildSwitchPreflightPlan(params: {
       id: 'unconfirmed_items',
       title: '暂时无法确认的事项',
       status: 'unknown',
-      summary: runtimeProbed
+      summary: runtimeConfirmed
         ? '服务端风控与会话关联策略无法由本机核验。'
         : '运行中客户端实际采用的账号、以及服务端风控与会话关联策略暂无法确认。',
       detail: '松松工作台不会承诺绝对账号隔离，请按实际范围与验证证据判断。',
@@ -94,6 +123,7 @@ export function buildSwitchPreflightPlan(params: {
 
   return {
     targetAccount,
+    maskedTargetLabel,
     platformLabel,
     fingerprintSyncEnabled,
     checks,

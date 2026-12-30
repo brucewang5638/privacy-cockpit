@@ -320,6 +320,8 @@ export interface EvaluatePrivacyOverviewInput {
   networkObserved: boolean;
   proxyConfigured?: boolean;
   networkObservedConnections: number;
+  /** True ONLY when live observation proved traffic actually exited through the configured proxy. */
+  networkObservedViaProxy?: boolean;
   networkPolicyConflictCount: number;
   networkUnsupportedSocksCount: number;
   hasPartialRestoreConflict: boolean;
@@ -976,16 +978,24 @@ export function buildUnifiedProtectionDimensions(
         ? 'partial'
         : 'configured'
       : 'unconfigured';
+  const networkViaProxyVerified = Boolean(
+    input.proxyConfigured &&
+      input.networkObserved &&
+      input.networkObservedConnections > 0 &&
+      input.networkObservedViaProxy === true,
+  );
   const networkCap: CapabilityStatus =
     networkConflictCount > 0
       ? 'risk'
-      : input.proxyConfigured && input.networkObserved && input.networkObservedConnections > 0
+      : networkViaProxyVerified
         ? 'verified'
-        : input.proxyConfigured
-          ? 'configured'
-          : input.networkObserved
-            ? 'partial'
-            : 'unverified';
+        : input.proxyConfigured && input.networkObserved && input.networkObservedConnections > 0
+          ? 'partial'
+          : input.proxyConfigured
+            ? 'configured'
+            : input.networkObserved
+              ? 'partial'
+              : 'unverified';
   const networkSource: ProtectionEvidenceSource =
     input.networkObserved && input.networkObservedConnections > 0
       ? 'live_probe'
@@ -997,11 +1007,13 @@ export function buildUnifiedProtectionDimensions(
       ? '检测到不支持的 SOCKS5 代理协议。'
       : input.networkPolicyConflictCount > 0
         ? `检测到 ${input.networkPolicyConflictCount} 项出口策略冲突。`
-        : input.proxyConfigured && input.networkObservedConnections > 0
-          ? `已观测到 ${input.networkObservedConnections} 条客户端连接经过配置路径。`
-          : input.proxyConfigured
-            ? '代理已配置，但尚未观测到客户端真实连接证据。'
-            : '未配置独立代理，当前跟随系统网络。';
+        : networkViaProxyVerified
+          ? `已证实 ${input.networkObservedConnections} 条客户端连接经由所配置代理出口。`
+          : input.proxyConfigured && input.networkObservedConnections > 0
+            ? `观测到 ${input.networkObservedConnections} 条本机连接，但尚未证实经过所配置代理出口（未视为已验证）。`
+            : input.proxyConfigured
+              ? '代理已配置，但尚未观测到客户端真实连接证据。'
+              : '未配置独立代理，当前跟随系统网络。';
 
   // 5. 设备编号（Application-level software fingerprint）
   const fpSupported = meta?.fingerprintSupported ?? false;
@@ -1085,7 +1097,7 @@ export function buildUnifiedProtectionDimensions(
       checkedAt,
       reversible: true,
       conflictCount: networkConflictCount,
-      verifiedInClient: Boolean(input.proxyConfigured && input.networkObservedConnections > 0),
+      verifiedInClient: networkViaProxyVerified,
     },
     {
       id: 'fingerprint',

@@ -280,7 +280,7 @@ pub(crate) fn minimize_or_hide_main_window_on_close(
                     "[Window] 隐藏主窗口失败，回退为销毁 WebView: {}",
                     err
                 ));
-                modules::floating_card_window::destroy_main_window_to_tray(window).map_err(
+                modules::main_window_lifecycle::destroy_main_window_to_tray(window).map_err(
                     |destroy_err| {
                         logger::log_warn(&format!(
                             "[Window] 销毁主窗口 WebView 失败: {}",
@@ -292,7 +292,7 @@ pub(crate) fn minimize_or_hide_main_window_on_close(
             }
         }
     } else {
-        match modules::floating_card_window::destroy_main_window_to_tray(window) {
+        match modules::main_window_lifecycle::destroy_main_window_to_tray(window) {
             Ok(()) => {
                 info!("[Window] 窗口已关闭到托盘");
                 Ok(())
@@ -370,16 +370,10 @@ fn finish_main_window_startup(
     }
     #[cfg(windows)]
     if let Some(main) = app.get_webview_window("main") {
-        modules::floating_card_window::watch_main_webview(&main);
+        modules::main_window_lifecycle::watch_main_webview(&main);
     }
     modules::process_memory::sync_main_webview_memory_target(app);
     apply_startup_minimized(app);
-}
-
-fn show_startup_floating_card(app: &tauri::AppHandle) {
-    if let Err(err) = modules::floating_card_window::show_floating_card_window_on_startup(app) {
-        logger::log_warn(&format!("[FloatingCard] 启动时显示悬浮卡片失败: {}", err));
-    }
 }
 
 fn handle_zcode_oauth_deep_links(args: &[String]) -> bool {
@@ -502,7 +496,7 @@ pub fn run() {
             if handled {
                 return;
             }
-            if let Err(err) = modules::floating_card_window::show_main_window(app) {
+            if let Err(err) = modules::main_window_lifecycle::show_main_window(app) {
                 logger::log_warn(&format!("[Window] 单实例唤起恢复主窗口失败: {}", err));
             }
         }))
@@ -816,9 +810,8 @@ pub fn run() {
                 }
             }
 
-            if !defer_windows {
-                show_startup_floating_card(app.handle());
-            }
+            // Legacy floating card auto-launch removed in favor of MascotPerch.
+            let _ = defer_windows;
 
             let startup_args: Vec<String> = std::env::args().collect();
             logger::log_info(&format!("[Startup] 启动参数数量: {}", startup_args.len()));
@@ -870,7 +863,7 @@ pub fn run() {
                     }
                     CloseWindowBehavior::Quit => {
                         modules::mascot_perch_window::close_perch_window(window.app_handle());
-                        modules::floating_card_window::request_app_exit();
+                        modules::main_window_lifecycle::request_app_exit();
                         info!("[Window] 用户选择退出应用");
                         window.app_handle().exit(0);
                     }
@@ -2178,13 +2171,13 @@ pub fn run() {
             } if label == "main" => {
                 modules::process_memory::reset_main_webview_visibility_cache();
                 modules::mascot_perch_window::close_perch_window(app_handle);
-                modules::floating_card_window::resume_requested_main_window_restore(app_handle);
+                modules::main_window_lifecycle::resume_requested_main_window_restore(app_handle);
             }
             RunEvent::ExitRequested { api, .. } => {
                 use modules::app_lifecycle::ExitRequestDecision;
 
                 match modules::app_lifecycle::handle_exit_request(
-                    modules::floating_card_window::should_keep_alive_after_main_window_destroyed(),
+                    modules::main_window_lifecycle::should_keep_alive_after_main_window_destroyed(),
                     modules::codex_local_access::native_api_running(),
                 ) {
                     ExitRequestDecision::KeepAliveInTray => {
@@ -2298,7 +2291,7 @@ pub fn run() {
         {
             match event {
                 RunEvent::Reopen { .. } => {
-                    if let Err(err) = modules::floating_card_window::show_main_window(app_handle) {
+                    if let Err(err) = modules::main_window_lifecycle::show_main_window(app_handle) {
                         logger::log_warn(&format!("[Window] Dock 重新打开主窗口失败: {}", err));
                     }
                 }

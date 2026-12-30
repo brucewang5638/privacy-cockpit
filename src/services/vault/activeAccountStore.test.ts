@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  activeAccountStore,
+  applyBatchRefreshResult,
+  beginRefreshTokensForBatch,
   describeActiveAccountStatus,
   isValidPlatformActiveAccountState,
+  resetActiveAccountSeqForTests,
 } from './activeAccountStore';
 import { buildWorkbenchModel } from '../../pages/workbenchModel';
 import type {
@@ -224,4 +228,39 @@ test('golden Rust serde JSON contract guard accepts valid payloads and rejects d
     }),
     false,
   );
+});
+
+test('slow batch refresh never overwrites a newer single-platform refresh result', () => {
+  resetActiveAccountSeqForTests();
+  // Batch refresh starts first and captures token seq=1 for codex.
+  const batchTokens = beginRefreshTokensForBatch(['codex', 'claude_manager']);
+  // Single-platform refresh starts later and advances codex to seq=2, writing fresh state.
+  const newerTokens = beginRefreshTokensForBatch(['codex']);
+  applyBatchRefreshResult(newerTokens, [
+    {
+      platformId: 'codex',
+      selectedAccountId: 'new-acc',
+      localConfig: makeObs('confirmed', { accountId: 'new-acc' }),
+      runtimeClient: makeObs('not_checked'),
+    },
+  ]);
+
+  // Slow batch response arrives late with stale codex account and fresh claude account.
+  applyBatchRefreshResult(batchTokens, [
+    {
+      platformId: 'codex',
+      selectedAccountId: 'stale-acc',
+      localConfig: makeObs('confirmed', { accountId: 'stale-acc' }),
+      runtimeClient: makeObs('not_checked'),
+    },
+    {
+      platformId: 'claude_manager',
+      selectedAccountId: 'cl-1',
+      localConfig: makeObs('confirmed', { accountId: 'cl-1' }),
+      runtimeClient: makeObs('not_checked'),
+    },
+  ]);
+
+  assert.equal(activeAccountStore.getState().states.codex?.localConfig.accountId, 'new-acc');
+  assert.equal(activeAccountStore.getState().states.claude_manager?.localConfig.accountId, 'cl-1');
 });

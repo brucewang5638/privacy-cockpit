@@ -82,3 +82,39 @@ test('Antigravity IDE 切号前明确说明不支持软件设备编号写入', (
   const nextReq = plan.checks.find((c) => c.id === 'next_request_account')!;
   assert.match(nextReq.detail, /暂不支持软件设备编号写入/);
 });
+
+test('运行态 read_error 或 conflict 绝不能判为通过，且默认脱敏邮箱', () => {
+  const errPlan = buildSwitchPreflightPlan({
+    targetAccount: makeAcc('codex', 'alice.secret@company.com'),
+    platformLabel: 'Codex',
+    fingerprintSyncEnabled: false,
+    activeState: {
+      platformId: 'codex',
+      selectedAccountId: 'acc-1',
+      localConfig: {
+        status: 'confirmed',
+        accountId: 'acc-1',
+        displayHint: null,
+        conflictAccountIds: [],
+        reasonCode: null,
+        detail: null,
+        checkedAt: 1_700_000_000,
+      },
+      runtimeClient: {
+        status: 'read_error',
+        accountId: null,
+        displayHint: null,
+        conflictAccountIds: [],
+        reasonCode: 'PROC_READ_ERR',
+        detail: '无法访问进程列表',
+        checkedAt: 1_700_000_000,
+      },
+    },
+  });
+  const rt = errPlan.checks.find((c) => c.id === 'running_tasks')!;
+  assert.equal(rt.status, 'warn');
+  assert.match(rt.summary, /失败/);
+  assert.doesNotMatch(errPlan.maskedTargetLabel, /alice\.secret@company\.com/);
+  const nextReq = errPlan.checks.find((c) => c.id === 'next_request_account')!;
+  assert.doesNotMatch(nextReq.summary, /alice\.secret@company\.com/);
+});

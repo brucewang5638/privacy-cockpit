@@ -66,34 +66,70 @@ export const activeAccountStore = createStore<ActiveAccountStoreData>(() => ({
   loadError: null,
 }));
 
-const reqSeqByPlatform: Partial<Record<PlatformId, number>> = {};
-let flagshipSeq = 0;
+// Unified per-platform request sequence table so a slow batch refresh
+// can NEVER overwrite a newer single-platform refresh (or vice versa).
+const seqByPlatform: Partial<Record<PlatformId, number>> = {};
+
+function nextPlatformSeq(pid: PlatformId): number {
+  const next = (seqByPlatform[pid] ?? 0) + 1;
+  seqByPlatform[pid] = next;
+  return next;
+}
+
+export function beginRefreshTokensForBatch(platforms: readonly PlatformId[]): Map<PlatformId, number> {
+  const tokens = new Map<PlatformId, number>();
+  for (const pid of platforms) {
+    tokens.set(pid, nextPlatformSeq(pid));
+  }
+  return tokens;
+}
+
+export function applyBatchRefreshResult(
+  tokens: Map<PlatformId, number>,
+  items: PlatformActiveAccountState[],
+): void {
+  const nextStates: Partial<Record<PlatformId, PlatformActiveAccountState>> = {
+    ...activeAccountStore.getState().states,
+  };
+  let appliedAny = false;
+  for (const item of items) {
+    if (!item || typeof item.platformId !== 'string') continue;
+    const key = normalizeActiveAccountPlatformId(item.platformId) as PlatformId;
+    const expectedSeq = tokens.get(key);
+    if (expectedSeq !== undefined && seqByPlatform[key] !== expectedSeq) {
+      continue;
+    }
+    if (expectedSeq === undefined && (seqByPlatform[key] ?? 0) > 0) {
+      continue;
+    }
+    nextStates[key] = { ...item, platformId: key };
+    appliedAny = true;
+  }
+  if (appliedAny || items.length === 0) {
+    activeAccountStore.setState({ states: nextStates, loadError: null });
+  }
+}
 
 export async function refreshFlagshipActiveAccounts(): Promise<void> {
   if (!isTauriRuntime()) return;
-  const seq = ++flagshipSeq;
+  const tokens = beginRefreshTokensForBatch(FLAGSHIP_ACTIVE_PLATFORMS);
   try {
     const list = await invoke<PlatformActiveAccountState[]>('list_flagship_active_account_states');
-    if (seq !== flagshipSeq) return;
+    applyBatchRefreshResult(tokens, list);
+  } catch (err) {
     const nextStates: Partial<Record<PlatformId, PlatformActiveAccountState>> = {
       ...activeAccountStore.getState().states,
     };
-    for (const item of list) {
-      if (item && typeof item.platformId === 'string') {
-        const key = normalizeActiveAccountPlatformId(item.platformId);
-        nextStates[key as PlatformId] = { ...item, platformId: key };
+    let updated = false;
+    for (const pid of FLAGSHIP_ACTIVE_PLATFORMS) {
+      if (seqByPlatform[pid] === tokens.get(pid)) {
+        nextStates[pid] = makeReadErrorState(pid, err);
+        updated = true;
       }
     }
-    activeAccountStore.setState({ states: nextStates, loadError: null });
-  } catch (err) {
-    if (seq !== flagshipSeq) return;
-    const nextStates: Partial<Record<PlatformId, PlatformActiveAccountState>> = {
-      ...activeAccountStore.getState().states,
-    };
-    for (const pid of FLAGSHIP_ACTIVE_PLATFORMS) {
-      nextStates[pid] = makeReadErrorState(pid, err);
+    if (updated) {
+      activeAccountStore.setState({ states: nextStates, loadError: displayError(err) });
     }
-    activeAccountStore.setState({ states: nextStates, loadError: displayError(err) });
   }
 }
 
@@ -104,13 +140,12 @@ export async function refreshPlatformActiveAccount(
   const normalized = normalizeActiveAccountPlatformId(platformId);
   if (!isFlagshipActivePlatform(normalized as PlatformId)) return null;
   const key = normalized as PlatformId;
-  const seq = (reqSeqByPlatform[key] ?? 0) + 1;
-  reqSeqByPlatform[key] = seq;
+  const seq = nextPlatformSeq(key);
   try {
     const state = await invoke<PlatformActiveAccountState>('get_platform_active_account_state', {
       platformId: key,
     });
-    if (reqSeqByPlatform[key] !== seq) return activeAccountStore.getState().states[key] ?? null;
+    if (seqByPlatform[key] !== seq) return activeAccountStore.getState().states[key] ?? null;
     const normalizedState: PlatformActiveAccountState = { ...state, platformId: key };
     activeAccountStore.setState((prev) => ({
       states: { ...prev.states, [key]: normalizedState },
@@ -118,7 +153,7 @@ export async function refreshPlatformActiveAccount(
     }));
     return normalizedState;
   } catch (err) {
-    if (reqSeqByPlatform[key] !== seq) return activeAccountStore.getState().states[key] ?? null;
+    if (seqByPlatform[key] !== seq) return activeAccountStore.getState().states[key] ?? null;
     const errState = makeReadErrorState(key, err);
     activeAccountStore.setState((prev) => ({
       states: { ...prev.states, [key]: errState },
@@ -126,6 +161,13 @@ export async function refreshPlatformActiveAccount(
     }));
     return errState;
   }
+}
+
+export function resetActiveAccountSeqForTests(): void {
+  for (const key of Object.keys(seqByPlatform) as PlatformId[]) {
+    delete seqByPlatform[key];
+  }
+  activeAccountStore.setState({ states: {}, loadError: null });
 }
 
 export interface ActiveAccountSummary {

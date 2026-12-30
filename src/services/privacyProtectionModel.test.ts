@@ -56,11 +56,24 @@ test('配置已写入且本地自测通过时，不得伪装为真实客户端�
 });
 
 test('只有客户端验证通过且无误拦/过期时才允许标记 verified', () => {
+  // Observed connections WITHOUT proof they went through the configured proxy must remain partial!
+  const unconfirmedNet = buildUnifiedProtectionDimensions(
+    baseInput({
+      networkObserved: true,
+      networkObservedConnections: 3,
+      networkObservedViaProxy: false,
+    }),
+  ).find((d) => d.id === 'network')!;
+  assert.equal(unconfirmedNet.capabilityStatus, 'partial');
+  assert.equal(unconfirmedNet.verifiedInClient, false);
+  assert.match(unconfirmedNet.evidenceSummary, /尚未证实经过所配置代理/);
+
   const dims = buildUnifiedProtectionDimensions(
     baseInput({
       hookClientVerified: true,
       networkObserved: true,
       networkObservedConnections: 3,
+      networkObservedViaProxy: true,
     }),
   );
   const sending = dims.find((d) => d.id === 'sending')!;

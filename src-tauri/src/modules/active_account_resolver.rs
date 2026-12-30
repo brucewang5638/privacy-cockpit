@@ -614,7 +614,58 @@ pub fn resolve_claude_desktop_active_account() -> PlatformActiveAccountState {
     }
 }
 
+pub(crate) fn merge_claude_code_and_desktop_states(
+    code_state: PlatformActiveAccountState,
+    desktop_state: PlatformActiveAccountState,
+    checked_at: i64,
+) -> ObservedAccountIdentity {
+    use privacy_cockpit_core::account_identity::ActiveAccountStatus;
+    match (code_state.local_config.status, desktop_state.local_config.status) {
+        (ActiveAccountStatus::Confirmed, ActiveAccountStatus::Confirmed) => {
+            let code_id = code_state.local_config.account_id.clone();
+            let desktop_id = desktop_state.local_config.account_id.clone();
+            if code_id.is_some() && desktop_id.is_some() && code_id != desktop_id {
+                let mut ids = Vec::new();
+                if let Some(a) = code_id {
+                    ids.push(a);
+                }
+                if let Some(b) = desktop_id {
+                    if !ids.contains(&b) {
+                        ids.push(b);
+                    }
+                }
+                ObservedAccountIdentity {
+                    status: ActiveAccountStatus::Conflict,
+                    account_id: None,
+                    display_hint: None,
+                    conflict_account_ids: ids,
+                    reason_code: Some("CLAUDE_CODE_DESKTOP_CONFLICT".to_string()),
+                    detail: Some(
+                        "检测到 Claude Code 与 Claude Desktop 本机登录了不同账号，请分别核对。"
+                            .to_string(),
+                    ),
+                    checked_at: Some(checked_at),
+                }
+            } else {
+                code_state.local_config
+            }
+        }
+        (ActiveAccountStatus::Conflict, _) => code_state.local_config,
+        (_, ActiveAccountStatus::Conflict) => desktop_state.local_config,
+        (ActiveAccountStatus::ReadError, _) => code_state.local_config,
+        (_, ActiveAccountStatus::ReadError) => desktop_state.local_config,
+        (ActiveAccountStatus::Confirmed, _) => code_state.local_config,
+        (_, ActiveAccountStatus::Confirmed) => desktop_state.local_config,
+        (ActiveAccountStatus::Unmanaged, _) => code_state.local_config,
+        (_, ActiveAccountStatus::Unmanaged) => desktop_state.local_config,
+        (_, ActiveAccountStatus::Unsupported) => desktop_state.local_config,
+        (ActiveAccountStatus::Unsupported, _) => code_state.local_config,
+        _ => code_state.local_config,
+    }
+}
+
 pub fn resolve_claude_active_account() -> PlatformActiveAccountState {
+    let checked_at = now_ts();
     let code_state = resolve_claude_code_active_account();
     let desktop_state = resolve_claude_desktop_active_account();
     let selected_account_id = code_state
@@ -622,29 +673,50 @@ pub fn resolve_claude_active_account() -> PlatformActiveAccountState {
         .clone()
         .or_else(|| desktop_state.selected_account_id.clone());
 
-    use privacy_cockpit_core::account_identity::ActiveAccountStatus;
-    let local_config = match code_state.local_config.status {
-        ActiveAccountStatus::Confirmed
-        | ActiveAccountStatus::Conflict
-        | ActiveAccountStatus::Unmanaged
-        | ActiveAccountStatus::ReadError => code_state.local_config,
-        ActiveAccountStatus::SignedOut
-        | ActiveAccountStatus::Unsupported
-        | ActiveAccountStatus::NotChecked => match desktop_state.local_config.status {
-            ActiveAccountStatus::Confirmed
-            | ActiveAccountStatus::Conflict
-            | ActiveAccountStatus::Unmanaged
-            | ActiveAccountStatus::ReadError
-            | ActiveAccountStatus::Unsupported => desktop_state.local_config,
-            _ => code_state.local_config,
-        },
-    };
+    let local_config = merge_claude_code_and_desktop_states(code_state, desktop_state, checked_at);
 
     PlatformActiveAccountState {
         platform_id: "claude_manager".to_string(),
         selected_account_id,
         local_config,
         runtime_client: default_runtime_not_checked("Claude"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use privacy_cockpit_core::account_identity::ActiveAccountStatus;
+
+    fn mk_state(platform: &str, obs: ObservedAccountIdentity) -> PlatformActiveAccountState {
+        PlatformActiveAccountState {
+            platform_id: platform.to_string(),
+            selected_account_id: None,
+            local_config: obs,
+            runtime_client: default_runtime_not_checked(platform),
+        }
+    }
+
+    #[test]
+    fn claude_merge_detects_code_vs_desktop_conflict_and_preserves_errors() {
+        let code_a = mk_state("claude_code", ObservedAccountIdentity::confirmed("acc-a".into(), None, 10));
+        let desk_b = mk_state("claude_desktop", ObservedAccountIdentity::confirmed("acc-b".into(), None, 10));
+        let merged = merge_claude_code_and_desktop_states(code_a.clone(), desk_b, 20);
+        assert_eq!(merged.status, ActiveAccountStatus::Conflict);
+        assert_eq!(merged.conflict_account_ids, vec!["acc-a".to_string(), "acc-b".to_string()]);
+
+        let desk_a = mk_state("claude_desktop", ObservedAccountIdentity::confirmed("acc-a".into(), None, 10));
+        let same = merge_claude_code_and_desktop_states(code_a.clone(), desk_a, 20);
+        assert_eq!(same.status, ActiveAccountStatus::Confirmed);
+        assert_eq!(same.account_id.as_deref(), Some("acc-a"));
+
+        let desk_err = mk_state(
+            "claude_desktop",
+            ObservedAccountIdentity::read_error("DESK_ERR", "corrupt", 10),
+        );
+        let preserved = merge_claude_code_and_desktop_states(code_a, desk_err, 20);
+        assert_eq!(preserved.status, ActiveAccountStatus::ReadError);
+        assert_eq!(preserved.reason_code.as_deref(), Some("DESK_ERR"));
     }
 }
 

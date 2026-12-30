@@ -32,8 +32,11 @@ export function SwitchPreflightDialog({
           overflowY: 'auto',
           padding: 18,
           background: 'var(--bg-elevated, var(--bg-panel, #111827))',
+          color: 'var(--text-primary, #f1f5f9)',
           border: '1px solid var(--border-subtle, rgba(255,255,255,0.14))',
           borderRadius: 12,
+          boxShadow: '0 20px 50px rgba(0, 0, 0, 0.45)',
+          boxSizing: 'border-box',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
@@ -41,8 +44,8 @@ export function SwitchPreflightDialog({
             <div style={{ fontSize: 15, fontWeight: 600 }}>
               切换到 {plan.platformLabel} 账号前核对 5 项
             </div>
-            <div style={{ fontSize: 12, opacity: 0.78, marginTop: 2 }}>
-              目标：{plan.targetAccount.label}
+            <div style={{ fontSize: 12, opacity: 0.82, marginTop: 2 }}>
+              目标：{plan.maskedTargetLabel}
               {plan.unconfirmedCount > 0 ? ` · ${plan.unconfirmedCount} 项暂无法确认` : ''}
             </div>
           </div>
