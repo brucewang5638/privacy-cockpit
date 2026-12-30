@@ -9,7 +9,19 @@ import {
   generateAccountFingerprint,
   isTauriRuntime,
   listAccountFingerprints,
+  type FingerprintApplyOutcome,
+  type LocalConfigStatus,
 } from './privacyShieldService';
+
+export interface AccountSwitchResult {
+  accountStatus: 'confirmed' | 'unconfirmed' | 'failed';
+  deviceOutcome: FingerprintApplyOutcome | 'disabled' | 'unsupported';
+  localConfigStatus: LocalConfigStatus;
+  restartRequired: boolean;
+  message: string;
+  isWarning: boolean;
+  errorCode?: string;
+}
 import { useSelfPrivacyStore } from '../stores/useSelfPrivacyStore';
 import { useAccountStore } from '../stores/useAccountStore';
 import { useCodexAccountStore } from '../stores/useCodexAccountStore';
@@ -578,7 +590,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
   );
 
   const switchTo = useCallback(
-    async (item: UnifiedVaultAccount) => {
+    async (item: UnifiedVaultAccount): Promise<AccountSwitchResult> => {
       if (!isTauriRuntime()) {
         throw new Error('当前为浏览器预览环境，请在桌面端执行账号切换。');
       }
@@ -600,24 +612,91 @@ export function useVaultAccounts(target: PlatformId | 'all') {
         // Optional per-account fixed software fingerprint sync (default OFF; never fails account switch).
         const syncEnabled = useSelfPrivacyStore.getState().syncFingerprintOnAccountSwitch;
         const targetId = normalizeFingerprintPlatform(item.platformId);
-        if (syncEnabled && targetId) {
-          try {
-            // 后端按规范化的客户端和账号编号找配置，切回同一账号时复用原编号。
-            const profiles = await listAccountFingerprints();
-            if (!profiles.some((p) => p.accountKey === targetId + ':' + item.id)) {
-              await generateAccountFingerprint(targetId, item.id, item.label);
-            }
-            const res = await applyAccountFingerprint(targetId, item.id, [targetId]);
-            if (!res.updatedFiles.length || res.skippedTargets.length) throw new Error('未确认写入');
-            emitMascotFeedback('success', '已切换账号。请重启软件，让设备编号生效。');
-            return '已切换账号。请重启软件，让设备编号生效。';
-          } catch {
-            const warning = '账号已切换，设备编号未确认。请关闭对应软件后再切换。';
-            emitMascotFeedback('attention', warning);
-            return warning;
-          }
+        if (!syncEnabled) {
+          emitMascotFeedback('success', `已切换到「${item.label}」`);
+          return {
+            accountStatus: 'confirmed',
+            deviceOutcome: 'disabled',
+            localConfigStatus: 'not_checked',
+            restartRequired: false,
+            message: '',
+            isWarning: false,
+          };
         }
-        emitMascotFeedback('success', `已切换到「${item.label}」`);
+        if (!targetId) {
+          emitMascotFeedback('success', `已切换到「${item.label}」`);
+          return {
+            accountStatus: 'confirmed',
+            deviceOutcome: 'unsupported',
+            localConfigStatus: 'unsupported',
+            restartRequired: false,
+            message: '',
+            isWarning: false,
+          };
+        }
+        try {
+          // 后端按规范化的客户端和账号编号找配置，切回同一账号时复用原编号。
+          const profiles = await listAccountFingerprints();
+          if (!profiles.some((p) => p.accountKey === targetId + ':' + item.id)) {
+            await generateAccountFingerprint(targetId, item.id, item.label);
+          }
+          const res = await applyAccountFingerprint(targetId, item.id, [targetId]);
+          const outcome: FingerprintApplyOutcome = res.outcome ?? (
+            res.updatedFiles.length > 0 && res.skippedTargets.length === 0 ? 'written' : 'skipped'
+          );
+          const localStatus: LocalConfigStatus = res.localConfigStatus ?? 'not_checked';
+          if (outcome === 'written') {
+            const msg = '已切换账号，并写入本机设备编号。如果客户端正在运行，请重启后继续使用。';
+            emitMascotFeedback('success', msg);
+            return {
+              accountStatus: 'confirmed',
+              deviceOutcome: outcome,
+              localConfigStatus: localStatus,
+              restartRequired: true,
+              message: msg,
+              isWarning: false,
+            };
+          }
+          if (outcome === 'already_matched') {
+            const msg = '已切换账号，本机设备编号配置已一致，无需重复写入。';
+            emitMascotFeedback('success', msg);
+            return {
+              accountStatus: 'confirmed',
+              deviceOutcome: outcome,
+              localConfigStatus: localStatus,
+              restartRequired: true,
+              message: msg,
+              isWarning: false,
+            };
+          }
+          const warning =
+            outcome === 'conflict'
+              ? '账号已切换，但本机设备编号复核发现冲突或外部修改，请重新检查。'
+              : '账号已切换，但本次未确认写入设备编号，请关闭对应软件后再切换或在设备编号页查看。';
+          emitMascotFeedback('attention', warning);
+          return {
+            accountStatus: 'confirmed',
+            deviceOutcome: outcome,
+            localConfigStatus: localStatus,
+            restartRequired: false,
+            message: warning,
+            isWarning: true,
+            errorCode: outcome === 'conflict' ? 'FINGERPRINT_CONFLICT' : 'FINGERPRINT_NOT_WRITTEN',
+          };
+        } catch (fpErr) {
+          const reason = fpErr instanceof Error ? fpErr.message : String(fpErr || '未知错误');
+          const warning = `账号已切换，但设备编号未能完成核对或写入（${reason}）。请关闭对应软件后再切换或在设备编号页查看。`;
+          emitMascotFeedback('attention', warning);
+          return {
+            accountStatus: 'confirmed',
+            deviceOutcome: 'failed',
+            localConfigStatus: 'unreadable',
+            restartRequired: false,
+            message: warning,
+            isWarning: true,
+            errorCode: 'FINGERPRINT_SYNC_FAILED',
+          };
+        }
       } catch (err) {
         emitMascotFeedback('attention', '未确认切换结果，请检查当前账号。');
         throw err;

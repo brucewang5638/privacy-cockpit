@@ -148,11 +148,7 @@ export function PrivacyOverviewTab({
 
   const scopedFingerprints = useMemo(() => {
     if (selectedAgent === 'all') return fingerprints;
-    const normScope = selectedAgent === 'antigravity_ide' ? 'antigravity' : selectedAgent;
-    return fingerprints.filter((fp) => {
-      const normFp = fp.platformId === 'antigravity_ide' ? 'antigravity' : fp.platformId;
-      return normFp === normScope;
-    });
+    return fingerprints.filter((fp) => fp.platformId === selectedAgent);
   }, [fingerprints, selectedAgent]);
 
   const appliedFpCount = useMemo(

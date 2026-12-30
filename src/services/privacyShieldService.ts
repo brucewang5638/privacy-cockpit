@@ -907,6 +907,23 @@ export async function exportTelemetryBlocklist(format: 'hosts' | 'clash' | 'doma
   return invoke<string>('privacy_export_telemetry_blocklist', { format });
 }
 
+export type LocalConfigStatus =
+  | 'matched'
+  | 'mismatched'
+  | 'missing'
+  | 'unreadable'
+  | 'invalid'
+  | 'unsupported'
+  | 'not_checked';
+
+export type FingerprintApplyOutcome =
+  | 'written'
+  | 'already_matched'
+  | 'skipped'
+  | 'blocked'
+  | 'failed'
+  | 'conflict';
+
 export interface FingerprintProfileView {
   accountKey: string;
   platformId: string;
@@ -918,6 +935,7 @@ export interface FingerprintProfileView {
   devDeviceIdMasked: string;
   sqmIdMasked: string;
   appliedTargets: string[];
+  localConfigStatus?: LocalConfigStatus;
   matchesLocalConfig?: boolean;
   createdAt: number;
   updatedAt: number;
@@ -926,6 +944,8 @@ export interface FingerprintProfileView {
 
 export interface ApplyFingerprintResult {
   accountKey: string;
+  outcome?: FingerprintApplyOutcome;
+  localConfigStatus?: LocalConfigStatus;
   updatedFiles: string[];
   backupsCreated: string[];
   skippedTargets: string[];

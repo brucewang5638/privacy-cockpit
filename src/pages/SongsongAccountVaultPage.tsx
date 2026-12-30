@@ -1,6 +1,6 @@
 import { ask } from '@tauri-apps/plugin-dialog';
 import { displayError } from '../utils/displayError';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
@@ -60,6 +60,7 @@ import {
   normalizeFingerprintPlatform,
   summarizeAccountFingerprint,
   summarizeAccountNetwork,
+  type FingerprintLoadState,
 } from '../services/vault/vaultAccountPrivacySummary';
 import { useAgentTreeStore } from '../stores/useAgentTreeStore';
 import { Eli5Tip } from '../components/common/Eli5Tip';
@@ -133,6 +134,28 @@ export function SongsongAccountVaultPage({
   } | null>(null);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [fingerprints, setFingerprints] = useState<FingerprintProfileView[]>([]);
+  const [fpLoadState, setFpLoadState] = useState<FingerprintLoadState>({ status: 'idle' });
+  const fingerprintsCountRef = useRef(0);
+  useEffect(() => {
+    fingerprintsCountRef.current = fingerprints.length;
+  }, [fingerprints.length]);
+  const refreshFingerprints = useCallback(async (isDisposed?: () => boolean) => {
+    if (!isTauriRuntime()) return;
+    try {
+      const list = await listAccountFingerprints();
+      if (isDisposed?.()) return;
+      fingerprintsCountRef.current = list.length;
+      setFingerprints(list);
+      setFpLoadState({ status: 'ready' });
+    } catch (err) {
+      if (isDisposed?.()) return;
+      const msg = displayError(err);
+      setFpLoadState({
+        status: fingerprintsCountRef.current > 0 ? 'stale' : 'error',
+        error: msg,
+      });
+    }
+  }, []);
   const syncFingerprintOnAccountSwitch = useSelfPrivacyStore(
     (s) => s.syncFingerprintOnAccountSwitch,
   );
@@ -234,23 +257,11 @@ export function SongsongAccountVaultPage({
     setInitialized(false);
     // 进入页面只核对本机状态，用户点刷新才逐个查询额度。
     void reloadAccounts().finally(() => { if (!disposed) setInitialized(true); });
-    if (isTauriRuntime()) {
-      void listAccountFingerprints()
-        .then((list) => {
-          if (!disposed) setFingerprints(list);
-        })
-        .catch(() => {});
-    }
+    void refreshFingerprints(() => disposed);
     const reread = () => {
       if (!document.hidden) {
         void reloadAccounts();
-        if (isTauriRuntime()) {
-          void listAccountFingerprints()
-            .then((list) => {
-              if (!disposed) setFingerprints(list);
-            })
-            .catch(() => {});
-        }
+        void refreshFingerprints(() => disposed);
       }
     };
     window.addEventListener('focus', reread);
@@ -258,7 +269,7 @@ export function SongsongAccountVaultPage({
       disposed = true;
       window.removeEventListener('focus', reread);
     };
-  }, [reloadAccounts]);
+  }, [refreshFingerprints, reloadAccounts]);
   useEffect(() => () => batch?.abort(), [batch]);
   const providersApi = useVaultProviders(platformId);
   const privacyProfiles = useAccountPrivacyStore((s) => s.profiles);
@@ -564,6 +575,7 @@ export function SongsongAccountVaultPage({
       fpProfile,
       syncFingerprintOnAccountSwitch,
       item.active,
+      fpLoadState,
     );
     return { netSummary, fpSummary };
   };
@@ -593,17 +605,20 @@ export function SongsongAccountVaultPage({
     try {
       const result = await accountsApi.switchTo(item);
       // 切号可能创建或复用编号，不能一直显示进入页面时的快照。
-      await listAccountFingerprints().then(setFingerprints).catch(() => {});
+      await refreshFingerprints();
       const pfLabel = getPlatformLabel(item.platformId, t);
       if (supportsClientRestart(item.platformId)) {
         setSwitchBanner({
           platformId: item.platformId,
           platformLabel: pfLabel,
           accountLabel: item.label,
-          extraNote: result || undefined,
+          extraNote: result.isWarning ? undefined : result.message || undefined,
         });
-      } else if (result) {
-        setNotice({ text: result, error: result.includes('未确认') });
+        if (result.isWarning && result.message) {
+          setNotice({ text: result.message, error: true });
+        }
+      } else if (result.message) {
+        setNotice({ text: result.message, error: result.isWarning });
       } else {
         setNotice({ text: `已切换到「${maskLabel(item.label)}」（${pfLabel}）。` });
       }
@@ -770,6 +785,23 @@ export function SongsongAccountVaultPage({
                 <X size={13} />
               </button>
             </div>
+          </div>
+        )}
+
+        {(fpLoadState.status === 'error' || fpLoadState.status === 'stale') && (
+          <div className={`dt-notice${fpLoadState.status === 'error' ? ' is-error' : ''}`} role="alert">
+            <span>
+              {fpLoadState.status === 'error'
+                ? `设备编号档案读取失败（原档案未被覆盖，当前无法确认设备编号状态）：${fpLoadState.error || '未知错误'}`
+                : `设备编号档案最新读取失败，以下暂为历史缓存（${fpLoadState.error || '未知错误'}）`}
+            </span>
+            <button
+              type="button"
+              className="dt-btn"
+              onClick={() => void refreshFingerprints()}
+            >
+              重试读取
+            </button>
           </div>
         )}
 

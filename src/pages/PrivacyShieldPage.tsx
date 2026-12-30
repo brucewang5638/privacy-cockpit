@@ -39,6 +39,7 @@ import {
   type PrivacyTabId,
   type ScenarioId,
 } from '../components/privacy/PrivacyOverviewTab';
+import type { FingerprintLoadState } from '../services/vault/vaultAccountPrivacySummary';
 import { PrivacyChangePreview } from '../components/privacy/PrivacyChangePreview';
 import { DlpGuardTab } from '../components/privacy/DlpGuardTab';
 import { NetworkEgressTab } from '../components/privacy/NetworkEgressTab';
@@ -77,6 +78,11 @@ export function PrivacyShieldPage() {
   const [capabilities, setCapabilities] = useState<PlatformCapabilityProfile[]>([]);
   const [backupSummary, setBackupSummary] = useState<BackupRetentionSummary | null>(null);
   const [fingerprints, setFingerprints] = useState<FingerprintProfileView[]>([]);
+  const [fpLoadState, setFpLoadState] = useState<FingerprintLoadState>({ status: 'idle' });
+  const fpCountRef = useRef(0);
+  useEffect(() => {
+    fpCountRef.current = fingerprints.length;
+  }, [fingerprints.length]);
   const [runningClients, setRunningClients] = useState<Awaited<ReturnType<typeof checkRunningClientProcesses>>>([]);
   const [workspaceInput, setWorkspaceInput] = useState(activeWorkspace);
 
@@ -173,6 +179,7 @@ export function PrivacyShieldPage() {
         setDemoPlan(bundle.changePlan);
         setDemoAccounts(bundle.demoAccounts);
         setFingerprints(bundle.demoFingerprints);
+        setFpLoadState({ status: 'ready' });
         setWorkspaceInput(bundle.report.workspace.workspacePath);
         setLoading(false);
         return;
@@ -180,18 +187,30 @@ export function PrivacyShieldPage() {
 
       setLoading(true);
       try {
-        const [caps, running, bSum, fps] = await Promise.all([
+        const [caps, running, bSum, fpRes] = await Promise.all([
           getPrivacyCapabilities(),
           checkRunningClientProcesses().catch(() => []),
           getBackupSummary(retentionDays).catch(() => null),
-          listAccountFingerprints().catch(() => []),
+          listAccountFingerprints().then(
+            (data) => ({ ok: true as const, data }),
+            (err) => ({ ok: false as const, error: displayError(err) }),
+          ),
           refreshOverview(explicitWs),
         ]);
         if (seq !== refreshSeqRef.current) return;
         setCapabilities(caps);
         setRunningClients(running);
         setBackupSummary(bSum);
-        setFingerprints(fps);
+        if (fpRes.ok) {
+          fpCountRef.current = fpRes.data.length;
+          setFingerprints(fpRes.data);
+          setFpLoadState({ status: 'ready' });
+        } else {
+          setFpLoadState({
+            status: fpCountRef.current > 0 ? 'stale' : 'error',
+            error: fpRes.error,
+          });
+        }
       } catch (err) {
         if (seq === refreshSeqRef.current) showNotice(`检查失败：${displayError(err)}`, true);
       } finally {
@@ -576,6 +595,7 @@ export function PrivacyShieldPage() {
             selectedAgent={selectedAgent}
             report={report}
             fingerprints={fingerprints}
+            fingerprintLoadState={fpLoadState}
             accounts={vaultAll.items}
             highlightAccountId={selectedAccountId}
             onFingerprintsUpdated={async () => {

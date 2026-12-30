@@ -29,9 +29,9 @@ use crate::privacy_dlp_hook::{
 };
 use crate::privacy_file_guard::CLAUDE_DENY_PATTERNS;
 use crate::privacy_fingerprint::{
-    compute_fingerprint_file_bytes, fingerprint_target_display_name, list_profiles_at,
-    make_account_key, mark_profile_applied_at, normalize_fingerprint_target,
-    resolve_fingerprint_target_path, FINGERPRINT_PROFILES_FILE,
+    compute_fingerprint_file_bytes, fingerprint_target_display_name, make_account_key,
+    mark_profile_applied_at, normalize_fingerprint_target, resolve_fingerprint_target_path,
+    try_list_profiles_at, FINGERPRINT_PROFILES_FILE,
 };
 use crate::privacy_vault::{atomic_write_bytes_no_bak, sha256_hex};
 
@@ -622,16 +622,40 @@ pub fn build_change_plan_full_at(
             Some(norm_target) => {
                 let display_name = fingerprint_target_display_name(norm_target);
                 let profiles_path = app_privacy_dir.join(FINGERPRINT_PROFILES_FILE);
-                let profile_opt = norm_account.as_deref().and_then(|acc_id| {
-                    let exact_key = make_account_key(&norm_scope, acc_id);
-                    let norm_key = make_account_key(norm_target, acc_id);
-                    list_profiles_at(&profiles_path).into_iter().find(|p| {
-                        p.account_key == exact_key
-                            || p.account_key == norm_key
-                            || (p.account_id == acc_id
-                                && normalize_fingerprint_target(&p.platform_id) == Some(norm_target))
+                let profile_res = try_list_profiles_at(&profiles_path).map(|profiles| {
+                    norm_account.as_deref().and_then(|acc_id| {
+                        let exact_key = make_account_key(&norm_scope, acc_id);
+                        let norm_key = make_account_key(norm_target, acc_id);
+                        profiles.into_iter().find(|p| {
+                            p.account_key == exact_key
+                                || p.account_key == norm_key
+                                || (p.account_id == acc_id
+                                    && normalize_fingerprint_target(&p.platform_id) == Some(norm_target))
+                        })
                     })
                 });
+                let (profile_opt, profile_read_failed) = match profile_res {
+                    Ok(opt) => (opt, false),
+                    Err(err) => {
+                        targets.push(PlannedTargetChange {
+                            target_id: format!("fingerprint_{norm_target}"),
+                            client: norm_target.to_string(),
+                            scope_note: format!("仅限 {display_name} · 账号专属软件标识"),
+                            title: format!("应用 {display_name} 专属软件指纹"),
+                            file_path: profiles_path.display().to_string(),
+                            action_kind: "blocked".to_string(),
+                            existed_before: true,
+                            before_sha256: None,
+                            summary: "设备编号档案读取失败，已阻止写入。".to_string(),
+                            diff_preview: Vec::new(),
+                            preserved_items: vec!["已保留原有设备编号档案，未做任何修改".to_string()],
+                            post_verify_hint: String::new(),
+                            blocked_reason: Some(err.to_string()),
+                            selected_default: false,
+                        });
+                        (None, true)
+                    }
+                };
                 if let Some(profile) = profile_opt {
                     match resolve_fingerprint_target_path(norm_target, home, config_dir) {
                         Err(err) => {
@@ -714,7 +738,7 @@ pub fn build_change_plan_full_at(
                             }
                         }
                     }
-                } else {
+                } else if !profile_read_failed {
                     targets.push(PlannedTargetChange {
                         target_id: format!("fingerprint_{norm_target}"),
                         client: norm_target.to_string(),
@@ -1688,7 +1712,8 @@ pub fn apply_change_plan_full_at(
                 let profiles_path = app_privacy_dir.join(FINGERPRINT_PROFILES_FILE);
                 let exact_key = make_account_key(&plan.scope, acc_id);
                 let norm_key = make_account_key(norm_target, acc_id);
-                let profile = list_profiles_at(&profiles_path)
+                let profile = try_list_profiles_at(&profiles_path)
+                    .map_err(|e| e.to_string())?
                     .into_iter()
                     .find(|p| {
                         p.account_key == exact_key
@@ -1906,22 +1931,12 @@ pub fn apply_change_plan_full_at(
         .map(|r| r.file_path.clone())
         .collect();
 
-    let op_record = PrivacyOperationRecord {
-        op_id,
-        timestamp: now,
-        kind: "apply".to_string(),
-        scope: plan.scope.clone(),
-        title: format!("修改 {} 配置", scope_label(&plan.scope)),
-        summary: if failed_count > 0 {
-            format!("成功写入 {applied_count} 份文件，{failed_count} 份未完成。")
-        } else if applied_count == 0 {
-            "所选项目无需修改，未写入任何文件。".to_string()
-        } else {
-            format!("已写入 {applied_count} 份配置文件（均已在应用受控目录逐文件备份）。")
-        },
-        status: status.to_string(),
-        source_op_id: None,
-        items: records,
+    let mut summary = if failed_count > 0 {
+        format!("成功写入 {applied_count} 份文件，{failed_count} 份未完成。")
+    } else if applied_count == 0 {
+        "所选项目无需修改，未写入任何文件。".to_string()
+    } else {
+        format!("已写入 {applied_count} 份配置文件（均已在应用受控目录逐文件备份）。")
     };
 
     if !fp_applied_files.is_empty() {
@@ -1929,20 +1944,43 @@ pub fn apply_change_plan_full_at(
             let profiles_path = app_privacy_dir.join(FINGERPRINT_PROFILES_FILE);
             let exact_key = make_account_key(&plan.scope, acc_id);
             let norm_opt = normalize_fingerprint_target(&plan.scope);
-            let matched_key = list_profiles_at(&profiles_path)
-                .into_iter()
-                .find(|p| {
-                    p.account_key == exact_key
-                        || (p.account_id == *acc_id
-                            && norm_opt.is_some()
-                            && normalize_fingerprint_target(&p.platform_id) == norm_opt)
-                })
-                .map(|p| p.account_key);
-            if let Some(key) = matched_key {
-                let _ = mark_profile_applied_at(&profiles_path, &key, &fp_applied_files);
+            match try_list_profiles_at(&profiles_path) {
+                Ok(list) => {
+                    let matched_key = list
+                        .into_iter()
+                        .find(|p| {
+                            p.account_key == exact_key
+                                || (p.account_id == *acc_id
+                                    && norm_opt.is_some()
+                                    && normalize_fingerprint_target(&p.platform_id) == norm_opt)
+                        })
+                        .map(|p| p.account_key);
+                    if let Some(key) = matched_key {
+                        if let Err(err) =
+                            mark_profile_applied_at(&profiles_path, &key, &fp_applied_files)
+                        {
+                            summary.push_str(&format!("（但更新档案记录失败：{err}）"));
+                        }
+                    }
+                }
+                Err(err) => {
+                    summary.push_str(&format!("（但读取设备编号档案失败：{err}）"));
+                }
             }
         }
     }
+
+    let op_record = PrivacyOperationRecord {
+        op_id,
+        timestamp: now,
+        kind: "apply".to_string(),
+        scope: plan.scope.clone(),
+        title: format!("修改 {} 配置", scope_label(&plan.scope)),
+        summary,
+        status: status.to_string(),
+        source_op_id: None,
+        items: records,
+    };
 
     append_operation_at(app_privacy_dir, op_record.clone())?;
     Ok(op_record)

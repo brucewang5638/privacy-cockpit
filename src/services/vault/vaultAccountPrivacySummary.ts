@@ -1,6 +1,6 @@
 import type { PlatformId } from '../../types/platform';
 import type { AccountPrivacyProfile } from '../../stores/useAccountPrivacyStore';
-import type { FingerprintProfileView } from '../privacyShieldService';
+import type { FingerprintProfileView, LocalConfigStatus } from '../privacyShieldService';
 
 export type PrivacySummaryTone = 'is-ok' | 'is-info' | 'is-warn' | 'is-err' | 'is-muted';
 
@@ -15,6 +15,11 @@ export interface AccountFingerprintSummary {
   shortText: string;
   detailText: string;
   tone: PrivacySummaryTone;
+}
+
+export interface FingerprintLoadState {
+  status: 'idle' | 'loading' | 'ready' | 'stale' | 'error';
+  error?: string;
 }
 
 const SUPPORTED_FINGERPRINT_TARGET_MAP: Partial<Record<PlatformId, string>> = {
@@ -130,7 +135,6 @@ export function hasAppliedFingerprintTarget(
     return false;
   }
   const targetLower = normTarget.trim().toLowerCase();
-  const profilePlatformNorm = normalizeFingerprintPlatform(profile.platformId as PlatformId);
   const ideFolder = IDE_STORAGE_FOLDER_MAP[targetLower];
 
   return profile.appliedTargets.some((raw) => {
@@ -139,20 +143,23 @@ export function hasAppliedFingerprintTarget(
     if (entry === targetLower) return true;
     if (targetLower === 'codex') {
       return (
-        entry.includes('/.codex/installation_id') ||
-        entry.endsWith('.codex/installation_id') ||
-        (profilePlatformNorm === 'codex' && entry.endsWith('/installation_id'))
+        entry === '.codex/installation_id' ||
+        entry.endsWith('/.codex/installation_id')
       );
     }
     if (ideFolder) {
-      return (
-        entry.includes(`/${ideFolder}/user/globalstorage/storage.json`) ||
-        entry.endsWith(`${ideFolder}/user/globalstorage/storage.json`) ||
-        (profilePlatformNorm === targetLower && entry.endsWith('/storage.json'))
-      );
+      const suffix = `${ideFolder}/user/globalstorage/storage.json`;
+      return entry === suffix || entry.endsWith(`/${suffix}`);
     }
     return false;
   });
+}
+
+function resolveLocalConfigStatus(profile: FingerprintProfileView | null): LocalConfigStatus {
+  if (!profile) return 'not_checked';
+  if (profile.localConfigStatus) return profile.localConfigStatus;
+  if (profile.matchesLocalConfig === true) return 'matched';
+  return 'not_checked';
 }
 
 export function summarizeAccountFingerprint(
@@ -160,6 +167,7 @@ export function summarizeAccountFingerprint(
   profile: FingerprintProfileView | null,
   syncOnSwitch: boolean,
   isActive = false,
+  loadState?: FingerprintLoadState,
 ): AccountFingerprintSummary {
   const norm = normalizeFingerprintPlatform(platformId);
   if (!norm) {
@@ -171,43 +179,114 @@ export function summarizeAccountFingerprint(
     };
   }
 
-  const displayId = norm === 'codex' ? profile?.installationIdMasked : profile?.machineIdMasked;
-  const appliedBefore = hasAppliedFingerprintTarget(profile, norm);
-
-  if (profile?.matchesLocalConfig === true) {
+  if (loadState?.status === 'error') {
     return {
       supported: true,
-      shortText: displayId ? `指纹：已写入 ${displayId}` : '指纹：已写入本机',
+      shortText: '指纹：档案读取失败',
       detailText:
-        '已核对本机配置文件，当前写入的正是此账号的独立编号' +
-        (displayId ? `（${displayId}）` : '') +
-        '。如对应软件切号前已在运行，重启后即使用此编号。' +
-        (syncOnSwitch ? '切号自动写入已开启。' : '自动切换已关闭，但当前文件仍保留此编号。'),
-      tone: 'is-ok',
+        '设备编号档案读取失败，当前无法确认此账号编号状态（原档案未被覆盖）：' +
+        (loadState.error || '未知错误'),
+      tone: 'is-err',
     };
   }
 
-  if (syncOnSwitch && isActive) {
+  const base = summarizeAccountFingerprintInner(norm, profile, syncOnSwitch, isActive);
+  if (loadState?.status === 'stale') {
     return {
       supported: true,
-      shortText: '指纹：尚未写入本机',
-      detailText: appliedBefore
-        ? '当前已切到此账号，但本机配置文件中的编号已不是该账号的独立编号' +
+      shortText: '指纹：缓存状态（最新读取失败）',
+      detailText:
+        `${base.detailText} 最新读取失败（${loadState.error || '未知错误'}），当前展示为历史缓存，请核查后重试。`,
+      tone: 'is-warn',
+    };
+  }
+  return base;
+}
+
+function summarizeAccountFingerprintInner(
+  norm: string,
+  profile: FingerprintProfileView | null,
+  syncOnSwitch: boolean,
+  isActive: boolean,
+): AccountFingerprintSummary {
+
+  const displayId = norm === 'codex' ? profile?.installationIdMasked : profile?.machineIdMasked;
+  const appliedBefore = hasAppliedFingerprintTarget(profile, norm);
+  const status = resolveLocalConfigStatus(profile);
+
+  if (status === 'matched') {
+    if (isActive) {
+      return {
+        supported: true,
+        shortText: displayId ? `指纹：本机配置已确认 · ${displayId}` : '指纹：本机配置已确认',
+        detailText:
+          '已核对本机配置文件，当前写入的正是此账号的独立编号' +
           (displayId ? `（${displayId}）` : '') +
-          '（可能被其他操作或软件覆盖）。重新切一次此账号或在设备编号页核对即可写回。'
-        : '当前已切到此账号，但本机配置文件尚未写入它的独立编号（可能是开启自动写入前已切号，或切号时写入被跳过）。重新切一次此账号或在设备编号页查看详情。',
+          '。客户端实际使用情况取决于是否已重启加载新配置。' +
+          (syncOnSwitch ? '切号自动写入已开启。' : '自动切换已关闭，但当前文件仍保留此编号。'),
+        tone: 'is-ok',
+      };
+    }
+    return {
+      supported: true,
+      shortText: displayId ? `指纹：本机当前为此编号 · ${displayId}` : '指纹：本机当前为此编号',
+      detailText:
+        '已核对本机配置文件，当前写入的是此账号的独立编号' +
+        (displayId ? `（${displayId}）` : '') +
+        '，但此账号不是当前使用中账号，请核对账号与配置是否一致。',
       tone: 'is-warn',
     };
   }
 
-  if (appliedBefore && syncOnSwitch) {
+  if (!profile && syncOnSwitch && isActive) {
     return {
       supported: true,
-      shortText: displayId ? `指纹：独立编号 ${displayId}` : '指纹：独立编号（切号写回）',
+      shortText: '指纹：尚未分配（重新切号生效）',
+      detailText:
+        '当前账号尚未生成独立设备编号（可能在开启自动写入前已切号）。重新切一次此账号或在设备编号页重置即可生成并写入。',
+      tone: 'is-warn',
+    };
+  }
+
+  if (status === 'unreadable' || status === 'invalid' || (status === 'not_checked' && isActive && syncOnSwitch)) {
+    const reason =
+      status === 'unreadable'
+        ? '本机配置文件读取失败，无法确认当前编号。'
+        : status === 'invalid'
+          ? '本机配置文件格式异常或编号无效，无法确认当前编号。'
+          : '尚未完成本机配置文件核对（例如使用自定义目录或后端未返回核对结果），无法确认当前编号。';
+    return {
+      supported: true,
+      shortText: '指纹：暂时无法确认',
+      detailText: reason,
+      tone: 'is-warn',
+    };
+  }
+
+  if ((status === 'mismatched' || status === 'missing') && syncOnSwitch && isActive) {
+    return {
+      supported: true,
+      shortText: '指纹：设备编号与预期不一致',
+      detailText:
+        status === 'missing'
+          ? '当前已切到此账号，但未检测到对应的本机配置文件，尚未写入独立编号。'
+          : appliedBefore
+            ? '当前已切到此账号，但本机配置文件中的编号已不是该账号的独立编号' +
+              (displayId ? `（${displayId}）` : '') +
+              '（可能被其他操作或软件覆盖）。重新切一次此账号或在设备编号页核对即可写回。'
+            : '当前已切到此账号，但本机配置文件中的编号与预期不一致。重新切一次此账号或在设备编号页查看详情。',
+      tone: 'is-warn',
+    };
+  }
+
+  if (syncOnSwitch && !isActive && (profile !== null || appliedBefore)) {
+    return {
+      supported: true,
+      shortText: displayId ? `指纹：已分配编号 ${displayId}` : '指纹：已分配独立编号',
       detailText:
         '此账号已分配独立编号' +
         (displayId ? `（${displayId}）` : '') +
-        '，当前本机配置为其他编号；下次切到此账号时会自动写回。',
+        '，当前本机配置为其他编号；下次切到此账号时会自动写入。',
       tone: 'is-info',
     };
   }
@@ -226,9 +305,9 @@ export function summarizeAccountFingerprint(
 
   return {
     supported: true,
-    shortText: '指纹：沿用本机',
+    shortText: '指纹：沿用当前配置',
     detailText: appliedBefore
-      ? '自动切换已关闭。此账号曾写入过独立编号，当前本机配置已非此编号，切号时不会自动覆盖。'
+      ? '自动切换已关闭。此账号曾写入过独立编号，切号时不会自动覆盖当前配置。'
       : '自动切换已关闭，切号时不改动软件设备编号。',
     tone: 'is-muted',
   };

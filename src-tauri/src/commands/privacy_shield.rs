@@ -1806,7 +1806,8 @@ pub fn privacy_list_account_fingerprints(
     let codex_uses_default_home = home
         .as_ref()
         .is_some_and(|h| crate::modules::codex_account::get_codex_home() == h.join(".codex"));
-    Ok(crate::modules::privacy_fingerprint::list_profiles_at(&path)
+    Ok(crate::modules::privacy_fingerprint::try_list_profiles_at(&path)
+        .map_err(|e| e.to_string())?
         .into_iter()
         .map(|p| {
             let is_codex = crate::modules::privacy_fingerprint::normalize_fingerprint_target(
@@ -1908,10 +1909,13 @@ pub fn privacy_apply_account_fingerprint(
     let updated_files: Vec<String> = op
         .items
         .iter()
-        .filter(|i| {
-            i.apply_status == "applied"
-                || (i.apply_status == "skipped" && no_change_ids.contains(&i.target_id))
-        })
+        .filter(|i| i.apply_status == "applied")
+        .map(|i| i.file_path.clone())
+        .collect();
+    let no_change_files: Vec<String> = op
+        .items
+        .iter()
+        .filter(|i| i.apply_status == "skipped" && no_change_ids.contains(&i.target_id))
         .map(|i| i.file_path.clone())
         .collect();
     let backups_created: Vec<String> = op
@@ -1919,25 +1923,23 @@ pub fn privacy_apply_account_fingerprint(
         .iter()
         .filter_map(|i| i.backup_path.clone())
         .collect();
-    let skipped_targets: Vec<String> = op
+    let failed_items: Vec<_> = op
         .items
         .iter()
-        .filter(|i| {
-            i.apply_status == "failed"
-                || (i.apply_status == "skipped" && !no_change_ids.contains(&i.target_id))
-        })
+        .filter(|i| i.apply_status == "failed")
+        .collect();
+    let unexpected_skipped: Vec<String> = op
+        .items
+        .iter()
+        .filter(|i| i.apply_status == "skipped" && !no_change_ids.contains(&i.target_id))
         .map(|i| i.client.clone())
         .collect();
 
-    let newly_applied_count = op.items.iter().filter(|i| i.apply_status == "applied").count();
-    let matched_existing =
-        !updated_files.is_empty() && newly_applied_count == 0 && skipped_targets.is_empty();
-    if matched_existing {
-        let profiles_path =
-            app_dir.join(crate::modules::privacy_fingerprint::FINGERPRINT_PROFILES_FILE);
-        let norm_opt =
-            crate::modules::privacy_fingerprint::normalize_fingerprint_target(&plan.scope);
-        let matched = crate::modules::privacy_fingerprint::list_profiles_at(&profiles_path)
+    let profiles_path =
+        app_dir.join(crate::modules::privacy_fingerprint::FINGERPRINT_PROFILES_FILE);
+    let norm_opt = crate::modules::privacy_fingerprint::normalize_fingerprint_target(&plan.scope);
+    let live_status = match crate::modules::privacy_fingerprint::try_list_profiles_at(&profiles_path) {
+        Ok(list) => list
             .into_iter()
             .find(|p| {
                 p.account_key == key
@@ -1946,28 +1948,76 @@ pub fn privacy_apply_account_fingerprint(
                         && crate::modules::privacy_fingerprint::normalize_fingerprint_target(
                             &p.platform_id,
                         ) == norm_opt)
-            });
-        if let Some(p) = matched {
-            if p.applied_targets.is_empty() {
-                let _ = crate::modules::privacy_fingerprint::mark_profile_applied_at(
-                    &profiles_path,
-                    &p.account_key,
-                    &updated_files,
-                );
-            }
+            })
+            .map(|p| {
+                crate::modules::privacy_fingerprint::inspect_local_config_status(
+                    &p,
+                    &home,
+                    cfg_dir.as_deref(),
+                )
+            })
+            .unwrap_or(crate::modules::privacy_fingerprint::LocalConfigStatus::NotChecked),
+        Err(_) => crate::modules::privacy_fingerprint::LocalConfigStatus::Unreadable,
+    };
+
+    let (outcome, message) = if !failed_items.is_empty() {
+        let is_conflict = failed_items
+            .iter()
+            .any(|i| i.error.as_deref().unwrap_or("").contains("外部修改"));
+        (
+            if is_conflict {
+                crate::modules::privacy_fingerprint::ApplyOutcome::Conflict
+            } else {
+                crate::modules::privacy_fingerprint::ApplyOutcome::Failed
+            },
+            op.summary,
+        )
+    } else if !updated_files.is_empty() && unexpected_skipped.is_empty() {
+        if live_status == crate::modules::privacy_fingerprint::LocalConfigStatus::Matched {
+            (
+                crate::modules::privacy_fingerprint::ApplyOutcome::Written,
+                op.summary,
+            )
+        } else {
+            (
+                crate::modules::privacy_fingerprint::ApplyOutcome::Conflict,
+                "写入后复核本机配置发现内容不一致，请重新检查后再试。".to_string(),
+            )
+        }
+    } else if !no_change_files.is_empty() && unexpected_skipped.is_empty() {
+        if live_status == crate::modules::privacy_fingerprint::LocalConfigStatus::Matched {
+            (
+                crate::modules::privacy_fingerprint::ApplyOutcome::AlreadyMatched,
+                "本机设备编号配置已一致，无需重复写入。".to_string(),
+            )
+        } else {
+            (
+                crate::modules::privacy_fingerprint::ApplyOutcome::Conflict,
+                "预览后本机配置文件已发生变化，请重新检查后再试。".to_string(),
+            )
+        }
+    } else {
+        (
+            crate::modules::privacy_fingerprint::ApplyOutcome::Skipped,
+            op.summary,
+        )
+    };
+
+    let mut skipped_targets = unexpected_skipped;
+    for f in failed_items {
+        if !skipped_targets.contains(&f.client) {
+            skipped_targets.push(f.client.clone());
         }
     }
 
     Ok(crate::modules::privacy_fingerprint::ApplyFingerprintResult {
         account_key: key,
+        outcome,
+        local_config_status: live_status,
         updated_files,
         backups_created,
         skipped_targets,
-        message: if matched_existing {
-            "本机配置文件已使用该账号的独立设备编号，无需重复写入。".to_string()
-        } else {
-            op.summary
-        },
+        message,
     })
 }
 

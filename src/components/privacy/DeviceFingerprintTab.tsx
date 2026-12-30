@@ -1,4 +1,7 @@
-import { normalizeFingerprintPlatform as normalizeTargetPlatform } from '../../services/vault/vaultAccountPrivacySummary';
+import {
+  normalizeFingerprintPlatform as normalizeTargetPlatform,
+  type FingerprintLoadState,
+} from '../../services/vault/vaultAccountPrivacySummary';
 import { useMemo, useState } from 'react';
 import { Fingerprint, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -20,6 +23,7 @@ interface DeviceFingerprintTabProps {
   selectedAgent: PlatformId | 'all';
   report: PrivacyAuditReport | null;
   fingerprints: FingerprintProfileView[];
+  fingerprintLoadState?: FingerprintLoadState;
   accounts: VaultAccountItem[];
   highlightAccountId?: string | null;
   onFingerprintsUpdated: () => Promise<void>;
@@ -36,6 +40,7 @@ export function DeviceFingerprintTab({
   selectedAgent,
   report,
   fingerprints,
+  fingerprintLoadState,
   accounts,
   highlightAccountId = null,
   onFingerprintsUpdated,
@@ -99,9 +104,19 @@ export function DeviceFingerprintTab({
           row.account.id,
           [row.normPlatform],
         );
-        if (res.updatedFiles.length > 0 && res.skippedTargets.length === 0) {
+        const outcome = res.outcome ?? (
+          res.updatedFiles.length > 0 && res.skippedTargets.length === 0 ? 'written' : 'skipped'
+        );
+        if (outcome === 'written') {
           onNotice(
             `已重置「${row.account.label}」的软件设备编号并写入本机配置，重启对应软件后生效；可在「设置 → 备份与恢复」撤销。`,
+          );
+        } else if (outcome === 'already_matched') {
+          onNotice(`「${row.account.label}」的本机设备编号配置已一致，无需重复写入。`);
+        } else if (outcome === 'conflict') {
+          onNotice(
+            `已为「${row.account.label}」生成新编号，但复核本机配置时发现冲突或外部修改，请重新检查后重试。`,
+            true,
           );
         } else {
           onNotice(
@@ -166,6 +181,24 @@ export function DeviceFingerprintTab({
           <span className="ps-card-meta">只显示部分编号。重置后旧编号会被替换。</span>
         </div>
 
+        {(fingerprintLoadState?.status === 'error' || fingerprintLoadState?.status === 'stale') && (
+          <div className={`dt-notice${fingerprintLoadState.status === 'error' ? ' is-error' : ''}`} role="alert" style={{ margin: '10px 14px' }}>
+            <span>
+              {fingerprintLoadState.status === 'error'
+                ? `设备编号档案读取失败（已保留原文件，未覆盖任何记录）：${fingerprintLoadState.error || '未知错误'}`
+                : `设备编号档案最新读取失败，以下展示为上次加载的历史缓存：${fingerprintLoadState.error || '未知错误'}`}
+            </span>
+            <button
+              type="button"
+              className="dt-btn"
+              disabled={!tauriLive || busyKey !== null}
+              onClick={() => void onFingerprintsUpdated()}
+            >
+              重试读取
+            </button>
+          </div>
+        )}
+
         {supportedAccounts.length > 0 ? (
           <div className="ps-file-list">
             {supportedAccounts.map((row) => {
@@ -198,23 +231,44 @@ export function DeviceFingerprintTab({
                       <span className="dt-tag">{getPlatformLabel(account.platformId, t)}</span>
                       {isHighlighted && <span className="ps-badge is-info">当前定位</span>}
                       {account.active && <span className="ps-badge is-safe">当前使用中</span>}
-                      {profile?.matchesLocalConfig ? (
-                        <span
-                          className="ps-badge is-safe"
-                          title={profile.appliedTargets.join('、') || undefined}
-                        >
-                          当前本机已写入
-                        </span>
-                      ) : profile && profile.appliedTargets.length > 0 ? (
-                        <span
-                          className="ps-badge is-info"
-                          title={profile.appliedTargets.join('、')}
-                        >
-                          曾写入（当前本机为其他编号）
-                        </span>
-                      ) : profile ? (
-                        <span className="ps-badge is-muted">已生成未写入</span>
-                      ) : null}
+                      {(() => {
+                        if (!profile) return null;
+                        const status = profile.localConfigStatus ?? (profile.matchesLocalConfig ? 'matched' : 'not_checked');
+                        const title = profile.appliedTargets.join('、') || undefined;
+                        if (status === 'matched' && account.active) {
+                          return (
+                            <span className="ps-badge is-safe" title={title}>
+                              本机配置已确认
+                            </span>
+                          );
+                        }
+                        if (status === 'matched' && !account.active) {
+                          return (
+                            <span className="ps-badge is-warn" title={title}>
+                              本机当前为此编号（非当前账号）
+                            </span>
+                          );
+                        }
+                        if (status === 'unreadable' || status === 'invalid' || (status === 'not_checked' && account.active)) {
+                          return (
+                            <span className="ps-badge is-warn" title={title}>
+                              暂时无法确认
+                            </span>
+                          );
+                        }
+                        if ((status === 'mismatched' || status === 'missing') && account.active) {
+                          return (
+                            <span className="ps-badge is-warn" title={title}>
+                              与本机配置不一致
+                            </span>
+                          );
+                        }
+                        return (
+                          <span className="ps-badge is-info" title={title}>
+                            已分配设备编号
+                          </span>
+                        );
+                      })()}
                     </span>
 
                     {profile ? (

@@ -9,8 +9,10 @@
 //! - Optionally exports a Windows Sandbox (`.wsb`) launch config for true OS-level
 //!   fresh `MachineGuid` and virtual MAC isolation.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -50,6 +52,53 @@ pub struct SimulatedFingerprintProfile {
     pub last_applied_at: Option<i64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileReadError {
+    Io(String),
+    CorruptJson(String),
+}
+
+impl std::fmt::Display for ProfileReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(detail) => write!(
+                f,
+                "设备编号档案读取失败（已停止写入并保留原文件）：{detail}"
+            ),
+            Self::CorruptJson(detail) => write!(
+                f,
+                "设备编号档案 JSON 已损坏（已停止写入并保留原文件，请先核查或恢复备份）：{detail}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ProfileReadError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalConfigStatus {
+    Matched,
+    Mismatched,
+    Missing,
+    Unreadable,
+    Invalid,
+    Unsupported,
+    #[default]
+    NotChecked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyOutcome {
+    Written,
+    AlreadyMatched,
+    Skipped,
+    Blocked,
+    Failed,
+    Conflict,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FingerprintProfileView {
@@ -64,6 +113,8 @@ pub struct FingerprintProfileView {
     pub sqm_id_masked: String,
     pub applied_targets: Vec<String>,
     #[serde(default)]
+    pub local_config_status: LocalConfigStatus,
+    #[serde(default)]
     pub matches_local_config: bool,
     pub created_at: i64,
     pub updated_at: i64,
@@ -74,6 +125,9 @@ pub struct FingerprintProfileView {
 #[serde(rename_all = "camelCase")]
 pub struct ApplyFingerprintResult {
     pub account_key: String,
+    pub outcome: ApplyOutcome,
+    #[serde(default)]
+    pub local_config_status: LocalConfigStatus,
     pub updated_files: Vec<String>,
     pub backups_created: Vec<String>,
     pub skipped_targets: Vec<String>,
@@ -129,6 +183,7 @@ impl SimulatedFingerprintProfile {
             dev_device_id_masked: mask_id(&self.dev_device_id),
             sqm_id_masked: mask_id(&self.sqm_id),
             applied_targets: self.applied_targets.clone(),
+            local_config_status: LocalConfigStatus::NotChecked,
             matches_local_config: false,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -142,8 +197,75 @@ impl SimulatedFingerprintProfile {
         config_dir: Option<&Path>,
     ) -> FingerprintProfileView {
         let mut view = self.to_view();
-        view.matches_local_config = profile_matches_local_config(self, home, config_dir);
+        let status = inspect_local_config_status(self, home, config_dir);
+        view.local_config_status = status;
+        view.matches_local_config = status == LocalConfigStatus::Matched;
         view
+    }
+}
+
+pub fn inspect_local_config_status(
+    profile: &SimulatedFingerprintProfile,
+    home: &Path,
+    config_dir: Option<&Path>,
+) -> LocalConfigStatus {
+    let Some(norm) = normalize_fingerprint_target(&profile.platform_id) else {
+        return LocalConfigStatus::Unsupported;
+    };
+    let target_path = if norm == "codex" {
+        home.join(".codex").join("installation_id")
+    } else {
+        let Some(folder) = IDE_TARGETS
+            .iter()
+            .find(|(id, _)| *id == norm)
+            .map(|(_, f)| *f)
+        else {
+            return LocalConfigStatus::Unsupported;
+        };
+        let Some(cfg_root) = config_dir else {
+            return LocalConfigStatus::NotChecked;
+        };
+        cfg_root
+            .join(folder)
+            .join("User")
+            .join("globalStorage")
+            .join("storage.json")
+    };
+    if !target_path.exists() {
+        return LocalConfigStatus::Missing;
+    }
+    let raw = match fs::read_to_string(&target_path) {
+        Ok(content) => content,
+        Err(_) => return LocalConfigStatus::Unreadable,
+    };
+    if norm == "codex" {
+        let expected = profile.installation_id.trim();
+        if expected.is_empty() {
+            return LocalConfigStatus::Invalid;
+        }
+        return if raw.trim() == expected {
+            LocalConfigStatus::Matched
+        } else {
+            LocalConfigStatus::Mismatched
+        };
+    }
+    let Ok(json_val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return LocalConfigStatus::Invalid;
+    };
+    let Some(obj) = json_val.as_object() else {
+        return LocalConfigStatus::Invalid;
+    };
+    let matches = obj.get("telemetry.machineId").and_then(|v| v.as_str())
+        == Some(profile.machine_id.as_str())
+        && obj.get("telemetry.devDeviceId").and_then(|v| v.as_str())
+            == Some(profile.dev_device_id.as_str())
+        && obj.get("telemetry.sqmId").and_then(|v| v.as_str()) == Some(profile.sqm_id.as_str())
+        && obj.get("telemetry.macMachineId").and_then(|v| v.as_str())
+            == Some(profile.mac_machine_id.as_str());
+    if matches {
+        LocalConfigStatus::Matched
+    } else {
+        LocalConfigStatus::Mismatched
     }
 }
 
@@ -152,31 +274,7 @@ pub fn profile_matches_local_config(
     home: &Path,
     config_dir: Option<&Path>,
 ) -> bool {
-    let Some(norm) = normalize_fingerprint_target(&profile.platform_id) else {
-        return false;
-    };
-    let Ok((_, target_path)) = resolve_fingerprint_target_path(norm, home, config_dir) else {
-        return false;
-    };
-    let Ok(raw) = fs::read_to_string(&target_path) else {
-        return false;
-    };
-    if norm == "codex" {
-        let expected = profile.installation_id.trim();
-        return !expected.is_empty() && raw.trim() == expected;
-    }
-    let Ok(json_val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return false;
-    };
-    let Some(obj) = json_val.as_object() else {
-        return false;
-    };
-    obj.get("telemetry.machineId").and_then(|v| v.as_str()) == Some(profile.machine_id.as_str())
-        && obj.get("telemetry.devDeviceId").and_then(|v| v.as_str())
-            == Some(profile.dev_device_id.as_str())
-        && obj.get("telemetry.sqmId").and_then(|v| v.as_str()) == Some(profile.sqm_id.as_str())
-        && obj.get("telemetry.macMachineId").and_then(|v| v.as_str())
-            == Some(profile.mac_machine_id.as_str())
+    inspect_local_config_status(profile, home, config_dir) == LocalConfigStatus::Matched
 }
 
 fn fresh_hex_64() -> String {
@@ -223,11 +321,20 @@ pub fn generate_fresh_profile(
     }
 }
 
-pub fn list_profiles_at(path: &Path) -> Vec<SimulatedFingerprintProfile> {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
+pub fn try_list_profiles_at(
+    path: &Path,
+) -> Result<Vec<SimulatedFingerprintProfile>, ProfileReadError> {
+    let raw = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(ProfileReadError::Io(err.to_string())),
     };
-    serde_json::from_str::<Vec<SimulatedFingerprintProfile>>(&raw).unwrap_or_default()
+    serde_json::from_str::<Vec<SimulatedFingerprintProfile>>(&raw)
+        .map_err(|err| ProfileReadError::CorruptJson(err.to_string()))
+}
+
+pub fn list_profiles_at(path: &Path) -> Vec<SimulatedFingerprintProfile> {
+    try_list_profiles_at(path).unwrap_or_default()
 }
 
 pub fn normalize_fingerprint_target(raw: &str) -> Option<&'static str> {
@@ -236,7 +343,8 @@ pub fn normalize_fingerprint_target(raw: &str) -> Option<&'static str> {
         "vscode" | "code" => Some("vscode"),
         "cursor" => Some("cursor"),
         "windsurf" => Some("windsurf"),
-        "antigravity" | "antigravity_ide" => Some("antigravity"),
+        // antigravity_ide has a separate directory and is not aliased until independently verified.
+        "antigravity" => Some("antigravity"),
         "kiro" => Some("kiro"),
         "trae" | "trae_cn" | "trae_solo" | "trae_solo_cn" => Some("trae"),
         _ => None,
@@ -349,6 +457,45 @@ pub fn compute_fingerprint_file_bytes(
     Ok((encoded, diff, preserved))
 }
 
+fn profile_archive_lock_key(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        if let Ok(canon_parent) = fs::canonicalize(parent) {
+            return canon_parent.join(name);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn with_profiles_lock<T>(path: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    static PROFILE_ARCHIVE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
+        OnceLock::new();
+    let key = profile_archive_lock_key(path);
+    let file_mutex = {
+        let map_mutex = PROFILE_ARCHIVE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut map = map_mutex
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    };
+    let _guard = file_mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    f()
+}
+
+pub fn read_profiles_archive_sha256(path: &Path) -> Result<Option<String>, ProfileReadError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(sha256_hex(&bytes))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(ProfileReadError::Io(err.to_string())),
+    }
+}
+
 pub fn save_profiles_at(path: &Path, profiles: &[SimulatedFingerprintProfile]) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(profiles)
         .map_err(|e| format!("Failed to serialize fingerprint profiles: {e}"))?;
@@ -361,15 +508,41 @@ pub fn upsert_generated_profile_at(
     account_id: &str,
     account_label: &str,
 ) -> Result<SimulatedFingerprintProfile, String> {
-    let mut list = list_profiles_at(path);
-    let fresh = generate_fresh_profile(platform_id, account_id, account_label);
-    if let Some(pos) = list.iter().position(|p| p.account_key == fresh.account_key) {
-        list[pos] = fresh.clone();
-    } else {
-        list.push(fresh.clone());
-    }
-    save_profiles_at(path, &list)?;
-    Ok(fresh)
+    with_profiles_lock(path, || {
+        let mut list = try_list_profiles_at(path).map_err(|e| e.to_string())?;
+        let fresh = generate_fresh_profile(platform_id, account_id, account_label);
+        if let Some(pos) = list.iter().position(|p| p.account_key == fresh.account_key) {
+            list[pos] = fresh.clone();
+        } else {
+            list.push(fresh.clone());
+        }
+        save_profiles_at(path, &list)?;
+        Ok(fresh)
+    })
+}
+
+pub fn upsert_generated_profile_checked_at(
+    path: &Path,
+    platform_id: &str,
+    account_id: &str,
+    account_label: &str,
+    expected_before_sha256: Option<&str>,
+) -> Result<SimulatedFingerprintProfile, String> {
+    with_profiles_lock(path, || {
+        let live_sha = read_profiles_archive_sha256(path).map_err(|e| e.to_string())?;
+        if live_sha.as_deref() != expected_before_sha256 {
+            return Err("检测到设备编号档案在读取后被外部修改，已中止写入以避免覆盖。".to_string());
+        }
+        let mut list = try_list_profiles_at(path).map_err(|e| e.to_string())?;
+        let fresh = generate_fresh_profile(platform_id, account_id, account_label);
+        if let Some(pos) = list.iter().position(|p| p.account_key == fresh.account_key) {
+            list[pos] = fresh.clone();
+        } else {
+            list.push(fresh.clone());
+        }
+        save_profiles_at(path, &list)?;
+        Ok(fresh)
+    })
 }
 
 pub fn mark_profile_applied_at(
@@ -377,15 +550,49 @@ pub fn mark_profile_applied_at(
     account_key: &str,
     applied_targets: &[String],
 ) -> Result<(), String> {
-    let mut list = list_profiles_at(path);
-    let now = Utc::now().timestamp();
-    if let Some(item) = list.iter_mut().find(|p| p.account_key == account_key) {
-        item.applied_targets = applied_targets.to_vec();
-        item.last_applied_at = Some(now);
-        item.updated_at = now;
-        save_profiles_at(path, &list)?;
-    }
-    Ok(())
+    with_profiles_lock(path, || {
+        let mut list = try_list_profiles_at(path).map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp();
+        if let Some(item) = list.iter_mut().find(|p| p.account_key == account_key) {
+            item.applied_targets = applied_targets.to_vec();
+            item.last_applied_at = Some(now);
+            item.updated_at = now;
+            save_profiles_at(path, &list)?;
+        }
+        Ok(())
+    })
+}
+
+/// Explicit user-initiated recovery helper for a corrupted fingerprint archive.
+/// Copies the raw corrupted bytes to a uniquely named quarantine file in the same
+/// directory, verifies byte-for-byte identity, then resets the active archive to `[]`.
+pub fn quarantine_corrupt_profiles_archive_at(path: &Path) -> Result<PathBuf, String> {
+    with_profiles_lock(path, || {
+        match try_list_profiles_at(path) {
+            Ok(_) => return Err("当前设备编号档案格式正常，无需隔离恢复。".to_string()),
+            Err(ProfileReadError::Io(detail)) => {
+                return Err(format!("设备编号档案无法读取，已中止隔离恢复：{detail}"))
+            }
+            Err(ProfileReadError::CorruptJson(_)) => {}
+        }
+        let raw_bytes = fs::read(path)
+            .map_err(|e| format!("读取损坏档案失败，已中止恢复：{e}"))?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| "无法定位档案所在目录，已中止恢复。".to_string())?;
+        let ts = Utc::now().format("%Y%m%d%H%M%S");
+        let short_id = Uuid::new_v4().simple().to_string();
+        let quarantine_name = format!("fingerprint_profiles.corrupt-{ts}-{}.json", &short_id[..8]);
+        let quarantine_path = parent.join(quarantine_name);
+        atomic_write_bytes_no_bak(&quarantine_path, &raw_bytes)?;
+        let verified_bytes = fs::read(&quarantine_path)
+            .map_err(|e| format!("校验隔离备份失败，已保留原文件：{e}"))?;
+        if verified_bytes != raw_bytes {
+            return Err("隔离备份内容核验不一致，已中止清空原档案。".to_string());
+        }
+        atomic_write_bytes_no_bak(path, b"[]")?;
+        Ok(quarantine_path)
+    })
 }
 
 fn backup_file_for_rollback(path: &Path) -> Result<Option<String>, String> {
@@ -471,9 +678,19 @@ pub fn apply_profile_to_clients(
             updated_files.len()
         )
     };
+    let local_config_status = inspect_local_config_status(profile, home, config_dir);
+    let outcome = if updated_files.is_empty() {
+        ApplyOutcome::Skipped
+    } else if local_config_status == LocalConfigStatus::Matched || skipped_targets.is_empty() {
+        ApplyOutcome::Written
+    } else {
+        ApplyOutcome::Conflict
+    };
 
     Ok(ApplyFingerprintResult {
         account_key: profile.account_key.clone(),
+        outcome,
+        local_config_status,
         updated_files,
         backups_created,
         skipped_targets,
@@ -712,7 +929,186 @@ mod tests {
         .expect("write full");
         assert!(agy_profile.to_view_with_local_match(home_dir.path(), Some(cfg_dir.path())).matches_local_config);
 
-        // to_view() without paths stays false
+        // to_view() without paths stays not_checked / false
+        assert_eq!(agy_profile.to_view().local_config_status, LocalConfigStatus::NotChecked);
         assert!(!agy_profile.to_view().matches_local_config);
+    }
+
+    #[test]
+    fn corrupt_profile_archive_refuses_overwrite_and_preserves_bytes() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join(FINGERPRINT_PROFILES_FILE);
+        let corrupt = r#"[{"accountKey":"codex:old", broken json"#;
+        fs::write(&path, corrupt).expect("write corrupt");
+
+        let read_err = try_list_profiles_at(&path).expect_err("must reject corrupt json");
+        assert!(matches!(read_err, ProfileReadError::CorruptJson(_)));
+
+        let upsert_err = upsert_generated_profile_at(&path, "codex", "new", "New User")
+            .expect_err("must not overwrite corrupt archive");
+        assert!(upsert_err.contains("已损坏"));
+        assert_eq!(fs::read_to_string(&path).expect("read back"), corrupt);
+
+        let mark_err = mark_profile_applied_at(&path, "codex:old", &["/x".to_string()])
+            .expect_err("must not overwrite corrupt archive on mark");
+        assert!(mark_err.contains("已损坏"));
+        assert_eq!(fs::read_to_string(&path).expect("read back"), corrupt);
+    }
+
+    #[test]
+    fn missing_profile_archive_allows_initial_creation() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join(FINGERPRINT_PROFILES_FILE);
+        assert!(try_list_profiles_at(&path).expect("missing is ok").is_empty());
+        upsert_generated_profile_at(&path, "codex", "first", "First").expect("init ok");
+        assert_eq!(try_list_profiles_at(&path).expect("read back").len(), 1);
+    }
+
+    #[test]
+    fn inspect_local_config_status_distinguishes_all_states() {
+        let home_dir = tempdir().expect("home");
+        let cfg_dir = tempdir().expect("cfg");
+        let codex_dir = home_dir.path().join(".codex");
+        fs::create_dir_all(&codex_dir).expect("codex dir");
+        let install_file = codex_dir.join("installation_id");
+
+        let codex = generate_fresh_profile("codex", "c1", "Codex");
+        assert_eq!(
+            inspect_local_config_status(&codex, home_dir.path(), Some(cfg_dir.path())),
+            LocalConfigStatus::Missing
+        );
+        fs::write(&install_file, "different").expect("write mismatch");
+        assert_eq!(
+            inspect_local_config_status(&codex, home_dir.path(), Some(cfg_dir.path())),
+            LocalConfigStatus::Mismatched
+        );
+        fs::write(&install_file, &codex.installation_id).expect("write match");
+        assert_eq!(
+            inspect_local_config_status(&codex, home_dir.path(), Some(cfg_dir.path())),
+            LocalConfigStatus::Matched
+        );
+
+        let mut empty_id = codex.clone();
+        empty_id.installation_id = "   ".to_string();
+        assert_eq!(
+            inspect_local_config_status(&empty_id, home_dir.path(), Some(cfg_dir.path())),
+            LocalConfigStatus::Invalid
+        );
+
+        let agy = generate_fresh_profile("antigravity", "a1", "Agy");
+        assert_eq!(
+            inspect_local_config_status(&agy, home_dir.path(), None),
+            LocalConfigStatus::NotChecked
+        );
+        let agy_storage = cfg_dir
+            .path()
+            .join("Antigravity")
+            .join("User")
+            .join("globalStorage")
+            .join("storage.json");
+        fs::create_dir_all(agy_storage.parent().unwrap()).expect("agy dir");
+        fs::write(&agy_storage, "not-json").expect("write invalid json");
+        assert_eq!(
+            inspect_local_config_status(&agy, home_dir.path(), Some(cfg_dir.path())),
+            LocalConfigStatus::Invalid
+        );
+
+        let unsupported = generate_fresh_profile("claude_manager", "cl1", "Claude");
+        assert_eq!(
+            inspect_local_config_status(&unsupported, home_dir.path(), Some(cfg_dir.path())),
+            LocalConfigStatus::Unsupported
+        );
+    }
+
+    #[test]
+    fn antigravity_ide_is_not_aliased_to_classic_antigravity() {
+        assert_eq!(normalize_fingerprint_target("antigravity"), Some("antigravity"));
+        assert_eq!(normalize_fingerprint_target("antigravity_ide"), None);
+        let ide_profile = generate_fresh_profile("antigravity_ide", "a1", "Agy IDE");
+        let home_dir = tempdir().expect("home");
+        let cfg_dir = tempdir().expect("cfg");
+        assert_eq!(
+            inspect_local_config_status(&ide_profile, home_dir.path(), Some(cfg_dir.path())),
+            LocalConfigStatus::Unsupported
+        );
+    }
+
+    #[test]
+    fn concurrent_upserts_preserve_all_profiles() {
+        let dir = tempdir().expect("tempdir");
+        let path = Arc::new(dir.path().join(FINGERPRINT_PROFILES_FILE));
+        let mut handles = Vec::new();
+        for idx in 0..8 {
+            let p = Arc::clone(&path);
+            handles.push(std::thread::spawn(move || {
+                upsert_generated_profile_at(
+                    &p,
+                    "codex",
+                    &format!("acc-{idx}"),
+                    &format!("Account {idx}"),
+                )
+                .expect("concurrent upsert should succeed");
+            }));
+        }
+        for h in handles {
+            h.join().expect("thread join");
+        }
+        let saved = try_list_profiles_at(&path).expect("saved archive must parse cleanly");
+        assert_eq!(saved.len(), 8);
+        for idx in 0..8 {
+            let key = format!("codex:acc-{idx}");
+            assert!(
+                saved.iter().any(|p| p.account_key == key),
+                "missing concurrent profile {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn external_modification_conflict_aborts_write_and_preserves_external_edit() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join(FINGERPRINT_PROFILES_FILE);
+        upsert_generated_profile_at(&path, "codex", "a", "Account A").expect("seed A");
+        let snapshot_sha = read_profiles_archive_sha256(&path)
+            .expect("read sha")
+            .expect("file exists");
+
+        // Simulate external modification adding Account B
+        upsert_generated_profile_at(&path, "cursor", "b", "Account B").expect("external B");
+
+        let err = upsert_generated_profile_checked_at(
+            &path,
+            "codex",
+            "c",
+            "Account C",
+            Some(snapshot_sha.as_str()),
+        )
+        .expect_err("stale hash must abort write");
+        assert!(err.contains("外部修改"));
+
+        let saved = try_list_profiles_at(&path).expect("archive valid");
+        assert_eq!(saved.len(), 2);
+        assert!(saved.iter().any(|p| p.account_key == "codex:a"));
+        assert!(saved.iter().any(|p| p.account_key == "cursor:b"));
+        assert!(!saved.iter().any(|p| p.account_key == "codex:c"));
+    }
+
+    #[test]
+    fn corrupt_archive_quarantine_preserves_raw_bytes_and_recovers() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join(FINGERPRINT_PROFILES_FILE);
+        let corrupt = b"[{\"accountKey\":\"codex:lost\", INVALID";
+        fs::write(&path, corrupt).expect("write corrupt");
+
+        assert!(upsert_generated_profile_at(&path, "codex", "x", "X").is_err());
+
+        let quarantine_path =
+            quarantine_corrupt_profiles_archive_at(&path).expect("quarantine succeeds");
+        assert!(quarantine_path.exists());
+        assert_eq!(fs::read(&quarantine_path).expect("read quarantine"), corrupt);
+        assert_eq!(try_list_profiles_at(&path).expect("recovered empty").len(), 0);
+
+        upsert_generated_profile_at(&path, "codex", "fresh", "Fresh").expect("upsert after recovery");
+        assert_eq!(try_list_profiles_at(&path).expect("read back").len(), 1);
     }
 }
