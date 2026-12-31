@@ -24,7 +24,12 @@ const baseSpec: McpServerSpec = {
   transport: 'stdio',
   command: 'npx',
   args: ['-y', 'demo-mcp'],
+  cwd: null,
   env: { API_KEY: 'sk-SYNTHETIC', Z_KEY: 'z' },
+  bearerTokenEnvVar: null,
+  url: null,
+  headers: {},
+  disabled: false,
 };
 
 test('fingerprintMcpSpec ignores secret env values and sorts keys deterministically', () => {
@@ -59,7 +64,7 @@ test('saveSnapshot and loadSnapshots persist at most 10 unique snapshots and tol
   const loaded = loadSnapshots();
   assert.equal(loaded.length, 10);
   assert.equal(loaded[0].id, 'snap-11');
-  assert.equal(loaded.at(-1)?.id, 'snap-2');
+  assert.equal(loaded[loaded.length - 1]?.id, 'snap-2');
 });
 
 test('detectPostSnapshotModifications and verifyWrittenReadback validate real content fingerprints', () => {
@@ -70,7 +75,7 @@ test('detectPostSnapshotModifications and verifyWrittenReadback validate real co
     label: 'test',
     items: [
       { kind: 'mcp', entryId: 'srv-1', targetId: 'codex', targetLabel: 'Codex', existedBefore: false, postWriteFingerprint: fp },
-      { kind: 'skill', entryId: 'sk-1', targetId: 'claude', targetLabel: 'Claude', existedBefore: false, postWriteFingerprint: 'hash-v1' },
+      { kind: 'skills', entryId: 'sk-1', targetId: 'claude', targetLabel: 'Claude', existedBefore: false, postWriteFingerprint: 'hash-v1' },
     ],
   };
 
@@ -106,11 +111,11 @@ test('detectPostSnapshotModifications and verifyWrittenReadback validate real co
     false,
   );
   assert.equal(
-    verifyWrittenReadback({ kind: 'skill', targetId: 'claude', sourceSkillHash: 'hash-v1', readbackRow: changedSkillRow }),
+    verifyWrittenReadback({ kind: 'skills', targetId: 'claude', sourceSkillHash: 'hash-v1', readbackRow: changedSkillRow }),
     false,
   );
   assert.equal(
-    verifyWrittenReadback({ kind: 'skill', targetId: 'claude', sourceSkillHash: 'hash-v2', readbackRow: changedSkillRow }),
+    verifyWrittenReadback({ kind: 'skills', targetId: 'claude', sourceSkillHash: 'hash-v2', readbackRow: changedSkillRow }),
     true,
   );
 });

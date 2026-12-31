@@ -146,7 +146,13 @@ test('proxyRuntimeRows merges identical channels and preserves entry failure sta
 
   const withFailedEntry = {
     ...unified,
-    desktopEntry: { state: 'failed' as const, port: 7891 },
+    desktopEntry: {
+      state: 'failed' as const,
+      port: 7891,
+      requestCount: 0,
+      lastRequestState: 'failed' as const,
+      lastError: 'bind failed',
+    },
   };
   assert.equal(proxyRuntimeRows(withFailedEntry, true)[0].state, 'entry_failed');
   assert.equal(proxyRuntimeChanges(withFailedEntry, unified).length > 0, true);

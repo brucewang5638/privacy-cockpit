@@ -7,7 +7,7 @@ import ts from 'typescript';
 import { loadHookModule } from '../../tests/helpers/reactHookHarness';
 
 function loadStoreModuleWithEnv(file: URL, imports: Record<string, unknown>, globals: Record<string, unknown> = {}) {
-  const source = readFileSync(file, 'utf8').replaceAll('import.meta.env', '({ VITE_COCKPIT_TOOLS_PROFILE: "" })');
+  const source = readFileSync(file, 'utf8').split('import.meta.env').join('({ VITE_COCKPIT_TOOLS_PROFILE: "" })');
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;

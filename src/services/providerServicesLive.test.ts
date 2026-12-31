@@ -100,7 +100,7 @@ test('claudeService normalizes login start payloads, storage bytes, and JSON imp
   await assert.rejects(() => mod.exports.importClaudeFromJson('[]'), /INVALID_JSON_ENTRY/);
 
   await mod.exports.updateClaudeAccountNote('acc-1', '   ');
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), {
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[calls.length - 1])), {
     cmd: 'update_claude_account_note',
     args: { accountId: 'acc-1', note: null },
   });

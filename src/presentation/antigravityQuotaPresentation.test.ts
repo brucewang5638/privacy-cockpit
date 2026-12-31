@@ -8,10 +8,11 @@ import {
 } from './platformAccountPresentation';
 import { buildAccountTierCounts, buildAccountTierFilterOptions } from '../utils/accountFilters';
 
-const t = (key: string, options?: { defaultValue?: string }) => {
+const t = ((key: string, options?: string | Record<string, unknown>) => {
   if (key === 'common.unknown') return '未知';
-  return options?.defaultValue ?? key;
-};
+  if (typeof options === 'string') return options;
+  return typeof options?.defaultValue === 'string' ? options.defaultValue : key;
+}) as Parameters<typeof buildAntigravityAccountPresentation>[2];
 
 const futureReset = '2030-01-01T00:00:00Z';
 

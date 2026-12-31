@@ -109,8 +109,11 @@ test('model capabilities and per-key config resolution isolate catalogs without 
     modelContextWindows: { 'm-a': 128000, 'm-b': 200000 },
     modelCapabilities: { 'm-a': { supportsVision: true }, 'm-b': { supportsAudio: true } },
     visionRoutingModel: 'm-b',
+    supportsWebsockets: false,
+    createdAt: 1,
+    updatedAt: 1,
     apiKeys: [
-      { id: 'k1', name: 'Key 1', apiKey: 'sk-key-1', modelCatalog: ['m-a'], visionRoutingModel: null },
+      { id: 'k1', name: 'Key 1', apiKey: 'sk-key-1', modelCatalog: ['m-a'], visionRoutingModel: null, createdAt: 1, updatedAt: 1 },
     ],
   };
   assert.equal(resolveCodexAutofillKeyId(provider.apiKeys, 'missing', false), 'k1');
