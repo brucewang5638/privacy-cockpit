@@ -769,7 +769,10 @@ function Get-AppxPackageManifest {{ [xml]'{xml}' }}"#,
             let output = codex_launch_powershell_output(&format!("{fixture}\n{probe}")).unwrap();
             let launch = parse_codex_registered_launch(&output).unwrap().unwrap();
             assert_eq!(launch.app_id, "App");
-            assert_eq!(Path::new(&launch.executable), exe);
+            assert_eq!(
+                std::fs::canonicalize(&launch.executable).unwrap(),
+                std::fs::canonicalize(&exe).unwrap(),
+            );
         }
     }
 

@@ -233,11 +233,20 @@ mod tests {
     #[test]
     fn sqlite_verbatim_head_matches_compressed_rollout() {
         let temp = tempfile::tempdir().unwrap();
-        let compressed = temp.path().join("rollout-current.jsonl.zst");
+        // Expand any Windows 8.3 short alias in %TEMP% (e.g., RUNNER~1) while
+        // keeping an ordinary drive-letter path to compare against \\?\C:\...
+        let canonical_root = temp.path().canonicalize().unwrap();
+        let canonical_str = canonical_root.to_string_lossy();
+        let plain_root = PathBuf::from(
+            canonical_str
+                .strip_prefix(r"\\?\")
+                .unwrap_or(&canonical_str),
+        );
+        let compressed = plain_root.join("rollout-current.jsonl.zst");
         File::create(&compressed).unwrap();
         // The database can reference the canonical plain path after compression.
         let stored = compressed.canonicalize().unwrap().with_extension("");
-        let db = rusqlite::Connection::open(temp.path().join("state_5.sqlite")).unwrap();
+        let db = rusqlite::Connection::open(plain_root.join("state_5.sqlite")).unwrap();
         db.execute("CREATE TABLE threads (id TEXT, rollout_path TEXT)", [])
             .unwrap();
         db.execute(
@@ -247,7 +256,7 @@ mod tests {
         .unwrap();
         drop(db);
 
-        let heads = current_heads(temp.path()).unwrap();
+        let heads = current_heads(&plain_root).unwrap();
         assert!(same_storage_path(&heads["shared"], &compressed));
     }
 

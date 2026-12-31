@@ -315,7 +315,11 @@ fn watch(home: &Path, proxy: Option<Proxy>, lifetime: Duration) {
             }
             match restore(&path, proxy.as_ref()) {
                 Ok(()) => {
-                    if let Some(stamp) = stamp {
+                    let updated_stamp = fs::metadata(&path)
+                        .ok()
+                        .and_then(|m| Some((m.modified().ok()?, m.len())))
+                        .or(stamp);
+                    if let Some(stamp) = updated_stamp {
                         stamps.insert(path, stamp);
                     }
                 }
