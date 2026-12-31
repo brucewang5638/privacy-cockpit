@@ -266,22 +266,27 @@ fn patch(doc: &mut Value, proxy: Option<&Proxy>) -> bool {
     true
 }
 
-fn restore(path: &Path, proxy: Option<&Proxy>) -> io::Result<()> {
-    let original = fs::read(path)?;
-    let Ok(mut doc) = serde_json::from_slice::<Value>(&original) else {
-        return Ok(());
+fn restore(path: &Path, original: &[u8], proxy: Option<&Proxy>) -> io::Result<Option<Vec<u8>>> {
+    let Ok(mut doc) = serde_json::from_slice::<Value>(original) else {
+        return Ok(None);
     };
     if !patch(&mut doc, proxy) {
-        return Ok(());
+        return Ok(None);
     }
+    let updated = serde_json::to_vec_pretty(&doc)?;
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-    serde_json::to_writer_pretty(&mut temp, &doc)?;
+    io::Write::write_all(&mut temp, &updated)?;
     // A concurrent package refresh may have changed the command or other fields.
     if fs::read(path)? == original {
         temp.persist(path).map_err(|e| e.error)?;
         log_info("[Codex CUA Proxy] Updated plugin proxy settings");
+        return Ok(Some(updated));
     }
-    Ok(())
+    Ok(None)
+}
+
+fn content_digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
 }
 
 // Serialize only scans for the same profile. A new launch supersedes its previous watcher.
@@ -297,7 +302,9 @@ fn watch(home: &Path, proxy: Option<Proxy>, lifetime: Duration) {
         active.entry(key).or_default().clone()
     };
     let mut warned = false;
-    let mut stamps = HashMap::new();
+    // Key cache by content digest rather than (mtime, len) so same-tick,
+    // same-length atomic replacements are always detected.
+    let mut digests = HashMap::<PathBuf, [u8; 32]>::new();
     let mut scan = move || {
         let Ok(versions) = fs::read_dir(&root) else {
             return;
@@ -307,21 +314,33 @@ fn watch(home: &Path, proxy: Option<Proxy>, lifetime: Duration) {
                 continue;
             }
             let path = version.path().join(".mcp.json");
-            let stamp = fs::metadata(&path)
-                .ok()
-                .and_then(|m| Some((m.modified().ok()?, m.len())));
-            if stamp.is_some() && stamps.get(&path) == stamp.as_ref() {
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    digests.remove(&path);
+                    continue;
+                }
+                Err(e) => {
+                    if !warned {
+                        log_warn(&format!(
+                            "[Codex CUA Proxy] Cannot read plugin ({:?})",
+                            e.kind()
+                        ));
+                        warned = true;
+                    }
+                    continue;
+                }
+            };
+            let digest = content_digest(&bytes);
+            if digests.get(&path) == Some(&digest) {
                 continue;
             }
-            match restore(&path, proxy.as_ref()) {
-                Ok(()) => {
-                    let updated_stamp = fs::metadata(&path)
-                        .ok()
-                        .and_then(|m| Some((m.modified().ok()?, m.len())))
-                        .or(stamp);
-                    if let Some(stamp) = updated_stamp {
-                        stamps.insert(path, stamp);
-                    }
+            match restore(&path, &bytes, proxy.as_ref()) {
+                Ok(Some(written)) => {
+                    digests.insert(path, content_digest(&written));
+                }
+                Ok(None) => {
+                    digests.insert(path, digest);
                 }
                 Err(e) if !warned && e.kind() != io::ErrorKind::NotFound => {
                     log_warn(&format!(
@@ -575,5 +594,48 @@ mod tests {
         fs::write(&paths[0], original).unwrap();
         thread::sleep(Duration::from_millis(320));
         assert_eq!(fs::read(&paths[0]).unwrap(), original);
+    }
+
+    #[test]
+    fn restores_atomic_rewrite_with_identical_mtime_and_length() {
+        let home = tempfile::tempdir().unwrap();
+        let original = br#"{"mcpServers":{"cua_repl":{}}}"#;
+        let dir = home.path().join(CACHE).join("v1");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".mcp.json");
+        fs::write(&path, original).unwrap();
+
+        watch(home.path(), Some(proxy(HTTP)), Duration::from_secs(5));
+        let patched_meta = fs::metadata(&path).unwrap();
+        let patched_len = patched_meta.len() as usize;
+        let patched_mtime = patched_meta.modified().unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains(HTTP));
+
+        // Craft an unpatched payload with the exact same byte length and mtime.
+        assert!(patched_len >= original.len());
+        let mut same_len_payload = original.to_vec();
+        same_len_payload.resize(patched_len, b' ');
+        let temp = tempfile::NamedTempFile::new_in(&dir).unwrap();
+        fs::write(temp.path(), &same_len_payload).unwrap();
+        temp.as_file().set_modified(patched_mtime).unwrap();
+        temp.persist(&path).unwrap();
+        let replaced_meta = fs::metadata(&path).unwrap();
+        assert_eq!(replaced_meta.len(), patched_meta.len());
+        assert_eq!(replaced_meta.modified().unwrap(), patched_mtime);
+
+        let start = Instant::now();
+        while !fs::read_to_string(&path).unwrap().contains(HTTP) {
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "watcher missed same-mtime same-length atomic replacement"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        watch(home.path(), None, Duration::ZERO);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+            serde_json::from_slice::<Value>(original).unwrap()
+        );
     }
 }

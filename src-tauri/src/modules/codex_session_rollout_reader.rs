@@ -124,10 +124,14 @@ pub(super) fn current_heads(root: &Path) -> Result<HashMap<String, PathBuf>, Str
 
 pub(super) fn same_storage_path(left: &Path, right: &Path) -> bool {
     let plain = |path: &Path| {
-        if is_compressed(path) {
+        #[cfg(windows)]
+        let path = expand_windows_short_path(path);
+        #[cfg(not(windows))]
+        let path = path.to_path_buf();
+        if is_compressed(&path) {
             path.with_extension("")
         } else {
-            path.to_path_buf()
+            path
         }
     };
     let (left, right) = (plain(left), plain(right));
@@ -139,6 +143,73 @@ pub(super) fn same_storage_path(left: &Path, right: &Path) -> bool {
     {
         left == right
     }
+}
+
+#[cfg(windows)]
+fn win32_long_path(candidate: &Path) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetLongPathNameW;
+
+    let mut wide: Vec<u16> = candidate.as_os_str().encode_wide().collect();
+    if wide.is_empty() || wide.contains(&0) {
+        return None;
+    }
+    wide.push(0);
+    // GetLongPathNameW expands 8.3 short aliases without resolving symlinks or
+    // folding case on non-existent suffixes.
+    let needed = unsafe { GetLongPathNameW(PCWSTR(wide.as_ptr()), None) };
+    if needed == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; needed as usize];
+    let written = unsafe { GetLongPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf)) };
+    if written == 0 || written as usize >= buf.len() {
+        return None;
+    }
+    Some(PathBuf::from(OsString::from_wide(&buf[..written as usize])))
+}
+
+#[cfg(windows)]
+fn expand_windows_short_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut has_tilde = false;
+    for component in path.components() {
+        if let Component::Normal(name) = component {
+            let bytes = name.as_encoded_bytes();
+            // Trailing dot/space can name a distinct entry in the verbatim namespace.
+            if matches!(bytes.last(), Some(b'.' | b' ')) {
+                return path.to_path_buf();
+            }
+            if bytes.contains(&b'~') {
+                has_tilde = true;
+            }
+        }
+    }
+    if !has_tilde {
+        return path.to_path_buf();
+    }
+    if let Some(expanded) = win32_long_path(path) {
+        return expanded;
+    }
+    // When the leaf was renamed/compressed (e.g. .jsonl -> .jsonl.zst), walk up
+    // to the longest existing ancestor, expand only that ancestor, and re-append
+    // the missing tail verbatim so leaf filename casing stays strict.
+    let mut tail = Vec::new();
+    let mut cursor = path;
+    while let (Some(parent), Some(name)) = (cursor.parent(), cursor.file_name()) {
+        tail.push(name.to_os_string());
+        if let Some(mut expanded) = win32_long_path(parent) {
+            for part in tail.into_iter().rev() {
+                expanded.push(part);
+            }
+            return expanded;
+        }
+        cursor = parent;
+    }
+    path.to_path_buf()
 }
 
 // Profile copy can store a canonical (verbatim) path in SQLite while discovery
@@ -156,9 +227,10 @@ fn same_windows_rollout_path(left: &Path, right: &Path) -> bool {
         return false;
     };
     let same_root = match (p.kind(), q.kind()) {
-        (Prefix::Disk(x), Prefix::VerbatimDisk(y)) | (Prefix::VerbatimDisk(x), Prefix::Disk(y)) => {
-            x.eq_ignore_ascii_case(&y)
-        }
+        (Prefix::Disk(x), Prefix::VerbatimDisk(y))
+        | (Prefix::VerbatimDisk(x), Prefix::Disk(y))
+        | (Prefix::Disk(x), Prefix::Disk(y))
+        | (Prefix::VerbatimDisk(x), Prefix::VerbatimDisk(y)) => x.eq_ignore_ascii_case(&y),
         (Prefix::UNC(s, h), Prefix::VerbatimUNC(t, k))
         | (Prefix::VerbatimUNC(s, h), Prefix::UNC(t, k)) => s == t && h == k,
         _ => false,
@@ -233,20 +305,13 @@ mod tests {
     #[test]
     fn sqlite_verbatim_head_matches_compressed_rollout() {
         let temp = tempfile::tempdir().unwrap();
-        // Expand any Windows 8.3 short alias in %TEMP% (e.g., RUNNER~1) while
-        // keeping an ordinary drive-letter path to compare against \\?\C:\...
-        let canonical_root = temp.path().canonicalize().unwrap();
-        let canonical_str = canonical_root.to_string_lossy();
-        let plain_root = PathBuf::from(
-            canonical_str
-                .strip_prefix(r"\\?\")
-                .unwrap_or(&canonical_str),
-        );
-        let compressed = plain_root.join("rollout-current.jsonl.zst");
+        // Exercise raw temp.path() directly so CI 8.3 aliases (e.g., RUNNER~1)
+        // are covered end-to-end by production same_storage_path().
+        let compressed = temp.path().join("rollout-current.jsonl.zst");
         File::create(&compressed).unwrap();
         // The database can reference the canonical plain path after compression.
         let stored = compressed.canonicalize().unwrap().with_extension("");
-        let db = rusqlite::Connection::open(plain_root.join("state_5.sqlite")).unwrap();
+        let db = rusqlite::Connection::open(temp.path().join("state_5.sqlite")).unwrap();
         db.execute("CREATE TABLE threads (id TEXT, rollout_path TEXT)", [])
             .unwrap();
         db.execute(
@@ -256,8 +321,89 @@ mod tests {
         .unwrap();
         drop(db);
 
-        let heads = current_heads(&plain_root).unwrap();
+        let heads = current_heads(temp.path()).unwrap();
         assert!(same_storage_path(&heads["shared"], &compressed));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_short_alias_matches_verbatim_long_head_and_rejects_other_files() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+
+        fn win32_short_path(path: &Path) -> Option<PathBuf> {
+            let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+            wide.push(0);
+            let needed = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), None) };
+            if needed == 0 {
+                return None;
+            }
+            let mut buf = vec![0u16; needed as usize];
+            let written = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf)) };
+            if written == 0 || written as usize >= buf.len() {
+                return None;
+            }
+            Some(PathBuf::from(OsString::from_wide(&buf[..written as usize])))
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let long_dir = temp.path().join("Long Profile Directory");
+        let sessions = long_dir.join("sessions");
+        let archived = long_dir.join("archived_sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&archived).unwrap();
+
+        let head_compressed = sessions.join("rollout-head.jsonl.zst");
+        let old_compressed = sessions.join("rollout-old.jsonl.zst");
+        let archived_same_name = archived.join("rollout-head.jsonl.zst");
+        File::create(&head_compressed).unwrap();
+        File::create(&old_compressed).unwrap();
+        File::create(&archived_same_name).unwrap();
+
+        let verbatim_head_plain = head_compressed.canonicalize().unwrap().with_extension("");
+        // If this volume has 8.3 short-name generation enabled, test the real short alias.
+        let candidate_head = win32_short_path(&head_compressed).unwrap_or_else(|| head_compressed.clone());
+        let candidate_old = win32_short_path(&old_compressed).unwrap_or_else(|| old_compressed.clone());
+        let candidate_archived =
+            win32_short_path(&archived_same_name).unwrap_or_else(|| archived_same_name.clone());
+        let candidate_wrong_case = sessions.join("ROLLOUT-HEAD.jsonl.zst");
+
+        assert!(same_storage_path(&verbatim_head_plain, &candidate_head));
+        assert!(same_storage_path(&candidate_head, &verbatim_head_plain));
+        assert!(!same_storage_path(&verbatim_head_plain, &candidate_old));
+        assert!(!same_storage_path(&verbatim_head_plain, &candidate_archived));
+        assert!(!same_storage_path(&verbatim_head_plain, &candidate_wrong_case));
+
+        // Mirror codex_session_manager.rs head retention with two files sharing one thread ID.
+        let db = rusqlite::Connection::open(long_dir.join("state_5.sqlite")).unwrap();
+        db.execute("CREATE TABLE threads (id TEXT, rollout_path TEXT)", [])
+            .unwrap();
+        db.execute(
+            "INSERT INTO threads VALUES ('shared', ?1)",
+            [verbatim_head_plain.to_str().unwrap()],
+        )
+        .unwrap();
+        drop(db);
+
+        let heads = current_heads(&long_dir).unwrap();
+        let mut candidates = vec![
+            ("shared", candidate_head.clone()),
+            ("shared", candidate_old.clone()),
+            ("shared", candidate_archived.clone()),
+        ];
+        let resolved: std::collections::HashSet<&str> = candidates
+            .iter()
+            .filter(|(id, path)| heads.get(*id).is_some_and(|head| same_storage_path(head, path)))
+            .map(|(id, _)| *id)
+            .collect();
+        candidates.retain(|(id, path)| {
+            !resolved.contains(id)
+                || heads.get(*id).is_some_and(|head| same_storage_path(head, path))
+        });
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].1, candidate_head);
     }
 
     #[test]
