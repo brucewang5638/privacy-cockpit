@@ -10,6 +10,21 @@
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-30
+
+### 修复
+
+- **截断私钥残留与误删边界加固（P0-1）**：统一 `privacyDlpService.ts` 与 `dlpCheckModel.ts` 的 PEM / OpenSSH / PGP 私钥块识别规则，完整覆盖缺少结束标记的短尾行、头部/正文间空行、缩进正文及部分截断尾部；为短尾行增加 Base64 特征约束，避免误删紧邻的 `return` / `finally` 等普通单行代码；联动处理重复命中与重叠行，防止单独删除残留私钥正文或复扫误报零命中，并恢复此前误删的 3 项有效 DLP 回归测试。
+- **剪贴板拒绝写入保护与防过期覆盖（P0-2）**：调整 `PreSendTextChecker`「删除这些行并复制」执行顺序为**先写入剪贴板、成功后再更新输入框**；剪贴板写入失败时保留原文并展示明确 `role="alert"` 警告（提示系统剪贴板仍可能保留未清理原文）；增加 `editVersionRef` / `copySeqRef` 保护，防止异步复制回调覆盖用户新输入，并补齐模拟拒绝写入与并发输入回归测试。
+- **账号展示与松松提示默认脱敏**：新增统一幂等的 `maskAccountLabel` / `maskEmailsInText` 工具，并在 `durableUiSettings` 默认保持隐私脱敏开启；统一覆盖账号中心、切号横幅与通知、松松助手提示气泡（`mascotStore` / `songsongVaultService`）、工作台首页、设备编号页、网络出口页、隐私核查下拉框及重授权弹窗（`AccountMigrationModal`），降低共享屏幕暴露完整邮箱的风险。
+- **Windows 全量 Rust 测试 3 项失败修复与 CI 恢复**：修复 `t3_roots.rs` 在 Windows 下将非目录文件误判或路径格式不匹配导致的 2 项失败；移除 `process_timeout.rs` 中与 `CREATE_NO_WINDOW` 冲突导致 `powershell.exe` 死锁超时的 `-WindowStyle Hidden` 参数；将 `.github/workflows/build-matrix.yml` 中 Windows Rust 桌面端测试从定向筛选恢复为完整库测试。
+- **PowerShell DLP Hook 并发加固与行号修复**：在 `privacy_dlp_hook.rs` 中使用共享读取重试应对 `dlp-policy.json` 并发原子更新，修复 `warn` 模式下 `$warnLine行` 因中文紧邻导致的变量插值漏印行号缺陷，兼容 `PGP PRIVATE KEY BLOCK`，并将 Hook 超时放宽至 10s；新增 4 线程屏障并发触发 + 并发策略写入单测，经 8 进程压测验证通过。
+- **发布校验摘要格式规范化**：修正 `.github/workflows/release.yml` 中 `SHA256SUMS.txt` 的二进制前缀清洗规则，确保跨平台解析一致性。
+
+### 测试
+
+- **审计并恢复有效前端回归保护**：对 `v0.1.1` 重构减少的 126 个前端测试文件（675 个用例）进行 `src/main.tsx` 存活调用图审计，区分已下线旧 UI 测试与仍在使用的业务模块，恢复 7 套核心业务回归测试（扩展/MCP 矩阵、各平台套餐徽标、Codex 唤醒服务、Antigravity 额度状态与回退、CodeBuddy CN WXIDE OAuth、Antigravity API 服务账号与代理目录选路），前端回归套件由 186 文件 / 838 用例提升至 195 文件 / 890 用例。
+
 ## [0.1.1] - 2026-12-30
 
 ### 修复

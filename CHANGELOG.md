@@ -10,6 +10,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-30
+
+### Fixed
+
+- **Truncated private key leaks & safe tail boundaries (P0-1)**: Unified PEM / OpenSSH / PGP private key block detection across `privacyDlpService.ts` and `dlpCheckModel.ts` to cover short tail lines, blank lines between headers/body, indented bodies, and partial END footers. Tightened short-tail matching with Base64 character cues so plain code lines like `return` / `finally` immediately after a truncated key are preserved. Added overlap expansion so deleting any single finding never orphans key body bytes, and restored the 3 valid DLP tests previously dropped.
+- **Clipboard write-before-clear & stale-async guard (P0-2)**: Updated `PreSendTextChecker` to write cleaned text to the clipboard before modifying the textarea; when clipboard access is denied, original input is preserved and an explicit `role="alert"` warning notes the clipboard may still contain sensitive text. Added `editVersionRef` / `copySeqRef` guards so stale async copy completions cannot overwrite newer user input, with dedicated regression tests.
+- **Default account label masking across UI and mascot**: Added idempotent `maskAccountLabel` / `maskEmailsInText` helpers and preserved privacy masking by default in `durableUiSettings`. Applied consistent masking across the Account Center, switch banners/notices, Songsong mascot feedback (`mascotStore` / `songsongVaultService`), Workbench home, Device Fingerprint tab, Network Egress tab, Privacy Checklist selectors, and `AccountMigrationModal` reauth prompts.
+- **Windows full Rust library test fixes & CI coverage**: Fixed the 2 Windows `t3_roots.rs` directory-failure path checks and removed `-WindowStyle Hidden` from `process_timeout.rs` (which deadlocked with `CREATE_NO_WINDOW` in headless `powershell.exe` calls). Restored `.github/workflows/build-matrix.yml` to run the full Windows `privacy-cockpit` Rust library suite instead of a filtered subset.
+- **Concurrent PowerShell DLP Hook hardening**: Added shared-read retry loops for concurrent `dlp-policy.json` atomic updates, fixed the `$warnLine` Chinese-suffix variable interpolation bug in `warn` mode, added `PGP PRIVATE KEY BLOCK` matching, raised hook timeout to 10s, and added a 4-thread barrier concurrency test alongside 8-process host stress verification.
+- **Release checksum hygiene**: Normalized binary prefix formatting in `.github/workflows/release.yml` when generating `SHA256SUMS.txt`.
+
+### Tests
+
+- **Deleted-test audit & active capability restoration**: Audited all 126 removed frontend test files (675 cases) against the live `src/main.tsx` import graph and restored 7 active-capability regression suites (extensions/MCP matrix, platform plan badges, Codex wakeup service, Antigravity quota refresh notices, CodeBuddy CN WXIDE OAuth, Antigravity API service accounts, and proxy catalog selection), bringing the frontend suite from 186 files / 838 tests to 195 files / 890 tests.
+
 ## [0.1.1] - 2026-12-30
 
 ### Fixed
