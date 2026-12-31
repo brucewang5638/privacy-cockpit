@@ -110,26 +110,67 @@ pub fn pause_sync() {
     ABORT_REQUESTED.store(true, Ordering::Release);
 }
 
-pub fn clear_index() -> Result<(), String> {
-    ABORT_REQUESTED.store(true, Ordering::Release);
-    IS_PAUSED.store(true, Ordering::Release);
-    let _guard = sync_mutex()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let path = default_db_path()?;
+fn is_sqlite_corruption_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("not a database")
+        || lower.contains("malformed")
+        || lower.contains("corrupt")
+        || lower.contains("file is encrypted")
+}
+
+fn remove_index_files_checked(path: &Path) -> Result<(), String> {
     for suffix in ["", "-wal", "-shm"] {
         let p = PathBuf::from(format!("{}{}", path.display(), suffix));
-        if p.exists() {
-            let _ = std::fs::remove_file(&p);
+        match std::fs::remove_file(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!("删除画像索引文件失败 ({}): {e}", p.display()));
+            }
         }
     }
-    IS_PAUSED.store(false, Ordering::Release);
-    ABORT_REQUESTED.store(false, Ordering::Release);
+    Ok(())
+}
+
+pub fn clear_index_at(path: &Path) -> Result<(), String> {
+    struct PauseGuard;
+    impl Drop for PauseGuard {
+        fn drop(&mut self) {
+            IS_PAUSED.store(false, Ordering::Release);
+            ABORT_REQUESTED.store(false, Ordering::Release);
+        }
+    }
+
+    ABORT_REQUESTED.store(true, Ordering::Release);
+    IS_PAUSED.store(true, Ordering::Release);
+    let _pause_guard = PauseGuard;
+    let _guard = sync_mutex().lock().unwrap_or_else(|e| e.into_inner());
+
+    if path.exists() {
+        if path.is_dir() {
+            return Err(format!("画像索引路径异常（目标是目录）: {}", path.display()));
+        }
+        let clear_res = open_db(path)
+            .and_then(|mut conn| schema::clear_derived_index_preserving_consent(&mut conn));
+        if let Err(err) = clear_res {
+            if is_sqlite_corruption_error(&err) {
+                remove_index_files_checked(path)?;
+            } else {
+                return Err(err);
+            }
+        }
+    }
+
     LAST_CLEAN_SYNC_AT_MS.store(0, Ordering::Release);
     if let Ok(mut e) = last_error_slot().lock() {
         *e = None;
     }
     Ok(())
+}
+
+pub fn clear_index() -> Result<(), String> {
+    let path = default_db_path()?;
+    clear_index_at(&path)
 }
 
 pub fn get_index_status() -> Result<ProfilingIndexStatus, String> {

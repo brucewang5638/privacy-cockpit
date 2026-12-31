@@ -1245,7 +1245,10 @@ pub fn execute_hook_selftest(
         .spawn()
         .map_err(|e| format!("Failed to spawn hook process: {e}"))?;
 
-    // Drain stderr on a dedicated thread so a full pipe buffer can never deadlock child exit.
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(200));
+
+    // Drain stderr and write stdin on dedicated threads so neither a full stderr
+    // pipe nor a child that ignores a large stdin payload can bypass the timeout.
     let stderr_handle = child.stderr.take().map(|mut err_pipe| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -1253,16 +1256,22 @@ pub fn execute_hook_selftest(
             String::from_utf8_lossy(&buf).into_owned()
         })
     });
+    let stdin_bytes = payload_json.as_bytes().to_vec();
+    let stdin_handle = child.stdin.take().map(|mut stdin| {
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&stdin_bytes);
+            // Explicitly drop stdin so the child sees EOF when it reads.
+            drop(stdin);
+        })
+    });
 
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(payload_json.as_bytes());
-    }
-
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(200));
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 let code = status.code();
+                if let Some(h) = stdin_handle {
+                    let _ = h.join();
+                }
                 let stderr_text = stderr_handle
                     .and_then(|h| h.join().ok())
                     .unwrap_or_default();
@@ -1301,6 +1310,9 @@ pub fn execute_hook_selftest(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = stdin_handle {
+                        let _ = h.join();
+                    }
                     if let Some(h) = stderr_handle {
                         let _ = h.join();
                     }
@@ -1647,5 +1659,25 @@ mod tests {
         fs::write(&slow, "Start-Sleep -Seconds 5; exit 0").expect("write slow script");
         let res = execute_hook_selftest(&slow, "enhanced", "{}", 250).expect("timeout test");
         assert!(res.timed_out && !res.blocked);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn execute_hook_selftest_times_out_even_when_child_blocks_large_stdin() {
+        let _guard = PS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempdir().expect("tempdir");
+        let slow = dir.path().join("ignore-stdin.ps1");
+        fs::write(&slow, "Start-Sleep -Seconds 15; exit 0").expect("write ignore-stdin script");
+        let large_payload = format!(r#"{{"prompt":"{}"}}"#, "A".repeat(256 * 1024));
+        let started = Instant::now();
+        let res = execute_hook_selftest(&slow, "enhanced", &large_payload, 400)
+            .expect("large stdin timeout test");
+        assert!(res.timed_out, "expected timeout, got {res:?}");
+        assert!(!res.blocked, "timeout must not report blocked");
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "timeout took too long: {:?}",
+            started.elapsed()
+        );
     }
 }

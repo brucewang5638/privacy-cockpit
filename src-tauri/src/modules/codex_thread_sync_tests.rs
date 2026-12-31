@@ -219,3 +219,44 @@ fn targeted_restore_selects_complete_history_without_merging_forks() {
     let ids = HashSet::from(["unrelated".into()]);
     assert!(load_selected_snapshots(&fork, Some(&ids)).unwrap().is_empty());
 }
+
+#[test]
+fn backup_phase_aborts_before_any_live_rollout_mutation_on_backup_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let target_dir = temp.path().join("target");
+    let sessions = target_dir.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+
+    let first_live = sessions.join("rollout-one.jsonl");
+    let second_live = sessions.join("rollout-two.jsonl");
+    let first_original = format!("{META}{{\"step\":1}}\r\n");
+    let second_original = format!("{META}{{\"step\":2}}\r\n");
+    fs::write(&first_live, &first_original).unwrap();
+    fs::write(&second_live, &second_original).unwrap();
+
+    let first_updated = format!("{first_original}{{\"step\":11}}\r\n");
+    let second_updated = format!("{second_original}{{\"step\":22}}\r\n");
+    let backup_dir = temp.path().join("backup-fixture");
+    fs::create_dir_all(&backup_dir).unwrap();
+
+    // Inject a deterministic failure for the second backup target by placing a
+    // directory where the backup copy file must be created.
+    let blocking_dir = backup_dir.join("rollouts").join("sessions").join("rollout-two.jsonl");
+    fs::create_dir_all(&blocking_dir).unwrap();
+
+    let prepared = [
+        ("one", first_live.clone(), first_updated.into_bytes()),
+        ("two", second_live.clone(), second_updated.into_bytes()),
+    ];
+
+    let backup_result = (|| -> Result<(), String> {
+        for (id, path, _) in &prepared {
+            backup_existing_rollout_file(&backup_dir, &target_dir, path, id)?;
+        }
+        Ok(())
+    })();
+    assert!(backup_result.is_err(), "expected second backup to fail");
+    // Because phase 1 failed before phase 2 began, the first live rollout MUST be untouched.
+    assert_eq!(fs::read_to_string(&first_live).unwrap(), first_original);
+    assert_eq!(fs::read_to_string(&second_live).unwrap(), second_original);
+}

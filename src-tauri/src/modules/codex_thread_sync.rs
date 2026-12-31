@@ -712,10 +712,50 @@ fn sync_thread_plan_to_instance_with_rebuild(
         prepared.push((item, path, bytes, action));
     }
     let backup_dir = backup_instance_files(&target.data_dir)?;
-    for (item, path, bytes, action) in prepared {
-        if matches!(item.action, ThreadSyncAction::Update(_)) {
-            backup_existing_rollout_file(&backup_dir, &target.data_dir, &path, &item.snapshot.id)?;
+    // Phase 1: complete and fsync ALL rollout backups before touching any live file.
+    let backup_phase = (|| -> Result<(), String> {
+        for (item, path, _, _) in &prepared {
+            if matches!(item.action, ThreadSyncAction::Update(_)) {
+                backup_existing_rollout_file(
+                    &backup_dir,
+                    &target.data_dir,
+                    path,
+                    &item.snapshot.id,
+                )?;
+            }
         }
+        let marker_path = backup_dir.join("backup-complete.json");
+        let marker = json!({
+            "completedAt": Utc::now().to_rfc3339(),
+            "targetRoot": target.data_dir,
+            "updateCount": prepared
+                .iter()
+                .filter(|(item, _, _, _)| matches!(item.action, ThreadSyncAction::Update(_)))
+                .count(),
+        });
+        let mut file = fs::File::create(&marker_path)
+            .map_err(|error| format!("写入备份完成标记失败 ({}): {error}", marker_path.display()))?;
+        std::io::Write::write_all(
+            &mut file,
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&marker)
+                    .map_err(|error| format!("序列化备份完成标记失败: {error}"))?
+            )
+            .as_bytes(),
+        )
+        .map_err(|error| format!("写入备份完成标记失败 ({}): {error}", marker_path.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("刷盘备份完成标记失败 ({}): {error}", marker_path.display()))?;
+        Ok(())
+    })();
+    if let Err(error) = backup_phase {
+        let _ = fs::remove_dir_all(&backup_dir);
+        return Err(error);
+    }
+
+    // Phase 2: mutate live rollouts only after every backup is durably persisted.
+    for (item, path, bytes, action) in prepared {
         copy_prepared_rollout(&item.snapshot, &path, &bytes, action, || {
             ensure_append_target_stopped(target)
         })?;
@@ -1022,6 +1062,12 @@ fn backup_instance_files(data_dir: &Path) -> Result<PathBuf, String> {
                 error
             )
         })?;
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&target)
+            .and_then(|file| file.sync_all())
+            .map_err(|error| format!("刷盘备份文件失败 ({}): {error}", target.display()))?;
     }
 
     Ok(backup_dir)
@@ -1605,6 +1651,12 @@ fn backup_existing_rollout_file(
             error
         )
     })?;
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&backup_path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| format!("刷盘 rollout 备份失败 ({}): {error}", backup_path.display()))?;
     modules::codex_session_file_time::restore_modified_time(
         &backup_path,
         modules::codex_session_file_time::read_modified_time(rollout_path),

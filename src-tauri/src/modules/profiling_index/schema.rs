@@ -25,6 +25,45 @@ pub fn open_db(path: &Path) -> Result<Connection, String> {
 }
 
 pub fn initialize_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(|e| format!("启用画像索引外键检查失败: {e}"))?;
+
+    // Fast path: skip WAL mode pragma, DDL, and version upserts when schema & metric
+    // versions are already current and required tables exist (avoids write-on-open).
+    let current_ok = (|| -> rusqlite::Result<bool> {
+        let tables_ok: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
+                'profile_index_state', 'consent_pause_windows', 'indexed_files', 'profile_sessions'
+            )",
+            [],
+            |r| r.get(0),
+        )?;
+        if tables_ok < 4 {
+            return Ok(false);
+        }
+        let schema_ver: Option<u32> = conn
+            .query_row(
+                "SELECT value FROM profile_index_state WHERE key = 'index_schema_version'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|s| s.parse::<u32>().ok());
+        let metric_ver: Option<u32> = conn
+            .query_row(
+                "SELECT value FROM profile_index_state WHERE key = 'metric_version'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|s| s.parse::<u32>().ok());
+        Ok(schema_ver == Some(INDEX_SCHEMA_VERSION) && metric_ver == Some(METRIC_VERSION))
+    })()
+    .unwrap_or(false);
+    if current_ok {
+        return Ok(());
+    }
+
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;
@@ -96,6 +135,30 @@ pub fn drop_derived_tables(conn: &Connection) -> Result<(), String> {
         ",
     )
     .map_err(|e| format!("清理旧版画像索引表失败: {e}"))
+}
+
+/// Atomically clears all derived profiling tables and progress counters while
+/// strictly preserving `consent_pause_windows` so paused periods are never backfilled.
+pub fn clear_derived_index_preserving_consent(conn: &mut Connection) -> Result<(), String> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| format!("开启清空画像索引事务失败: {e}"))?;
+    drop_derived_tables(&tx)?;
+    create_derived_tables(&tx)?;
+    tx.execute_batch(
+        "DELETE FROM profile_index_state WHERE key IN (
+            'codex_backfill_src_size',
+            'codex_backfill_src_mtime_ms',
+            'verified_recent_days',
+            'discovered_total_files',
+            'last_updated_at_ms'
+        );",
+    )
+    .map_err(|e| format!("清理画像索引进度状态失败: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("提交清空画像索引事务失败: {e}"))?;
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    Ok(())
 }
 
 pub fn create_derived_tables(conn: &Connection) -> Result<(), String> {

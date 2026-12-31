@@ -423,6 +423,18 @@ fn backup_sqlite_databases(
                     SessionVisibilityBackupError::from_sqlite_copy(&db_path, &backup_db_path, error)
                 })?;
         }
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&backup_db_path)
+            .and_then(|file| file.sync_all())
+            .map_err(|error| {
+                format!(
+                    "刷盘 SQLite 备份失败 ({}): {}",
+                    backup_db_path.display(),
+                    error
+                )
+            })?;
         backed_up.push(relative.to_string_lossy().replace('\\', "/"));
     }
     Ok(backed_up)
@@ -598,6 +610,12 @@ fn write_instance_backup(
                     error
                 )
             })?;
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&target)
+                .and_then(|file| file.sync_all())
+                .map_err(|error| format!("刷盘 session_index 备份失败 ({}): {error}", target.display()))?;
             session_index_backup_created = true;
         }
     }
@@ -619,6 +637,12 @@ fn write_instance_backup(
                     target.display()
                 )
             })?;
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&target)
+                .and_then(|file| file.sync_all())
+                .map_err(|error| format!("刷盘全局状态备份失败 ({}): {error}", target.display()))?;
             global_state_backup_created = true;
         }
     }
@@ -635,21 +659,41 @@ fn write_instance_backup(
         "rolloutFiles": backed_up_files,
         "rolloutTimestamps": rollout_timestamps,
     });
-    fs::write(
-        backup_dir.join("manifest.json"),
+    let manifest_bytes = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&manifest)
+            .map_err(|error| format!("序列化可见性修复备份清单失败: {}", error))?
+    );
+    let mut temp_manifest = tempfile::NamedTempFile::new_in(backup_dir).map_err(|error| {
         format!(
-            "{}\n",
-            serde_json::to_string_pretty(&manifest)
-                .map_err(|error| format!("序列化可见性修复备份清单失败: {}", error))?
-        ),
-    )
-    .map_err(|error| {
+            "创建可见性修复备份清单临时文件失败 ({}): {}",
+            backup_dir.display(),
+            error
+        )
+    })?;
+    std::io::Write::write_all(&mut temp_manifest, manifest_bytes.as_bytes()).map_err(|error| {
         format!(
             "写入可见性修复备份清单失败 ({}): {}",
             backup_dir.display(),
             error
         )
     })?;
+    temp_manifest.as_file().sync_all().map_err(|error| {
+        format!(
+            "刷盘可见性修复备份清单失败 ({}): {}",
+            backup_dir.display(),
+            error
+        )
+    })?;
+    temp_manifest
+        .persist(backup_dir.join("manifest.json"))
+        .map_err(|error| {
+            format!(
+                "原子提交可见性修复备份清单失败 ({}): {}",
+                backup_dir.display(),
+                error.error
+            )
+        })?;
 
     Ok(())
 }

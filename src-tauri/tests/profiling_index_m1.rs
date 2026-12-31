@@ -2644,3 +2644,78 @@ fn test_v3_codex_fork_missing_last_usage_marks_uncertain_without_double_count() 
         q.diagnostics.iter().map(|d| d.kind.as_str()).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn test_clear_index_preserves_consent_pause_windows_and_resets_derived_tables() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("profiling_index.sqlite");
+    let codex_root = dir.path().join("codex");
+    let session = codex_root.join("sessions").join("rollout-clear.jsonl");
+    let now_ms = Utc::now().timestamp_millis();
+    write_text(
+        &session,
+        &(sample_codex_lines(now_ms - 60_000, "s-clear", "c:/repo/demo", "gpt-5").join("\n") + "\n"),
+    );
+
+    let mut conn = open_db(&db_path).unwrap();
+    let files = discover_codex_files_in_root(&codex_root);
+    index_codex_file(&mut conn, &files[0], ChunkBudget::oneshot(), &[], &ok_auth).unwrap();
+    record_consent_paused(&conn, 10_000).unwrap();
+    record_consent_resumed(&conn, 20_000).unwrap();
+    set_state(&conn, "verified_recent_days", "90").unwrap();
+    drop(conn);
+
+    privacy_cockpit_lib::profiling_index::clear_index_at(&db_path).unwrap();
+
+    let conn = open_db(&db_path).unwrap();
+    for table in ["indexed_files", "profile_sessions", "file_activity_buckets"] {
+        let count: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "expected {table} to be cleared");
+    }
+    let windows = load_pause_windows(&conn).unwrap();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].paused_from_ms, 10_000);
+    assert_eq!(windows[0].resumed_at_ms, Some(20_000));
+    assert!(is_ts_in_pause_window(15_000, &windows));
+    let verified: Option<String> = privacy_cockpit_lib::profiling_index::schema::get_state(
+        &conn,
+        "verified_recent_days",
+    )
+    .unwrap();
+    assert!(verified.is_none());
+}
+
+#[test]
+fn test_clear_index_returns_error_when_target_cannot_be_cleared() {
+    let dir = tempdir().unwrap();
+
+    // Case 1: path itself is a directory (must return Err, never silently succeed).
+    let dir_target = dir.path().join("profiling_dir.sqlite");
+    fs::create_dir_all(&dir_target).unwrap();
+    assert!(privacy_cockpit_lib::profiling_index::clear_index_at(&dir_target).is_err());
+
+    // Case 2: corrupt DB file whose -wal sidecar is a directory blocking removal.
+    let corrupt_db = dir.path().join("corrupt.sqlite");
+    fs::write(&corrupt_db, b"NOT_A_VALID_SQLITE_HEADER_BYTES").unwrap();
+    let wal_blocker = dir.path().join("corrupt.sqlite-wal");
+    fs::create_dir_all(&wal_blocker).unwrap();
+    let err = privacy_cockpit_lib::profiling_index::clear_index_at(&corrupt_db).unwrap_err();
+    assert!(
+        err.contains("删除画像索引文件失败"),
+        "expected explicit file removal error, got: {err}"
+    );
+}
+
+#[test]
+fn test_open_db_fast_path_skips_writes_when_schema_current() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("readonly_check.sqlite");
+    let conn = open_db(&db_path).unwrap();
+    drop(conn);
+
+    // Reopen strictly READ_ONLY: initialize_schema fast path must succeed without writing.
+    let ro = Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    privacy_cockpit_lib::profiling_index::schema::initialize_schema(&ro).unwrap();
+}
