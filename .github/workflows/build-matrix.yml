@@ -220,8 +220,12 @@ jobs:
         shell: bash
         run: |
           cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-core --no-default-features --lib --timings
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-core --no-default-features --test provider_import --timings
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-core --no-default-features --test vscode_paths_entries --timings
           cargo test --locked --profile ci --target "${{ matrix.target }}" --package privacy-cockpit-core --lib --timings
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package privacy-cockpit-core --test fingerprint_multiprocess_lock --timings
           cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-cli --test codex_local --timings
+          cargo test --locked --profile ci --target "${{ matrix.target }}" --package cockpit-cli --test local_mcp --timings
           cargo check --locked --profile ci --target "${{ matrix.target }}" --package cockpit-core --features desktop --timings
 
       - name: "🧪 Full Privacy Cockpit Rust library tests (Linux & Windows)"
