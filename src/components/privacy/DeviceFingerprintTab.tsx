@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import type { PlatformId } from '../../types/platform';
 import { getPlatformLabel, renderPlatformIcon } from '../../utils/platformMeta';
 import { displayError } from '../../utils/displayError';
+import { maskAccountLabel } from '../../utils/privacy';
 import {
   applyAccountFingerprint,
   generateAccountFingerprint,
@@ -98,6 +99,7 @@ export function DeviceFingerprintTab({
       );
       // 曾写入过的账号不一定仍在用。只有已开启联动且能复核本机身份时才立即写入。
       const shouldApplyNow = enabled && row.account.active && row.normPlatform === 'codex';
+      const maskedAccLabel = maskAccountLabel(row.account.label);
       if (shouldApplyNow) {
         const res = await applyAccountFingerprint(
           row.normPlatform,
@@ -109,24 +111,24 @@ export function DeviceFingerprintTab({
         );
         if (outcome === 'written') {
           onNotice(
-            `已重置「${row.account.label}」的软件设备编号并写入本机配置，重启对应软件后生效；可在「设置 → 备份与恢复」撤销。`,
+            `已重置「${maskedAccLabel}」的软件设备编号并写入本机配置，重启对应软件后生效；可在「设置 → 备份与恢复」撤销。`,
           );
         } else if (outcome === 'already_matched') {
-          onNotice(`「${row.account.label}」的本机设备编号配置已一致，无需重复写入。`);
+          onNotice(`「${maskedAccLabel}」的本机设备编号配置已一致，无需重复写入。`);
         } else if (outcome === 'conflict') {
           onNotice(
-            `已为「${row.account.label}」生成新编号，但复核本机配置时发现冲突或外部修改，请重新检查后重试。`,
+            `已为「${maskedAccLabel}」生成新编号，但复核本机配置时发现冲突或外部修改，请重新检查后重试。`,
             true,
           );
         } else {
           onNotice(
-            `已为「${row.account.label}」生成新编号，但未写入本机配置（请确认对应软件已安装并关闭后重试）。`,
+            `已为「${maskedAccLabel}」生成新编号，但未写入本机配置（请确认对应软件已安装并关闭后重试）。`,
             true,
           );
         }
       } else {
         onNotice(
-          `已为「${row.account.label}」生成新编号。` + (enabled ? '下次在账号中心切到该账号时写入。' : '自动切换已关闭，软件设置未改动。'),
+          `已为「${maskedAccLabel}」生成新编号。` + (enabled ? '下次在账号中心切到该账号时写入。' : '自动切换已关闭，软件设置未改动。'),
         );
       }
       await onFingerprintsUpdated();
@@ -227,7 +229,7 @@ export function DeviceFingerprintTab({
                       style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}
                     >
                       {renderPlatformIcon(account.platformId, 14)}
-                      <span>{account.label}</span>
+                      <span>{maskAccountLabel(account.label)}</span>
                       <span className="dt-tag">{getPlatformLabel(account.platformId, t)}</span>
                       {isHighlighted && <span className="ps-badge is-info">当前定位</span>}
                       {account.active && <span className="ps-badge is-safe">当前使用中</span>}

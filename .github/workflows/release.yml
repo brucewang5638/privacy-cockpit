@@ -313,7 +313,7 @@ jobs:
               | while IFS= read -r -d '' file; do
                   sha256sum "$file"
                 done \
-              | sed 's#  \./#  #' \
+              | sed -E 's# [ *]\./#  #; s# \*#  #' \
               > ../SHA256SUMS.txt
           )
           mv SHA256SUMS.txt release-assets/SHA256SUMS.txt

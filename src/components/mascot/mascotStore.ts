@@ -1,4 +1,5 @@
 import type { RigClipName } from './squirrelPlayer';
+import { maskEmailsInText } from '../../utils/privacy';
 
 export type MascotEvent =
   | { type: 'busy'; text?: string }
@@ -91,16 +92,18 @@ export function getMascotBusyText(): string | null {
 }
 
 export function emitMascotBusy(text = '正在处理…'): void {
-  currentBusyText = text;
-  broadcast({ type: 'busy', text });
+  const safeText = maskEmailsInText(text);
+  currentBusyText = safeText;
+  broadcast({ type: 'busy', text: safeText });
 }
 
 export function emitMascotFeedback(
   action: 'success' | 'attention' | 'nod' | 'tap',
   text: string,
 ): void {
+  const safeText = maskEmailsInText(text);
   currentBusyText = null;
-  broadcast({ type: 'feedback', action, text });
+  broadcast({ type: 'feedback', action, text: safeText });
 }
 
 export function emitMascotIdle(): void {
@@ -109,5 +112,5 @@ export function emitMascotIdle(): void {
 }
 
 export function emitMascotSay(text: string, action?: RigClipName): void {
-  broadcast({ type: 'say', text, action });
+  broadcast({ type: 'say', text: maskEmailsInText(text), action });
 }

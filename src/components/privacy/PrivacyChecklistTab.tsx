@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { maskAccountLabel } from '../../utils/privacy';
 import {
   AlertTriangle,
   Box,
@@ -750,7 +751,7 @@ export function PrivacyChecklistTab({
                   const k = `${acc.platformId}:${acc.accountId}`;
                   return (
                     <option key={k} value={k}>
-                      {acc.label}
+                      {maskAccountLabel(acc.label)}
                     </option>
                   );
                 })}

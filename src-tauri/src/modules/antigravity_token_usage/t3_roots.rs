@@ -55,11 +55,38 @@ pub(super) fn discover_t3_data_dirs() -> (Vec<PathBuf>, Vec<String>) {
 pub(super) fn discover_from_state_dirs(state_dirs: &[PathBuf]) -> (Vec<PathBuf>, Vec<String>) {
     let mut roots = BTreeSet::new();
     let mut warnings = Vec::new();
-    let providers: BTreeSet<_> = state_dirs
-        .iter()
-        .map(|state| state.join("providers").join("antigravity"))
-        .collect();
-    for provider_root in providers {
+    let unique_states: BTreeSet<_> = state_dirs.iter().cloned().collect();
+    for state in unique_states {
+        let providers_dir = state.join("providers");
+        match fs::metadata(&providers_dir) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                warnings.push(format!(
+                    "T3 Antigravity discovery ({}): path is not a directory",
+                    providers_dir.display()
+                ));
+                continue;
+            }
+            Err(error) => {
+                warn_unless_missing(&mut warnings, &providers_dir, error);
+                continue;
+            }
+        }
+        let provider_root = providers_dir.join("antigravity");
+        match fs::metadata(&provider_root) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                warnings.push(format!(
+                    "T3 Antigravity discovery ({}): path is not a directory",
+                    provider_root.display()
+                ));
+                continue;
+            }
+            Err(error) => {
+                warn_unless_missing(&mut warnings, &provider_root, error);
+                continue;
+            }
+        }
         let entries = match fs::read_dir(&provider_root) {
             Ok(entries) => entries,
             Err(error) => {
@@ -204,7 +231,7 @@ mod tests {
         let expected = create_root(&healthy, "account");
         let broken = sandbox.path().join("broken");
         fs::create_dir_all(broken.join("providers")).unwrap();
-        let blocked = broken.join("providers/antigravity");
+        let blocked = broken.join("providers").join("antigravity");
         fs::write(&blocked, b"not a directory").unwrap();
         let (roots, warnings) =
             discover_from_state_dirs(&[broken, healthy, sandbox.path().join("missing")]);

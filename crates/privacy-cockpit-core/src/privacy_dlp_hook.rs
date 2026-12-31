@@ -347,7 +347,7 @@ pub fn scan_sensitive_content(input: &str) -> Vec<RustDlpMatch> {
         (
             "private_key",
             "critical",
-            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----",
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",
         ),
         (
             "api_key_jwt",
@@ -492,8 +492,8 @@ function Get-RuleGuidance([string]$RuleName, [string]$KeyHint) {
         'env_secret' {
             if (-not [string]::IsNullOrWhiteSpace($KeyHint)) {
                 return @{
-                    desc = "敏感配置（$KeyHint）"
-                    step = "请删掉 $KeyHint 这一行（或替换密码值）后再发送。"
+                    desc = "敏感配置（${KeyHint}）"
+                    step = "请删掉 ${KeyHint} 这一行（或替换密码值）后再发送。"
                 }
             }
             return @{ desc = '敏感环境变量'; step = '请删掉这一行的密码变量后再发送。' }
@@ -550,35 +550,61 @@ try {
 
     $policyPath = Join-Path $PSScriptRoot 'dlp-policy.json'
     if (Test-Path -LiteralPath $policyPath) {
-        $policy = Get-Content -LiteralPath $policyPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($null -ne $policy.categoryActions) {
-            foreach ($prop in $policy.categoryActions.PSObject.Properties) {
-                $k = [string]$prop.Name
-                $v = ([string]$prop.Value).Trim().ToLowerInvariant()
-                if ($actions.ContainsKey($k)) {
-                    if ($v -eq 'block' -or $v -eq 'confirm') { $actions[$k] = 'block' }
-                    elseif ($v -eq 'warn' -or $v -eq 'redact' -or $v -eq 'info') { $actions[$k] = 'warn' }
-                    elseif ($v -eq 'off') { $actions[$k] = 'off' }
+        $policyRaw = $null
+        for ($attempt = 0; $attempt -lt 4; $attempt++) {
+            try {
+                $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+                $fs = [System.IO.FileStream]::new($policyPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+                try {
+                    $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $true)
+                    try {
+                        $policyRaw = $sr.ReadToEnd()
+                    } finally {
+                        $sr.Dispose()
+                    }
+                } finally {
+                    $fs.Dispose()
                 }
+                break
+            } catch [System.IO.FileNotFoundException] {
+                $policyRaw = $null
+                break
+            } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+                if ($attempt -eq 3) { throw }
+                Start-Sleep -Milliseconds 15
             }
         }
-        if ($null -ne $policy.allowlist) {
-            foreach ($entry in $policy.allowlist) {
-                $expProp = $entry.PSObject.Properties['expiresAt']
-                if ($null -ne $expProp -and $null -ne $expProp.Value) {
-                    $exp = [int64]$expProp.Value
-                    if ($exp -gt 0 -and $exp -lt $nowUnix) { continue }
+        if (-not [string]::IsNullOrWhiteSpace($policyRaw)) {
+            $policy = $policyRaw | ConvertFrom-Json
+            if ($null -ne $policy.categoryActions) {
+                foreach ($prop in $policy.categoryActions.PSObject.Properties) {
+                    $k = [string]$prop.Name
+                    $v = ([string]$prop.Value).Trim().ToLowerInvariant()
+                    if ($actions.ContainsKey($k)) {
+                        if ($v -eq 'block' -or $v -eq 'confirm') { $actions[$k] = 'block' }
+                        elseif ($v -eq 'warn' -or $v -eq 'redact' -or $v -eq 'info') { $actions[$k] = 'warn' }
+                        elseif ($v -eq 'off') { $actions[$k] = 'off' }
+                    }
                 }
-                $fp = [string]$entry.fingerprint
-                if (-not [string]::IsNullOrWhiteSpace($fp)) {
-                    [void]$allowSet.Add($fp.Trim())
+            }
+            if ($null -ne $policy.allowlist) {
+                foreach ($entry in $policy.allowlist) {
+                    $expProp = $entry.PSObject.Properties['expiresAt']
+                    if ($null -ne $expProp -and $null -ne $expProp.Value) {
+                        $exp = [int64]$expProp.Value
+                        if ($exp -gt 0 -and $exp -lt $nowUnix) { continue }
+                    }
+                    $fp = [string]$entry.fingerprint
+                    if (-not [string]::IsNullOrWhiteSpace($fp)) {
+                        [void]$allowSet.Add($fp.Trim())
+                    }
                 }
             }
         }
     }
 
     $rules = @(
-        @{ name = 'private_key';     pattern = '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----' },
+        @{ name = 'private_key';     pattern = '-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----' },
         @{ name = 'api_key_jwt';     pattern = '\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,})\b' },
         @{ name = 'db_connection';   pattern = '(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^\s"''`]+' },
         @{ name = 'git_auth_url';    pattern = '(?i)https?://[^/\s:@]+:[^/\s@]+@[^\s"''`]+' },
@@ -613,7 +639,7 @@ try {
                 exit 2
             }
             $warnLine = Get-LineNumber $prompt $m.Index
-            $warnTag = "$($r.name)(第$warnLine行)"
+            $warnTag = "$($r.name)(第${warnLine}行)"
             if ($warnings -notcontains $warnTag) {
                 $warnings += $warnTag
             }
@@ -682,7 +708,7 @@ pub fn merge_songsong_hook_into_json_value(
     let mut song_entry = json!({
         "type": "command",
         "command": hook_command,
-        "timeout": 5
+        "timeout": 10
     });
     if include_on_failure_block {
         song_entry["onFailure"] = json!("block");
@@ -1533,6 +1559,83 @@ mod tests {
             "raw secret leaked into stderr: {}",
             out.message
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn powershell_hook_handles_concurrent_multi_client_invocations_and_policy_updates() {
+        use std::sync::{Arc, Barrier};
+
+        let _guard = PS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempdir().expect("tempdir");
+        let res = install_prompt_hooks_to(dir.path(), "enhanced", None, None).expect("install");
+        let script = Arc::new(PathBuf::from(&res.hook_script_path));
+        let policy_path = Arc::new(dir.path().join(DLP_POLICY_FILE));
+
+        let cases: Vec<(&'static str, bool, Option<i32>, &'static str)> = vec![
+            (
+                r#"{"prompt":"OPENAI_API_KEY=sk-SYNTHETIC0000000000TESTONLY9999"}"#,
+                true,
+                Some(2),
+                "api_key_jwt",
+            ),
+            (
+                r#"{"prompt":"line1\n内网请求 192.168.1.25:8080 超时"}"#,
+                false,
+                Some(0),
+                "internal_net(第2行)",
+            ),
+            (
+                r#"{"prompt":"-----BEGIN PGP PRIVATE KEY BLOCK-----\nMIIEowIBAAKCAQEA"}"#,
+                true,
+                Some(2),
+                "private_key",
+            ),
+            (
+                r#"{"prompt":"正常中文多客户端并发提示词，不含任何凭据"}"#,
+                false,
+                Some(0),
+                "未命中阻断规则",
+            ),
+        ];
+
+        let barrier = Arc::new(Barrier::new(cases.len() + 1));
+        let writer_barrier = Arc::clone(&barrier);
+        let writer_policy = Arc::clone(&policy_path);
+        let writer_handle = std::thread::spawn(move || {
+            writer_barrier.wait();
+            for _ in 0..8 {
+                let p = read_dlp_policy_at(&writer_policy);
+                save_dlp_policy_at(&writer_policy, p).expect("concurrent policy atomic save");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+
+        let handles: Vec<_> = cases
+            .into_iter()
+            .map(|(payload, expect_blocked, expect_code, expect_substr)| {
+                let b = Arc::clone(&barrier);
+                let s = Arc::clone(&script);
+                std::thread::spawn(move || {
+                    b.wait();
+                    let out = execute_hook_selftest(&s, "enhanced", payload, 12_000)
+                        .expect("concurrent hook execution");
+                    assert_eq!(out.blocked, expect_blocked, "out={out:?}");
+                    assert_eq!(out.exit_code, expect_code, "out={out:?}");
+                    assert!(
+                        out.message.contains(expect_substr),
+                        "expected '{}' in '{}'",
+                        expect_substr,
+                        out.message
+                    );
+                })
+            })
+            .collect();
+
+        writer_handle.join().expect("policy writer thread panicked");
+        for h in handles {
+            h.join().expect("concurrent hook worker panicked");
+        }
     }
 
     #[cfg(target_os = "windows")]

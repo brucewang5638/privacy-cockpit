@@ -117,6 +117,7 @@ import { importZcodeFromJson, importZcodeFromLocal, updateZcodeAccountTags } fro
 import { importT3codeFromJson, importT3codeFromLocal, updateT3codeAccountTags } from './t3codeService';
 import { updateGeminiDesktopAccountNote, updateGeminiDesktopAccountTags } from './geminiDesktopService';
 import { emitMascotBusy, emitMascotFeedback, emitMascotIdle } from '../components/mascot/mascotStore';
+import { maskAccountLabel } from '../utils/privacy';
 import {
   adaptGenericAccount,
   buildSafeAccountExportJson,
@@ -595,7 +596,8 @@ export function useVaultAccounts(target: PlatformId | 'all') {
       if (!isTauriRuntime()) {
         throw new Error('当前为浏览器预览环境，请在桌面端刷新实时配额。');
       }
-      emitMascotBusy(`正在刷新「${item.label}」额度…`);
+      const maskedLabel = maskAccountLabel(item.label);
+      emitMascotBusy(`正在刷新「${maskedLabel}」额度…`);
       try {
         const handle = STORE_MAP[item.platformId];
         const result = await refreshVaultQuota(item.platformId, item.id, handle?.getState(), () => {
@@ -610,7 +612,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
         if (result.outcome === 'stale_discarded' || result.contextChanged) {
           return;
         }
-        emitMascotFeedback('success', `「${item.label}」额度已更新`);
+        emitMascotFeedback('success', `「${maskedLabel}」额度已更新`);
       } catch (err) {
         const message = quotaErrorText(item.platformId, err);
         emitMascotFeedback('attention', message);
@@ -637,7 +639,8 @@ export function useVaultAccounts(target: PlatformId | 'all') {
       if (!isTauriRuntime()) {
         throw new Error('当前为浏览器预览环境，请在桌面端执行账号切换。');
       }
-      emitMascotBusy(`正在切换到「${item.label}」…`);
+      const maskedLabel = maskAccountLabel(item.label);
+      emitMascotBusy(`正在切换到「${maskedLabel}」…`);
       try {
         const switchAccount = STORE_MAP[item.platformId]?.getState().switchAccount;
         if (!switchAccount) throw new Error('此工具暂不支持切换账号。');
@@ -671,7 +674,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
         const syncEnabled = useSelfPrivacyStore.getState().syncFingerprintOnAccountSwitch;
         const targetId = normalizeFingerprintPlatform(item.platformId);
         if (!syncEnabled) {
-          emitMascotFeedback('success', `已切换到「${item.label}」`);
+          emitMascotFeedback('success', `已切换到「${maskedLabel}」`);
           return {
             accountStatus: 'confirmed',
             deviceOutcome: 'disabled',
@@ -682,7 +685,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
           };
         }
         if (!targetId) {
-          emitMascotFeedback('success', `已切换到「${item.label}」`);
+          emitMascotFeedback('success', `已切换到「${maskedLabel}」`);
           return {
             accountStatus: 'confirmed',
             deviceOutcome: 'unsupported',
@@ -773,7 +776,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
       else if (st?.deleteAccount) await st.deleteAccount(item.id);
       else throw new Error('这个平台暂不支持移除账号。');
       setItems(readSnapshot());
-      emitMascotFeedback('nod', `已移除「${item.label}」`);
+      emitMascotFeedback('nod', `已移除「${maskAccountLabel(item.label)}」`);
     },
     [readSnapshot],
   );
@@ -905,7 +908,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
       }
       await STORE_MAP[pid]?.getState().fetchAccounts?.();
       setItems(readSnapshot());
-      emitMascotFeedback('success', `已添加「${label}」`);
+      emitMascotFeedback('success', `已添加「${maskAccountLabel(label)}」`);
     },
     [readSnapshot],
   );

@@ -128,6 +128,25 @@
   flex-wrap: wrap;
 }
 
+.pst-copy-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--dt-err) 42%, transparent);
+  background: color-mix(in srgb, var(--dt-err) 10%, var(--dt-surface));
+  color: var(--dt-fg);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.pst-copy-error-icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--dt-err);
+}
+
 /* Layer 2: Line-by-line remediation */
 .pst-findings {
   display: flex;

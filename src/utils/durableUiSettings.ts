@@ -418,8 +418,14 @@ export function readDurableUiSetting(key: SettingKey): string | null {
   const preview = pending.get(key);
   if (preview) return preview.value;
   if (snapshot?.values[key] !== undefined) return snapshot.values[key];
+  if (key === 'agtools.privacy_mode_enabled') {
+    const legacyPrivacy = readLegacy(key);
+    if (legacyPrivacy !== null && settingFor(key)?.valid(legacyPrivacy)) {
+      return legacyPrivacy;
+    }
+    return '1';
+  }
   if (hydrated) return key === 'agtools.codex.top_layout.v1' ? invalidLegacyTopLayout : null;
-  if (key === 'agtools.privacy_mode_enabled') return '1';
   const legacy = readLegacy(key);
   return legacy !== null && (key === 'agtools.codex.top_layout.v1' || settingFor(key)?.valid(legacy))
     ? legacy : null;

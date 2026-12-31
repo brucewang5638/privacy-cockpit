@@ -6,21 +6,28 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Background probes only. Interactive terminal launches must keep their console.
+///
+/// NOTE: On Windows 11 (ConPTY / headless child creation), passing `-WindowStyle Hidden`
+/// alongside `CREATE_NO_WINDOW` (`0x0800_0000`) causes `powershell.exe` to block inside
+/// `ShowWindow(GetConsoleWindow(), SW_HIDE)`. `CREATE_NO_WINDOW` already suppresses any
+/// console window at the Win32 `CreateProcessW` level, so `-WindowStyle` must be stripped.
 #[cfg(any(windows, test))]
 pub(crate) fn build_powershell_command(
     executable: impl AsRef<std::ffi::OsStr>,
     args: &[&str],
 ) -> Command {
     let mut final_args: Vec<String> = vec![
-        "-WindowStyle".to_string(),
-        "Hidden".to_string(),
+        "-NoLogo".to_string(),
         "-NonInteractive".to_string(),
         "-NoProfile".to_string(),
     ];
     let mut index = 0;
     while index < args.len() {
         let arg = args[index];
-        if arg.eq_ignore_ascii_case("-NoProfile") || arg.eq_ignore_ascii_case("-NonInteractive") {
+        if arg.eq_ignore_ascii_case("-NoLogo")
+            || arg.eq_ignore_ascii_case("-NoProfile")
+            || arg.eq_ignore_ascii_case("-NonInteractive")
+        {
             index += 1;
             continue;
         }
@@ -31,7 +38,7 @@ pub(crate) fn build_powershell_command(
         if arg.eq_ignore_ascii_case("-Command") {
             let script = args.get(index + 1).copied().unwrap_or("");
             let wrapped = format!(
-                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; {}",
+                "$__utf8=[System.Text.UTF8Encoding]::new($false); try {{ [Console]::OutputEncoding=$__utf8 }} catch {{}}; $OutputEncoding=$__utf8; {}",
                 script
             );
             final_args.push("-Command".to_string());
@@ -190,7 +197,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn background_powershell_always_hides_before_the_script() {
+    fn background_powershell_strips_window_style_and_normalizes_headless_flags() {
         let command = build_powershell_command(
             "pwsh.exe",
             &[
@@ -210,10 +217,9 @@ mod tests {
             .collect();
         assert_eq!(command.get_program(), "pwsh.exe");
         assert_eq!(
-            &args[..7],
+            &args[..6],
             &[
-                "-WindowStyle",
-                "Hidden",
+                "-NoLogo",
                 "-NonInteractive",
                 "-NoProfile",
                 "-ExecutionPolicy",
@@ -221,7 +227,7 @@ mod tests {
                 "-Command"
             ]
         );
-        assert_eq!(args.len(), 8);
-        assert!(args[7].ends_with("Write-Output '-WindowStyle'"));
+        assert_eq!(args.len(), 7);
+        assert!(args[6].ends_with("Write-Output '-WindowStyle'"));
     }
 }

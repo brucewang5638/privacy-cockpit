@@ -1,6 +1,7 @@
 import { extractSoonestResetMs } from './vaultFilterSort';
 import { supportsVaultWarmup, warmupVaultAccounts, type VaultWarmupSummary } from './vaultWarmupService';
 import type { UnifiedVaultAccount } from './vaultTypes';
+import { maskAccountLabel } from '../../utils/privacy';
 
 export const AUTO_WARMUP_CHANGED_EVENT = 'privacy-cockpit:auto-warmup-changed';
 const ENABLED_KEY = 'privacy_cockpit.auto_warmup.v1';
@@ -221,7 +222,7 @@ export async function runAutoWarmupPass(
       const summary = await warmupFn([account]);
       if (summary.succeeded > 0) {
         succeeded += summary.succeeded;
-        labels.push(account.label);
+        labels.push(maskAccountLabel(account.label));
         stateMap[key] = {
           ...stateMap[key],
           lastWarmupAtMs: nowMs,
@@ -235,7 +236,7 @@ export async function runAutoWarmupPass(
       }
     } catch (err) {
       failed += 1;
-      errors.push(`${account.label}: ${err instanceof Error ? err.message : String(err)}`);
+      errors.push(`${maskAccountLabel(account.label)}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 

@@ -1,6 +1,7 @@
 import type { PlatformId } from '../../types/platform';
 import type { AccountSwitchResult } from '../songsongVaultService';
 import type { PlatformActiveAccountState } from './vaultTypes';
+import { maskAccountLabel, maskEmailsInText } from '../../utils/privacy';
 
 export const REQUEST_SUPERSEDED_REASON_CODE = 'REQUEST_SUPERSEDED';
 
@@ -96,16 +97,18 @@ export function resolveSwitchUiFeedback(args: {
   platformId: PlatformId;
   platformLabel: string;
   accountLabel: string;
-  maskedAccountLabel: string;
+  maskedAccountLabel?: string;
   supportsRestart: boolean;
 }): SwitchUiFeedback {
   const { result, platformId, platformLabel, accountLabel, maskedAccountLabel, supportsRestart } = args;
+  const safeAccountLabel = maskedAccountLabel || maskAccountLabel(accountLabel);
+  const safeMessage = maskEmailsInText(result.message);
 
   if (result.accountStatus !== 'confirmed') {
     return {
       banner: null,
       notice: {
-        text: result.message || '切换结果未确认，请核对当前账号。',
+        text: safeMessage || '切换结果未确认，请核对当前账号。',
         error: true,
       },
     };
@@ -116,24 +119,24 @@ export function resolveSwitchUiFeedback(args: {
       banner: {
         platformId,
         platformLabel,
-        accountLabel,
-        extraNote: result.isWarning ? undefined : result.message || undefined,
+        accountLabel: safeAccountLabel,
+        extraNote: result.isWarning ? undefined : safeMessage || undefined,
       },
-      notice: result.isWarning && result.message
-        ? { text: result.message, error: true }
+      notice: result.isWarning && safeMessage
+        ? { text: safeMessage, error: true }
         : null,
     };
   }
 
-  if (result.message) {
+  if (safeMessage) {
     return {
       banner: null,
-      notice: { text: result.message, error: result.isWarning },
+      notice: { text: safeMessage, error: result.isWarning },
     };
   }
 
   return {
     banner: null,
-    notice: { text: `已切换到「${maskedAccountLabel}」（${platformLabel}）。` },
+    notice: { text: `已切换到「${safeAccountLabel}」（${platformLabel}）。` },
   };
 }

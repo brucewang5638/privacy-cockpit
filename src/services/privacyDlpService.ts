@@ -96,11 +96,42 @@ interface PatternRule {
   replacement: string;
 }
 
+/**
+ * Unified PEM / OpenSSH / PGP private key block pattern shared across DLP scanners.
+ * Matches:
+ * 1. Complete multi-line blocks up to matching END marker (without crossing another BEGIN marker).
+ * 2. Truncated blocks missing END marker, including:
+ *    - optional RFC 1421 / OpenSSH armor headers (Proc-Type, DEK-Info, Comment, Version, etc.)
+ *    - blank lines between BEGIN / armor headers and Base64 body
+ *    - indented Base64 body lines (spaces or tabs)
+ *    - short final Base64 tail lines (1–15 chars, with or without '=' padding)
+ *    - partially copied END footer prefixes (e.g. '-----END RSA PRIV')
+ */
+const PRIVATE_KEY_ARMOR_HEADER_LINE =
+  String.raw`\r?\n(?:[ \t]*\r?\n)*[ \t]*(?:(?:Proc-Type|DEK-Info|Comment|Version|Hash)[ \t]*:[ \t]*[^\r\n]+|[A-Za-z0-9-]+:[ \t]*[A-Za-z0-9+/=,_.-]+)[ \t]*(?=\r?\n|$)`;
+const PRIVATE_KEY_FULL_BODY_LINE =
+  String.raw`(?:\r?\n(?:[ \t]*\r?\n)*[ \t]*(?:[A-Za-z0-9+/]{12,}={0,2}|(?=[A-Za-z0-9+/=]*[0-9+/=])[A-Za-z0-9+/]{4,11}={0,2})[ \t]*(?=\r?\n|$))`;
+const PRIVATE_KEY_SHORT_TAIL_LINE =
+  String.raw`(?:\r?\n[ \t]*(?=[A-Za-z0-9+/=]*[A-Z0-9+/=])[A-Za-z0-9+/]{1,15}={0,2}[ \t]*(?=\r?\n|$))`;
+const PRIVATE_KEY_PARTIAL_END_LINE =
+  String.raw`(?:\r?\n[ \t]*-{2,}END[A-Z0-9 -]*[ \t]*(?=\r?\n|$))`;
+
+export const PRIVATE_KEY_BLOCK_SOURCE =
+  String.raw`-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[ \t]*(?:(?:(?!-----BEGIN [A-Z0-9 ]*PRIVATE KEY)[\s\S])*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:` +
+  `(?:${PRIVATE_KEY_ARMOR_HEADER_LINE})*` +
+  `${PRIVATE_KEY_FULL_BODY_LINE}*` +
+  `${PRIVATE_KEY_SHORT_TAIL_LINE}?` +
+  `${PRIVATE_KEY_PARTIAL_END_LINE}?` +
+  `))`;
+
+export function createPrivateKeyBlockRegex(): RegExp {
+  return new RegExp(PRIVATE_KEY_BLOCK_SOURCE, 'g');
+}
+
 const RULES: PatternRule[] = [
   {
     categoryId: 'private_key',
-    // Match both complete PEM private key blocks and truncated blocks missing END footer.
-    regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:\r?\n(?:[A-Za-z0-9+/=]{16,}|[A-Za-z0-9-]+:\s*\S+))*)/g,
+    regex: createPrivateKeyBlockRegex(),
     replacement: '[已脱敏:私钥内容]',
   },
   {
@@ -250,23 +281,56 @@ export function removeSensitiveLines(text: string, lineNumbers: number[]): strin
   return kept.join(hasCrlf ? '\r\n' : '\n');
 }
 
-export function expandFindingLineNumbers(findings: readonly Pick<DlpFinding, 'line' | 'endLine'>[]): number[] {
+export function expandFindingLineNumbers(
+  findings: readonly Pick<DlpFinding, 'line' | 'endLine'>[],
+  allFindings?: readonly Pick<DlpFinding, 'line' | 'endLine'>[],
+): number[] {
   const nums = new Set<number>();
-  for (const f of findings) {
+  const addRange = (f: Pick<DlpFinding, 'line' | 'endLine'>) => {
     const start = Math.max(1, f.line);
     const end = Math.max(start, f.endLine ?? start);
     for (let line = start; line <= end; line += 1) {
       nums.add(line);
     }
+  };
+
+  for (const f of findings) {
+    addRange(f);
   }
+
+  if (allFindings && allFindings.length > 0 && nums.size > 0) {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const other of allFindings) {
+        const start = Math.max(1, other.line);
+        const end = Math.max(start, other.endLine ?? start);
+        let overlaps = false;
+        let allIncluded = true;
+        for (let line = start; line <= end; line += 1) {
+          if (nums.has(line)) {
+            overlaps = true;
+          } else {
+            allIncluded = false;
+          }
+        }
+        if (overlaps && !allIncluded) {
+          addRange(other);
+          changed = true;
+        }
+      }
+    }
+  }
+
   return Array.from(nums).sort((a, b) => a - b);
 }
 
 export function removeFindingsLines(
   text: string,
   findings: readonly Pick<DlpFinding, 'line' | 'endLine'>[],
+  allFindings?: readonly Pick<DlpFinding, 'line' | 'endLine'>[],
 ): string {
-  return removeSensitiveLines(text, expandFindingLineNumbers(findings));
+  return removeSensitiveLines(text, expandFindingLineNumbers(findings, allFindings));
 }
 
 export function formatLineRanges(lineNumbers: readonly number[]): string {
@@ -310,7 +374,12 @@ export function scanSensitiveText(
     return { findings, redactedText: '', countsByTier };
   }
 
-  // First collect findings from original text for accurate line numbers
+  // First collect findings from original text for accurate line numbers.
+  // Track private_key character spans so random Base64 chunks inside a key block
+  // do not trigger spurious sub-matches, and expand any finding sharing a line
+  // with a multi-line private_key block so single-finding deletion never orphans key body lines.
+  const privateKeyCharSpans: Array<{ start: number; end: number }> = [];
+
   for (const rule of RULES) {
     const meta = categoryMap.get(rule.categoryId);
     if (!meta) continue;
@@ -321,10 +390,22 @@ export function scanSensitiveText(
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
       const matched = m[0];
+      const matchStart = m.index;
+      const matchEnd = m.index + matched.length;
+
+      if (rule.categoryId === 'private_key') {
+        privateKeyCharSpans.push({ start: matchStart, end: matchEnd });
+      } else if (
+        privateKeyCharSpans.some((span) => matchStart >= span.start && matchEnd <= span.end)
+      ) {
+        if (m.index === re.lastIndex) re.lastIndex += 1;
+        continue;
+      }
+
       const fp = quickFingerprint(rule.categoryId, matched);
       const ignored = allowSet.has(fp);
-      const line = lineNumberAt(text, m.index);
-      const endLine = Math.max(line, lineNumberAt(text, m.index + Math.max(0, matched.length - 1)));
+      const line = lineNumberAt(text, matchStart);
+      const endLine = Math.max(line, lineNumberAt(text, matchStart + Math.max(0, matched.length - 1)));
       const keyHint = extractSafeKeyHint(rule.categoryId, matched);
       const { lineHeadline, remediationStep } = buildRemediation(
         rule.categoryId,
@@ -333,7 +414,7 @@ export function scanSensitiveText(
         keyHint,
       );
       findings.push({
-        id: `${rule.categoryId}-${m.index}-${findings.length}`,
+        id: `${rule.categoryId}-${matchStart}-${findings.length}`,
         fingerprint: fp,
         categoryId: rule.categoryId,
         categoryLabel: meta.label,
@@ -353,6 +434,23 @@ export function scanSensitiveText(
         countsByTier[meta.tier] += 1;
       }
       if (m.index === re.lastIndex) re.lastIndex += 1;
+    }
+  }
+
+  // Ensure any finding sharing a line with a multi-line private_key block covers
+  // the full key block range so deleting that single finding never leaves headless key bytes.
+  const activePrivateKeys = findings.filter(
+    (f) => f.categoryId === 'private_key' && !f.ignored && f.endLine > f.line,
+  );
+  if (activePrivateKeys.length > 0) {
+    for (const f of findings) {
+      if (f.categoryId === 'private_key') continue;
+      for (const pk of activePrivateKeys) {
+        if (f.line <= pk.endLine && f.endLine >= pk.line) {
+          f.line = Math.min(f.line, pk.line);
+          f.endLine = Math.max(f.endLine, pk.endLine);
+        }
+      }
     }
   }
 

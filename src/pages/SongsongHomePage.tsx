@@ -1,4 +1,4 @@
-import { isPrivacyModeEnabledByDefault, maskSensitiveValue } from '../utils/privacy';
+import { maskAccountLabel } from '../utils/privacy';
 import { displayError } from '../utils/displayError';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -112,10 +112,11 @@ export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
       buildWorkbenchModel({
         tauriLive,
         loading,
-        // 与账号中心遵守同一隐藏设置，避免工作台卡片重新显示完整邮箱。
-        accounts: isPrivacyModeEnabledByDefault()
-          ? accountsApi.items.map((item) => ({ ...item, label: maskSensitiveValue(item.label, true) }))
-          : accountsApi.items,
+        // 与账号中心统一默认脱敏规则，防止共享屏幕时工作台直接暴露完整邮箱或账号。
+        accounts: accountsApi.items.map((item) => ({
+          ...item,
+          label: maskAccountLabel(item.label),
+        })),
         activeAccountStates: accountsApi.activeStates,
         providersCount: providersApi.providers.length,
         privacy,

@@ -98,7 +98,7 @@ import {
   restartPlatformClient,
   supportsClientRestart,
 } from '../services/vault/vaultClientRestartService';
-import { maskSensitiveValue } from '../utils/privacy';
+import { maskAccountLabel } from '../utils/privacy';
 import { AccountRecycleBinModal } from '../components/AccountRecycleBinModal';
 import { SwitchPreflightDialog } from '../components/vault/SwitchPreflightDialog';
 import {
@@ -207,7 +207,7 @@ export function SongsongAccountVaultPage({
   const [batch, setBatch] = useState<AbortController | null>(null);
   const [initialized, setInitialized] = useState(false);
   const reloadAccounts = accountsApi.refresh;
-  const maskLabel = (value: string) => maskSensitiveValue(value, true);
+  const maskLabel = (value: string) => maskAccountLabel(value);
   const formatAccountLabel = (rowKey: string, value: string) =>
     revealedKeys.has(rowKey) ? value : maskLabel(value);
   const toggleRevealEmail = (rowKey: string) => {

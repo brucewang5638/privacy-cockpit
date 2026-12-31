@@ -52,7 +52,10 @@ export function PreSendTextChecker({
 }: PreSendTextCheckerProps) {
   const [text, setText] = useState('');
   const [copiedMode, setCopiedMode] = useState<'lines' | 'redacted' | 'raw' | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const [checkedAt, setCheckedAt] = useState<string>('');
+  const editVersionRef = useRef(0);
+  const copySeqRef = useRef(0);
 
   const scan = useMemo(() => scanSensitiveText(text, actions), [text, actions]);
   const activeFindings = useMemo(
@@ -73,8 +76,11 @@ export function PreSendTextChecker({
   );
 
   const handleTextChange = (next: string) => {
+    editVersionRef.current += 1;
+    copySeqRef.current += 1;
     setText(next);
     setCopiedMode(null);
+    setCopyError(null);
     if (next.trim()) {
       setCheckedAt(formatNowTime());
     } else {
@@ -82,25 +88,82 @@ export function PreSendTextChecker({
     }
   };
 
+  const writeClipboardText = async (value: string): Promise<void> => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      throw new Error('CLIPBOARD_UNAVAILABLE');
+    }
+    await navigator.clipboard.writeText(value);
+  };
+
+  const scheduleCopiedReset = (mode: 'lines' | 'redacted' | 'raw', reqId: number) => {
+    setTimeout(() => {
+      if (copySeqRef.current === reqId) {
+        setCopiedMode((cur) => (cur === mode ? null : cur));
+      }
+    }, 2000);
+  };
+
   const copyText = async (value: string, mode: 'lines' | 'redacted' | 'raw') => {
+    const expectedEditVersion = editVersionRef.current;
+    const reqId = ++copySeqRef.current;
     try {
-      await navigator.clipboard.writeText(value);
+      await writeClipboardText(value);
+      if (editVersionRef.current !== expectedEditVersion || copySeqRef.current !== reqId) {
+        return;
+      }
+      setCopyError(null);
       setCopiedMode(mode);
-      window.setTimeout(() => setCopiedMode((cur) => (cur === mode ? null : cur)), 2000);
+      scheduleCopiedReset(mode, reqId);
     } catch {
+      if (editVersionRef.current !== expectedEditVersion || copySeqRef.current !== reqId) {
+        return;
+      }
       setCopiedMode(null);
+      setCopyError(
+        mode === 'raw'
+          ? '未能写入剪贴板，请手动选中文本框内容复制。'
+          : '未能写入剪贴板。系统剪贴板中可能仍包含未清理的敏感原文，请勿直接粘贴发送。',
+      );
     }
   };
 
   const handleRemoveFinding = (finding: DlpFinding) => {
-    const next = removeFindingsLines(text, [finding]);
+    const next = removeFindingsLines(text, [finding], activeFindings);
     handleTextChange(next);
   };
 
   const handleRemoveAllAndCopy = async () => {
+    const expectedEditVersion = editVersionRef.current;
+    const reqId = ++copySeqRef.current;
     const next = cleanedByLineRemoval;
-    handleTextChange(next);
-    await copyText(next, 'lines');
+    try {
+      await writeClipboardText(next);
+    } catch {
+      if (editVersionRef.current !== expectedEditVersion || copySeqRef.current !== reqId) {
+        return;
+      }
+      setCopiedMode(null);
+      setCopyError(
+        '未能写入剪贴板，已保留当前输入内容。系统剪贴板中可能仍包含未清理的敏感原文，请勿直接粘贴发送。',
+      );
+      return;
+    }
+
+    // Ignore stale clipboard resolution if user modified input while clipboard write was pending.
+    if (editVersionRef.current !== expectedEditVersion || copySeqRef.current !== reqId) {
+      return;
+    }
+
+    editVersionRef.current += 1;
+    setText(next);
+    setCopyError(null);
+    setCopiedMode('lines');
+    if (next.trim()) {
+      setCheckedAt(formatNowTime());
+    } else {
+      setCheckedAt('');
+    }
+    scheduleCopiedReset('lines', reqId);
   };
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -241,16 +304,29 @@ export function PreSendTextChecker({
                 className="dt-btn"
                 onClick={() => void copyText(text, 'raw')}
               >
-                {copiedMode === 'raw' ? (
+                {copiedMode === 'raw' || copiedMode === 'lines' ? (
                   <ClipboardCheck size={13} aria-hidden="true" />
                 ) : (
                   <Copy size={13} aria-hidden="true" />
                 )}
-                <span>{copiedMode === 'raw' ? '已复制' : '复制文本'}</span>
+                <span>
+                  {copiedMode === 'lines'
+                    ? '已删行并复制'
+                    : copiedMode === 'raw'
+                      ? '已复制'
+                      : '复制文本'}
+                </span>
               </button>
             </div>
           </div>
         )
+      )}
+
+      {copyError && (
+        <div className="pst-copy-error" role="alert">
+          <AlertTriangle size={15} className="pst-copy-error-icon" aria-hidden="true" />
+          <span>{copyError}</span>
+        </div>
       )}
 
       {/* Layer 2: 为什么这么做（逐行定位 + 单行删除） */}

@@ -293,8 +293,8 @@ test('AccountMigrationModal opens directly in targeted OAuth view when reauthTar
     }),
   );
 
-  assert.match(html, /授权登录 · brucewanggemini01@gmail\.com/);
-  assert.match(html, /brucewanggemini01@gmail\.com/);
+  assert.match(html, /授权登录 · br\*\*\*1@g\*\*\*l\.com/);
+  assert.ok(!html.includes('brucewanggemini01@gmail.com'), 'reauth dialog must mask full email by default');
   assert.match(html, /打开浏览器授权 Antigravity/);
   assert.ok(!html.includes('ss-mig-cat-scroll'), 'must skip scan list in targeted reauth mode');
 });

@@ -3,6 +3,7 @@ import type { PlatformId } from '../../types/platform';
 import { testCodexWakeup } from '../codexWakeupService';
 import type { UnifiedVaultAccount } from './vaultTypes';
 import { displayError } from '../../utils/displayError';
+import { maskAccountLabel } from '../../utils/privacy';
 
 export const WARMUP_PROMPTS: readonly string[] = [
   'Reply with only OK.',
@@ -71,7 +72,7 @@ export async function warmupVaultAccounts(
           succeededItems.push(item);
         } catch (err) {
           failed += 1;
-          errors.push(`${item.label}: ${displayError(err)}`);
+          errors.push(`${maskAccountLabel(item.label)}: ${displayError(err)}`);
         }
       }
     } catch (err) {
@@ -97,7 +98,7 @@ export async function warmupVaultAccounts(
         } else {
           failed += 1;
           errors.push(
-            `${item.label}: ${displayError(rec?.error || '预热未成功返回')}`,
+            `${maskAccountLabel(item.label)}: ${displayError(rec?.error || '预热未成功返回')}`,
           );
         }
       }

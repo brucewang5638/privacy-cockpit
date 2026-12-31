@@ -4,6 +4,7 @@
  * - `hook_client_verified`: client pre-send hook verified in real client
  * - `paste_check_only`: manual local inspection only (NEVER claims the client blocked sending)
  */
+import { createPrivateKeyBlockRegex } from './privacyDlpService';
 
 export type DlpFindingSeverity = 'high' | 'medium';
 
@@ -53,7 +54,7 @@ const RULES: readonly SecretRule[] = [
   {
     category: '私钥片段',
     severity: 'high',
-    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g,
+    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g,
     placeholder: '[已移除私钥标记]',
     suggestion: '立即删去整个私钥块，绝不要发给外部 AI。',
   },
@@ -79,9 +80,6 @@ function maskValue(raw: string): string {
   return `${trimmed.slice(0, 4)}…${trimmed.slice(-3)}`;
 }
 
-const FULL_PRIVATE_KEY_BLOCK_RE =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
-
 function lineNumberAtOffset(text: string, offset: number): number {
   let line = 1;
   const limit = Math.min(offset, text.length);
@@ -98,10 +96,11 @@ export function inspectTextBeforeSend(
   const findings: DlpLineFinding[] = [];
   let seq = 0;
 
-  // Strip full multi-line PEM private key blocks FIRST so base64 key body bytes
+  // Strip both complete and truncated multi-line PEM private key blocks FIRST
+  // (using the unified private key block recognizer) so base64 key body bytes
   // can never leak into `redactedText`. Preserve newline count so line numbers match.
-  FULL_PRIVATE_KEY_BLOCK_RE.lastIndex = 0;
-  const textWithoutPemBlocks = rawText.replace(FULL_PRIVATE_KEY_BLOCK_RE, (block, offset: number) => {
+  const privateKeyBlockRe = createPrivateKeyBlockRegex();
+  const textWithoutPemBlocks = rawText.replace(privateKeyBlockRe, (block, offset: number) => {
     seq += 1;
     const startLine = lineNumberAtOffset(rawText, offset);
     findings.push({

@@ -1,4 +1,5 @@
 import { displayError } from '../../utils/displayError';
+import { maskAccountLabel } from '../../utils/privacy';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -768,7 +769,7 @@ export function AccountMigrationModal({
             id: item.id,
             kind: 'account',
             platformId: pid,
-            name: item.label,
+            name: maskAccountLabel(item.label),
             status: 'needs_auth',
             message: item.reason,
           });
@@ -819,7 +820,7 @@ export function AccountMigrationModal({
               id: item.id,
               kind: 'account',
               platformId: pid,
-              name: item.label,
+              name: maskAccountLabel(item.label),
               status: 'succeeded',
               message: msg,
             });
@@ -828,7 +829,7 @@ export function AccountMigrationModal({
               id: item.id,
               kind: 'account',
               platformId: pid,
-              name: item.label,
+              name: maskAccountLabel(item.label),
               status: 'failed',
               message: displayError(err),
             });
@@ -844,7 +845,7 @@ export function AccountMigrationModal({
             id: item.id,
             kind: 'account',
             platformId: pid,
-            name: item.label,
+            name: maskAccountLabel(item.label),
             status: 'succeeded',
             message: msg,
           });
@@ -853,7 +854,7 @@ export function AccountMigrationModal({
             id: item.id,
             kind: 'account',
             platformId: pid,
-            name: item.label,
+            name: maskAccountLabel(item.label),
             status: 'failed',
             message: displayError(err),
           });
@@ -967,7 +968,7 @@ export function AccountMigrationModal({
           id: pid,
           kind: 'account',
           platformId: pid,
-          name: accountLabel,
+          name: maskAccountLabel(accountLabel),
           status: 'succeeded',
           message: `已通过浏览器 OAuth 登录并导入 ${getOAuthPlatformLabel(pid)} 账号。`,
         },
@@ -1093,7 +1094,7 @@ export function AccountMigrationModal({
         />
         <div className="ss-mig-item-main">
           <div className="ss-mig-item-top">
-            <strong>{entry.label}</strong>
+            <strong>{maskAccountLabel(entry.label)}</strong>
             {badges.map((badge) => {
               const isMatched =
                 activeTab !== 'all' &&
@@ -1203,7 +1204,7 @@ export function AccountMigrationModal({
             )}
             <strong>
               {isTargetedReauth && step !== 'report'
-                ? `${reauthTarget?.authStatus === 'pending_oauth' ? '授权登录' : '重新授权'} · ${reauthTarget?.label}`
+                ? `${reauthTarget?.authStatus === 'pending_oauth' ? '授权登录' : '重新授权'} · ${maskAccountLabel(reauthTarget?.label)}`
                 : step === 'discover'
                   ? `添加账号 · ${scopedTitle}`
                   : step === 'report'
@@ -1521,7 +1522,7 @@ export function AccountMigrationModal({
                   {reauthTarget ? (
                     <div className="ss-mig-oauth-panel">
                       <p className="ss-vault-help" style={{ margin: 0 }}>
-                        目标账号：<strong>{reauthTarget.email || reauthTarget.label}</strong>
+                        目标账号：<strong>{maskAccountLabel(reauthTarget.email || reauthTarget.label)}</strong>
                         （{activeOAuthPlatformLabel}）。请在浏览器中核对邮箱和工作区。选错账号可能会添加另一个账号。
                       </p>
                       {reauthTarget.validationUrl && (

@@ -48,3 +48,22 @@ test('多行 PEM 私钥块整块脱敏，不残留 Base64 正文', () => {
   assert.match(res.redactedText, /\[已移除私钥块\]/);
   assert.doesNotMatch(res.redactedText, /sk-1234567890abcdefghij/);
 });
+
+test('截断私钥（含空行、缩进与短尾行）在 inspectTextBeforeSend 中同样整块脱敏不残留正文', () => {
+  const sample = [
+    'deploy log start',
+    '  -----BEGIN OPENSSH PRIVATE KEY-----',
+    '  Proc-Type: 4,ENCRYPTED',
+    '',
+    '    MIIEowIBAAKCAQEATRUNCATEDSECRETBODY1111',
+    '    9fK2mQ==',
+    'after line: Error ECONNRESET',
+  ].join('\n');
+
+  const res = inspectTextBeforeSend(sample);
+  assert.equal(res.hasRisk, true);
+  assert.ok(res.findings.some((f) => f.line === 2 && f.category === '私钥片段'));
+  assert.doesNotMatch(res.redactedText, /TRUNCATEDSECRETBODY1111/);
+  assert.doesNotMatch(res.redactedText, /9fK2mQ==/);
+  assert.match(res.redactedText, /after line: Error ECONNRESET/);
+});

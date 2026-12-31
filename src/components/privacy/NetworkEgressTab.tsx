@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { PlatformId } from '../../types/platform';
 import { getPlatformLabel, renderPlatformIcon } from '../../utils/platformMeta';
+import { maskAccountLabel } from '../../utils/privacy';
 import {
   discoverLocalClashProfiles,
   getGlobalProxyConfig,
@@ -563,7 +564,7 @@ export function NetworkEgressTab({
           await providerAccountProxyApi(row.platformId).clear(row.accountId);
           await loadOtherPlatformBindings();
         }
-        onNotice(`「${row.label}」已切回跟随电脑网络。`);
+        onNotice(`「${maskAccountLabel(row.label)}」已切回跟随电脑网络。`);
         return;
       }
       const [sourceId, itemId] = value.split('::');
@@ -580,7 +581,7 @@ export function NetworkEgressTab({
         await providerAccountProxyApi(row.platformId).bind(row.accountId, sourceId, itemId, selections);
         await loadOtherPlatformBindings();
       }
-      onNotice(`已为「${row.label}」选好线路，重启软件后生效。`);
+      onNotice(`已为「${maskAccountLabel(row.label)}」选好线路，重启软件后生效。`);
     } catch (err) {
       onNotice(`设置失败：${t(catalogErrorKey(err))}`, true);
     } finally {
@@ -598,7 +599,7 @@ export function NetworkEgressTab({
     try {
       const res = await testCodexAccountProxy(row.accountId, `probe-${Date.now()}`, null);
       setAccountIpMap((prev) => ({ ...prev, [row.accountId]: `${res.ip} (${res.latencyMs}ms)` }));
-      onNotice(`「${row.label}」这次测试看到的出口：${res.ip}（${res.latencyMs}ms）`);
+      onNotice(`「${maskAccountLabel(row.label)}」这次测试看到的出口：${res.ip}（${res.latencyMs}ms）`);
     } catch (err) {
       onNotice(`测试失败：${t(catalogErrorKey(err))}`, true);
     } finally {
@@ -685,7 +686,7 @@ export function NetworkEgressTab({
                   <div className="dt-row-info" style={{ minWidth: 200 }}>
                     <span className="dt-row-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       {renderPlatformIcon(row.platformId, 14)}
-                      <span>{row.label}</span>
+                      <span>{maskAccountLabel(row.label)}</span>
                       {effectiveSelectedAgent === 'all' && (
                         <span className="dt-tag">{getPlatformLabel(row.platformId, t)}</span>
                       )}
@@ -699,7 +700,7 @@ export function NetworkEgressTab({
                   <div className="ps-btn-row" style={{ flexWrap: 'wrap' }}>
                     <select
                       className="dt-select"
-                      aria-label={`给 ${row.label} 选线路`}
+                      aria-label={`给 ${maskAccountLabel(row.label)} 选线路`}
                       disabled={busy || !backendLive}
                       value={selectedVal}
                       onChange={(event) => {
