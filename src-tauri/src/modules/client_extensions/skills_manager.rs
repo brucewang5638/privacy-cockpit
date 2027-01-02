@@ -1333,39 +1333,39 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn detects_shared_skills_directories_across_instances() {
+    fn detects_shared_skills_directories_across_clients() {
         let home = tempfile::tempdir().unwrap();
         let default_home = home.path().join(".codex");
         let default_skills = default_home.join("skills");
         fs::create_dir_all(&default_skills).unwrap();
-        let instance_dir = home.path().join("instance-a");
-        fs::create_dir_all(&instance_dir).unwrap();
-        std::os::unix::fs::symlink(&default_skills, instance_dir.join("skills")).unwrap();
+        // 两个客户端指向同一物理目录时，变更预览必须标出双方。
+        let cursor_dir = home.path().join(".cursor");
+        fs::create_dir_all(&cursor_dir).unwrap();
+        std::os::unix::fs::symlink(&default_skills, cursor_dir.join("skills")).unwrap();
 
-        let roots = vec![instance_root("a", "A", &instance_dir)];
-        let targets = discover_targets_with_instance_roots(home.path(), &default_home, &roots);
+        let targets = discover_targets_with_instance_roots(home.path(), &default_home, &[]);
 
         let default_target = targets
             .iter()
             .find(|target| target.target_id == "codex:__default__")
             .unwrap();
-        let instance_target = targets
+        let cursor_target = targets
             .iter()
-            .find(|target| target.target_id == "codex:a")
+            .find(|target| target.target_id == "cursor")
             .unwrap();
 
         assert_eq!(
             default_target.resolved_skills_dir_path,
-            instance_target.resolved_skills_dir_path
+            cursor_target.resolved_skills_dir_path
         );
         assert_eq!(
             default_target.shared_skills_group_key,
-            instance_target.shared_skills_group_key
+            cursor_target.shared_skills_group_key
         );
         assert!(default_target
             .shared_skills_target_ids
-            .contains(&"codex:a".to_string()));
-        assert!(instance_target
+            .contains(&"cursor".to_string()));
+        assert!(cursor_target
             .shared_skills_target_ids
             .contains(&"codex:__default__".to_string()));
     }

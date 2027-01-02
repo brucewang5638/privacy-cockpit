@@ -49,6 +49,11 @@ jobs:
             if (bins.length !== 1) throw Error("Expected one test binary");
             fs.appendFileSync(process.env.GITHUB_ENV, "TEST_BINARY=" + bins[0].executable.replaceAll("\\","/") + "\n");
           '
+      - name: Confirm shared skill directories on macOS
+        if: runner.os == 'macOS'
+        run: |
+          "$TEST_BINARY" detects_shared_skills_directories_across_clients --test-threads=1 | tee skills.log
+          grep -F '1 passed' skills.log
       - name: Export synthetic migration package
         run: node scripts/verify-desktop-transfer.cjs "$TEST_BINARY" --send
       - uses: actions/upload-artifact@v6
