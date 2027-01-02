@@ -83,16 +83,6 @@ if ((Test-Path -LiteralPath $consent) -and (Get-Content -LiteralPath $consent -R
     throw 'Sample must not enable analytics'
 }
 Write-Host 'PASS keyboard, line removal, focus and sample without consent'
-Invoke-Action '添加账号'
-$dialog = Find-Action '添加账号 ·' $true
-[System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-Start-Sleep -Milliseconds 550
-if ($window.FindAll($descendants, $all) | Where-Object { $_.Current.Name.StartsWith('添加账号 ·') }) {
-    throw 'Add dialog did not close'
-}
-Invoke-Action '工作台'
-$null = Find-Action '检查项目'
-Write-Host 'PASS cancel account setup and return to dashboard'
 Invoke-Action '设置'
 Set-Preference '自动检查更新' $update 'auto_check' $false
 Set-Preference '后台默认自动下载更新' $update 'auto_install' $false
@@ -101,3 +91,14 @@ Set-Preference '允许松松在本地统计与分析' $consent 'basicUsageStatsE
 Set-Preference '允许松松在本地统计与分析' $consent 'basicUsageStatsEnabled' $false
 Wait-Preference $consent 'localSemanticEnabled' $false
 Write-Host 'PASS local analytics granted then revoked'
+Invoke-Action '工作台'
+Invoke-Action '添加账号'
+$null = Find-Action '添加账号 ·' $true
+[System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+Start-Sleep -Milliseconds 550
+if ($window.FindAll($descendants, $all) | Where-Object { $_.Current.Name.StartsWith('添加账号 ·') }) {
+    throw 'Add dialog did not close'
+}
+Invoke-Action '工作台'
+$null = Find-Action '检查项目'
+Write-Host 'PASS cancel account setup and return to dashboard'

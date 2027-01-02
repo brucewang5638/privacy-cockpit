@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { verifyService } = require('./desktop-startup.cjs');
+const { verifyService, verifyDisabledPreferences } = require('./desktop-startup.cjs');
 
 test('正常启动须核对服务记录与同一 PID 真实监听，不能接受旧记录或外网绑定', () => {
   const app = { pid: 47, port: 19528, enabled: true };
@@ -18,4 +18,17 @@ test('正常启动须核对服务记录与同一 PID 真实监听，不能接受
   verifyService(disabled, null, []);
   assert.throws(() => verifyService(disabled, record, []));
   assert.throws(() => verifyService(disabled, null, socket));
+});
+
+test('关闭后重启必须读到明确的统计撤销和更新停用，缺文件、只关闭一项都不能视为通过', () => {
+  const consent = { basicUsageStatsEnabled: false, localSemanticEnabled: false, consentState: 'configured' };
+  const updates = { auto_check: false, auto_install: false };
+  verifyDisabledPreferences(consent, updates);
+  for (const state of [null, {}, { ...consent, consentState: 'uninitialized' },
+    { ...consent, basicUsageStatsEnabled: true }, { ...consent, localSemanticEnabled: true }]) {
+    assert.throws(() => verifyDisabledPreferences(state, updates));
+  }
+  for (const state of [null, {}, { ...updates, auto_install: true }, { ...updates, auto_check: true }]) {
+    assert.throws(() => verifyDisabledPreferences(consent, state));
+  }
 });

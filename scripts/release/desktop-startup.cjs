@@ -27,6 +27,14 @@ function verifyService({ pid, port, enabled }, record, sockets) {
   }
 }
 
+function verifyDisabledPreferences(consent, updates) {
+  assert.equal(consent?.consentState, 'configured');
+  assert.equal(consent?.basicUsageStatsEnabled, false);
+  assert.equal(consent?.localSemanticEnabled, false);
+  assert.equal(updates?.auto_check, false);
+  assert.equal(updates?.auto_install, false);
+}
+
 async function until(probe, message, seconds = 50) {
   const stop = Date.now() + seconds * 1000;
   do {
@@ -109,7 +117,7 @@ async function exercise(temp) {
         external_network_enabled: false, report_enabled: false, close_behavior: 'quit' }));
     }
     if (win && phase === 'fresh') {
-      // 仅预置关闭窗口后退出，避免驱动不可用时卡在确认框，其他项目均使用应用默认值。
+      // 仅预置关闭窗口后退出，其他项目均使用应用默认值。
       fs.writeFileSync(config, JSON.stringify({ close_behavior: 'quit' }), { flag: 'wx' });
     }
     const env = { ...process.env, PRIVACY_COCKPIT_DATA_DIR: data,
@@ -144,12 +152,31 @@ async function exercise(temp) {
       verifyService({ pid, port, enabled }, record, current.sockets);
       assert.ok(!fs.existsSync(path.join(data, 'account_usage_attribution.json')), '空库出现用量归因文件');
       console.log('PASS', phase, 'service state, default report off, no attribution file, window count', current.windows);
+      // 关闭后跨过后台任务的五分钟启动延迟。只查状态、进程和文件，不把静态设置当作断网证据。
+      const checkPreferences = () => {
+        if (win && !failures.length) verifyDisabledPreferences(
+          read(path.join(root, 'vault/privacy_consent.json')), read(path.join(data, 'update_settings.json')));
+      };
+      checkPreferences();
+      if (phase === 'disabled' && process.env.IDLE_PROBE === '1') {
+        const idleStart = Date.now();
+        for (const minute of [1, 5, 10]) {
+          await delay(Math.max(0, idleStart + minute * 60000 - Date.now()));
+          alive();
+          const next = observe(pid, temp);
+          assert.ok(next.windows > 0);
+          verifyService({ pid, port, enabled }, read(status), next.sockets);
+          checkPreferences();
+          assert.ok(!fs.existsSync(path.join(data, 'account_usage_attribution.json')));
+          console.log('PASS idle minute', minute, 'main RSS MiB', Math.round(next.rss / 1048576));
+        }
+      }
       if (win) {
         assert.equal(ps('(Get-Process -Id ' + pid + ').CloseMainWindow()'), 'True');
-
       } else run(path.join(temp, 'window-probe'), [String(pid), 'quit']);
       await until(() => child.exitCode !== null || child.signalCode, '正常退出超时', 30);
       assert.equal(child.exitCode, 0);
+      checkPreferences();
       console.log('EXIT status retained', fs.existsSync(status));
       if (fs.existsSync(status)) stale.push(phase);
       // 同一端口可再次独占绑定，才能证明实际释放。
@@ -178,4 +205,4 @@ if (require.main === module) {
     exercise(temp).catch(error => { console.error(error.message.split('\n')[0], error.stack.split('\n')[1]); process.exit(1); });
   }
 }
-module.exports = { verifyService };
+module.exports = { verifyService, verifyDisabledPreferences };
