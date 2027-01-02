@@ -89,17 +89,19 @@ async function reserve() {
   return server;
 }
 
-async function windowsPage(port, temp) {
-  // 仅在这台一次性运行器的 WebView2 上启用本机测试端口，不修改安装包或注入 IPC 替身。
+async function windowsPage(folder, temp) {
+  // WebView2 自行分配端口。只读本轮独立目录的就绪文件，不扫描其他应用的监听端口。
   const { chromium } = require(path.join(temp, 'browser-driver/node_modules/playwright-core'));
-  const endpoint = 'http://127.0.0.1:' + port;
-  await until(async () => {
-    try { return (await fetch(endpoint + '/json/version', { signal: AbortSignal.timeout(1500) })).ok; }
-    catch { return false; }
-  }, 'WebView2 未就绪', 20);
-  const browser = await chromium.connectOverCDP(endpoint, { timeout: 15000 });
-  return until(() => browser.contexts().flatMap(context => context.pages()).find(page => localPage(page.url())),
-    '未找到本机桌面入口');
+  const file = await until(() => [path.join(folder, 'EBWebView', 'DevToolsActivePort'),
+    path.join(folder, 'DevToolsActivePort')].find(name => fs.existsSync(name)), 'WebView2 未生成就绪文件', 18);
+  const [port, target] = fs.readFileSync(file, 'utf8').trim().split(/\r?\n/);
+  assert.match(port, /^\d+$/);
+  assert.match(target, /^\/devtools\/browser\/[a-z0-9-]+$/i);
+  const browser = await chromium.connectOverCDP('ws://127.0.0.1:' + port + target, { timeout: 10000 });
+  const page = await until(() => browser.contexts().flatMap(context => context.pages()).find(tab => localPage(tab.url())),
+    '未找到本机桌面入口', 20);
+  page.setDefaultTimeout(8000);
+  return page;
 }
 
 async function walkthrough(page) {
@@ -124,6 +126,11 @@ async function walkthrough(page) {
   await page.getByRole('button', { name: '收起粘贴检查' }).click();
   await until(() => text.evaluate(button => button === document.activeElement), '收起后焦点丢失', 4);
   console.log('PASS three actions, keyboard, sample, 2 -> 1 -> 0, retained context and focus');
+  await page.locator('.ss-rail-bottom button').first().click();
+  const consent = page.getByRole('switch', { name: '允许松松在本地统计与分析' });
+  await consent.waitFor({ state: 'visible' });
+  assert.equal(await consent.getAttribute('aria-checked'), 'false');
+  console.log('PASS sample used before consent, local analytics off');
 }
 
 async function exercise(temp) {
@@ -153,13 +160,9 @@ async function exercise(temp) {
     const env = { ...process.env, PRIVACY_COCKPIT_DATA_DIR: data,
       PRIVACY_COCKPIT_VAULT_DIR: path.join(root, 'vault') };
     assert.ok(!env.GH_TOKEN && !env.GITHUB_TOKEN);
-    let debug;
-    if (win) {
-      const socket = await reserve();
-      debug = socket.address().port;
-      await new Promise(resolve => socket.close(resolve));
+    if (win && phase === 'fresh') {
       env.WEBVIEW2_USER_DATA_FOLDER = path.join(root, 'webview');
-      env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=' + debug;
+      env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=0';
     }
     const start = Date.now();
     const child = spawn(exe, [], { cwd: root, env, stdio: 'ignore' });
@@ -176,13 +179,12 @@ async function exercise(temp) {
       const first = Date.now() - start;
       console.log('WINDOW', phase, first, 'ms, main process RSS', Math.round(initial.rss / 1048576), 'MiB');
       let page;
-      if (win) {
-        try { page = await windowsPage(debug, temp); }
+      if (win && phase === 'fresh') {
+        try { page = await windowsPage(env.WEBVIEW2_USER_DATA_FOLDER, temp); }
         catch (error) {
-          console.log('FAIL browser', error.message.split('\n')[0].slice(0, 100),
-            'alive', child.exitCode === null, 'status', fs.existsSync(status), 'profile', fs.existsSync(env.WEBVIEW2_USER_DATA_FOLDER),
-            'driverPort', ps('@(Get-NetTCPConnection -LocalPort ' + debug + ' -State Listen -ErrorAction SilentlyContinue).Count'),
-            'views', ps('@(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue).Count'));
+          console.log('FAIL browser', error.message.split('\\n')[0].slice(0, 100),
+            'alive', child.exitCode === null, 'profile', fs.existsSync(env.WEBVIEW2_USER_DATA_FOLDER),
+            'views with driver flag', ps("@(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object CommandLine -Match 'remote-debugging-port').Count"));
           failures.push('WebView2');
         }
       }
