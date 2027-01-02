@@ -284,6 +284,7 @@ fn record_host_key_proof(args: &[&str]) -> bool {
 // Quotes the Cockpit executable for OpenSSH KnownHostsCommand (`argv_split`).
 // Returns None when the path contains tokens or control characters that could
 // alter argument parsing or expansion.
+#[cfg(any(windows, test))]
 fn quote_known_hosts_exe_windows(exe: &Path) -> Option<String> {
     let exe = exe.to_str()?.replace('\\', "/");
     (!exe.is_empty() && !exe.contains(|c: char| matches!(c, '%' | '"') || c.is_control()))

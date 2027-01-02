@@ -1747,14 +1747,6 @@
         (rows, has_summary_windows)
     }
 
-    fn build_antigravity_window_rows(
-        lang: &str,
-        quota: &crate::models::quota::QuotaData,
-        metric: &str,
-    ) -> Vec<QuotaRow> {
-        collect_antigravity_window_rows(lang, quota, metric).0
-    }
-
     fn build_antigravity_quota_rows(
         lang: &str,
         quota: Option<&crate::models::quota::QuotaData>,

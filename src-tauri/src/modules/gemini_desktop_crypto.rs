@@ -195,10 +195,6 @@ impl StoredCredentialData {
         )
     }
 
-    pub fn parse(data: &[u8]) -> Result<Self, String> {
-        Self::parse_with_format(data).map(|(record, _)| record)
-    }
-
     pub fn parse_with_format(data: &[u8]) -> Result<(Self, bool), String> {
         let mut record = Self::default();
         let mut scope_field_count = 0usize;
@@ -393,6 +389,7 @@ pub(super) fn validate_container(data: &[u8]) -> Result<(), String> {
     parse_container(data).map(|_| ())
 }
 
+#[cfg(any(test, windows))]
 pub(super) fn decrypt(data: &[u8], keys: &Keystore) -> Result<StoredCredentialData, String> {
     decrypt_with_format(data, keys).map(|(credential, _)| credential)
 }

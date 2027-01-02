@@ -1255,6 +1255,8 @@ pub struct RefreshStats {
     pub success: usize,
     pub failed: usize,
     pub details: Vec<String>,
+    // 仅 Windows 的自动切号需要刷新成功的账号集合，其他平台只使用统计值。
+    #[cfg(windows)]
     #[serde(skip)]
     pub(crate) refreshed_account_ids: HashSet<String>,
 }
@@ -2588,13 +2590,15 @@ pub async fn refresh_all_quotas_logic(
     let mut success = 0;
     let mut failed = 0;
     let mut details = Vec::new();
+    #[cfg(windows)]
     let mut refreshed_account_ids = HashSet::new();
 
     for result in results {
         match result {
-            Ok(account_id) => {
+            Ok(_account_id) => {
                 success += 1;
-                refreshed_account_ids.insert(account_id);
+                #[cfg(windows)]
+                refreshed_account_ids.insert(_account_id);
             }
             Err(msg) => {
                 failed += 1;
@@ -2616,6 +2620,7 @@ pub async fn refresh_all_quotas_logic(
         success,
         failed,
         details,
+        #[cfg(windows)]
         refreshed_account_ids,
     })
 }

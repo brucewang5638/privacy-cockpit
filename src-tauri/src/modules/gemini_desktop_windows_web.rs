@@ -16,8 +16,10 @@ use super::{
 };
 use crate::models::gemini_desktop::{
     GeminiAuthSource, GeminiDesktopAccount, GeminiDesktopAccountRecord as Record,
-    GeminiDesktopSessionStatus, GeminiWindowsLoginStartResponse,
+    GeminiDesktopSessionStatus,
 };
+#[cfg(windows)]
+use crate::models::gemini_desktop::GeminiWindowsLoginStartResponse;
 
 const PROFILES_DIR: &str = "gemini_desktop_win_profiles";
 const LOGIN_ROLLBACK_DIR: &str = ".login_rollback";
@@ -88,6 +90,7 @@ pub(crate) struct WebSessionIdentity {
     pub profile_photo_url: Option<String>,
 }
 
+#[cfg(windows)]
 pub(crate) fn appdata_gemini_dir() -> Result<PathBuf, String> {
     dirs::config_dir()
         .map(|dir| dir.join("Gemini"))
@@ -112,6 +115,7 @@ pub(crate) fn has_saved_profile(store_root: &Path, account_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(windows)]
 pub(crate) fn remove_saved_profile(store_root: &Path, account_id: &str) {
     if let Ok(dir) = profile_dir(store_root, account_id) {
         let _ = fs::remove_dir_all(dir);
@@ -1305,43 +1309,10 @@ mod win_runtime {
     }
 }
 
-pub(crate) async fn start_windows_login(
-    target_account_id: Option<String>,
-) -> Result<GeminiWindowsLoginStartResponse, String> {
-    #[cfg(target_os = "windows")]
-    {
-        win_runtime::start(target_account_id).await
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = target_account_id;
-        Err("GEMINI_WINDOWS_LOGIN_UNSUPPORTED".into())
-    }
-}
-
-pub(crate) async fn complete_windows_login(login_id: &str) -> Result<GeminiDesktopAccount, String> {
-    #[cfg(target_os = "windows")]
-    {
-        win_runtime::complete(login_id).await
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = login_id;
-        Err("GEMINI_WINDOWS_LOGIN_UNSUPPORTED".into())
-    }
-}
-
-pub(crate) async fn cancel_windows_login(login_id: Option<&str>) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        win_runtime::cancel(login_id).await
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = login_id;
-        Ok(())
-    }
-}
+#[cfg(windows)]
+pub(crate) use win_runtime::{
+    cancel as cancel_windows_login, complete as complete_windows_login, start as start_windows_login,
+};
 
 #[cfg(test)]
 mod tests {

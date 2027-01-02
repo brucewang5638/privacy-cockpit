@@ -69,7 +69,7 @@ impl NativeRegion {
         }
     }
 
-    #[cfg(any(test, not(windows)))]
+    #[cfg(any(test, not(any(windows, target_os = "macos"))))]
     fn desktop_process_names(self) -> &'static [&'static str] {
         match self {
             Self::Global => GLOBAL_DESKTOP_PROCESS_NAMES,
@@ -322,7 +322,7 @@ fn encode(root: &Path, client: NativeClient, profile: &Value) -> Result<Vec<u8>,
     Ok(bytes)
 }
 
-#[cfg(any(test, not(windows)))]
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
 /// 全局客户端独占的名字（CN 版没有 `Qoder.exe`）。
 const GLOBAL_DESKTOP_PROCESS_NAMES: &[&str] =
     &["qoder.exe", "qoder", "qoder launcher.exe", "qoderlauncher.exe", "qoderlauncher"];
@@ -332,6 +332,7 @@ const GLOBAL_CLI_PROCESS_NAMES: &[&str] = &["qodercli.exe", "qodercli"];
 /// on names alone either kills the global client (`taskkill /T /F` takes the
 /// child tree) or lets the resident global launcher block CN switching, so a
 /// match must also sit inside the CN install directory.
+#[cfg(any(test, not(target_os = "macos")))]
 pub(crate) const CN_DESKTOP_PROCESS_NAMES: &[&str] = &[
     "qoder cn.exe",
     "qoder cn",
@@ -344,12 +345,14 @@ const CN_CLI_PROCESS_NAMES: &[&str] = &["qoderclicn.exe", "qoderclicn"];
 #[cfg(not(target_os = "macos"))]
 const CN_INSTALL_DIR_NAMES: &[&str] = &["qoder cn", "qodercn"];
 
+#[cfg(not(target_os = "macos"))]
 fn normalize_path_key(path: &Path) -> String {
     path.to_string_lossy()
         .replace('/', "\\")
         .to_ascii_lowercase()
 }
 
+#[cfg(not(target_os = "macos"))]
 fn path_is_within(path: &Path, dir: &Path) -> bool {
     let target = normalize_path_key(path);
     let mut root = normalize_path_key(dir);
@@ -371,6 +374,7 @@ fn is_unambiguous_cn_name(name_lower: &str) -> bool {
 /// Whether a process is the CN desktop client. Without a known install
 /// directory only unambiguous names count, so the global client is never taken
 /// for the CN one.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn is_qoder_cn_desktop_process(
     name_lower: &str,
     exe: Option<&Path>,

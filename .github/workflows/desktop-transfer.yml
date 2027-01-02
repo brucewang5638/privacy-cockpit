@@ -9,6 +9,30 @@ permissions:
   actions: read
 
 jobs:
+  macos-diagnostics:
+    name: Check app warnings on ${{ matrix.target }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: npm exec -- vite build
+      # 只对应用库提升告警等级。依赖仍保留原始诊断，使用和打包一致的前端嵌入模式。
+      - run: cargo rustc --locked --profile ci -p privacy-cockpit --target "${{ matrix.target }}" --lib --features tauri/custom-protocol -- -D warnings
+
   transfer:
     name: Import on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -54,6 +78,8 @@ jobs:
         run: |
           "$TEST_BINARY" detects_shared_skills_directories_across_clients --test-threads=1 | tee skills.log
           grep -F '1 passed' skills.log
+          "$TEST_BINARY" process:: gemini_desktop:: qoder_native:: main_window_theme:: codebuddy_terminal_follow:: antigravity_ssh:: --test-threads=2 | tee platform.log
+          grep -E '[1-9][0-9]* passed' platform.log
       - name: Export synthetic migration package
         run: node scripts/verify-desktop-transfer.cjs "$TEST_BINARY" --send
       - uses: actions/upload-artifact@v6

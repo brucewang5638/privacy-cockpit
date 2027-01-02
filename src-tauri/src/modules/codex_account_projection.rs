@@ -1314,7 +1314,7 @@ pub(super) fn configured_codex_wsl_config_dir() -> Option<PathBuf> {
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(windows)]
 pub(super) fn codex_wsl_target(enabled: bool, dir: &str) -> Option<PathBuf> {
     let dir = dir.trim();
     (enabled && !dir.is_empty()).then(|| PathBuf::from(dir))

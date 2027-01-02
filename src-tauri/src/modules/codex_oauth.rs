@@ -1037,6 +1037,7 @@ impl PrivateBrowserKind {
     }
 }
 
+#[cfg(windows)]
 fn parse_windows_command_executable(command_line: &str) -> Option<std::path::PathBuf> {
     let trimmed = command_line.trim();
     if trimmed.is_empty() {

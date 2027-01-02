@@ -552,13 +552,10 @@ mod native {
             (None, None)
         };
         #[cfg(target_os = "macos")]
-        let (launch_error, session_status) = if launch_on_switch {
-            (
-                super::super::gemini_desktop_client::launch().await.err(),
-                None,
-            )
+        let launch_error = if launch_on_switch {
+            super::super::gemini_desktop_client::launch().await.err()
         } else {
-            (None, None)
+            None
         };
         Ok(GeminiSwitchResult {
             account,
@@ -566,7 +563,10 @@ mod native {
             switched: true,
             launched: launch_on_switch && launch_error.is_none(),
             launch_error,
+            #[cfg(windows)]
             session_status,
+            #[cfg(all(test, target_os = "macos"))]
+            session_status: None,
         })
     }
 

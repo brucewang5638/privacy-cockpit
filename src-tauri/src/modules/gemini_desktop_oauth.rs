@@ -96,10 +96,6 @@ pub(super) fn default_scopes() -> Vec<String> {
     SCOPES.split_whitespace().map(str::to_owned).collect()
 }
 
-pub(super) fn default_client_id() -> &'static str {
-    CLIENT_ID
-}
-
 pub(super) async fn client(account_id: Option<&str>) -> Result<reqwest::Client, String> {
     use super::tray_layout::PLATFORM_GEMINI_DESKTOP;
     let proxy = match account_id {

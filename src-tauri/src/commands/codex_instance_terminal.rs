@@ -29,36 +29,19 @@ fn escape_applescript(value: &str) -> String {
 /// Cockpit's `Command::spawn` uses `CreateProcess` directly and bypasses the OS default-terminal
 /// redirection, so for `default_terminal = "system"` we probe for `wt.exe` and route through
 /// Windows Terminal when available.
-///
-/// Compiled on all targets so shared helpers (and macOS/Linux CI) type-check; non-Windows always
-/// returns false.
+#[cfg(windows)]
 fn windows_terminal_available() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        return windows_terminal_available_on_paths(std::env::var_os("PATH"));
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        false
-    }
+    windows_terminal_available_on_paths(std::env::var_os("PATH"))
 }
 
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[cfg(windows)]
 fn windows_terminal_available_on_paths(path: Option<std::ffi::OsString>) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        let candidates = ["wt.exe", "wt"];
-        let paths = path.as_deref();
-        return std::env::split_paths(paths.unwrap_or_default())
-            .any(|dir| candidates.iter().any(|name| dir.join(name).is_file()));
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = path;
-        false
-    }
+    let candidates = ["wt.exe", "wt"];
+    std::env::split_paths(path.as_deref().unwrap_or_default())
+        .any(|dir| candidates.iter().any(|name| dir.join(name).is_file()))
 }
 
+#[cfg(windows)]
 fn resolve_windows_pwsh_executable(
     path: Option<std::ffi::OsString>,
     local_app_data: Option<std::ffi::OsString>,
@@ -92,6 +75,7 @@ fn resolve_windows_pwsh_executable(
     None
 }
 
+#[cfg(windows)]
 pub(crate) fn windows_pwsh_executable() -> Option<std::path::PathBuf> {
     resolve_windows_pwsh_executable(
         std::env::var_os("PATH"),
@@ -115,7 +99,7 @@ pub(crate) fn is_powershell_program(program: &str) -> bool {
     matches!(name.as_str(), "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe")
 }
 
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[cfg(any(windows, target_os = "linux"))]
 fn format_terminal_display_command(program: &str, args: &[String]) -> String {
     std::iter::once(program.to_string())
         .chain(args.iter().map(|arg| {
@@ -134,7 +118,7 @@ fn format_terminal_display_command(program: &str, args: &[String]) -> String {
         .join(" ")
 }
 
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[cfg(windows)]
 fn build_windows_codex_terminal_launch_plan(
     command: &str,
     terminal: &str,
@@ -143,7 +127,7 @@ fn build_windows_codex_terminal_launch_plan(
     build_windows_codex_terminal_launch_plan_with_availability(command, terminal, available)
 }
 
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[cfg(windows)]
 fn build_windows_codex_terminal_launch_plan_with_availability(
     command: &str,
     terminal: &str,

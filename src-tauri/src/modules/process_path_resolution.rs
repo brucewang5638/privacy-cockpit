@@ -2177,8 +2177,10 @@ fn detect_codex_store_gui_exe() -> Option<std::path::PathBuf> {
     None
 }
 
+#[cfg(windows)]
 const CODEX_MANAGED_STORE_LAUNCH_UNSAFE_PREFIX: &str = "CODEX_MANAGED_STORE_LAUNCH_UNSAFE:";
 
+#[cfg(windows)]
 fn codex_managed_store_launch_unsafe_error(
     direct_error: &str,
     powershell_error: &str,

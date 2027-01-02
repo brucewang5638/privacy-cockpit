@@ -1908,8 +1908,8 @@ pub fn close_claude(user_data_dirs: &[String], timeout_secs: u64) -> Result<(), 
 /// 把 user-data 虚拟化到 `Packages\Claude_*\LocalCache`，路径匹配更容易漏。这里只按包路径兜底，
 /// 并显式排除 Claude Code CLI，既不动用户配置的执行路径，也不会误伤用户自建的 Claude 实例。
 ///
-/// 进程判定拆成 `is_store_claude_desktop_process`，便于在非 Windows 平台做静态覆盖。
-#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+/// 仅对 Windows Store 安装路径执行这项判定。
+#[cfg(windows)]
 fn is_store_claude_desktop_process(name: &str, exe_path: &str, args_line: &str) -> bool {
     if name != "claude.exe" {
         return false;

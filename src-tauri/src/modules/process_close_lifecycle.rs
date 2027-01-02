@@ -1466,14 +1466,6 @@ pub(crate) fn start_antigravity_with_args_proxy(
     Err("不支持的操作系统".to_string())
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn start_managed_antigravity_on_macos(
-    user_data_dir: &str,
-    extra_args: &[String],
-) -> Result<u32, String> {
-    start_managed_antigravity_on_macos_for_account(user_data_dir, extra_args, &AntigravityLaunchProxy::Follow)
-}
-
 /// 启动受管 Antigravity 实例，应用账号代理的 Electron 参数和环境变量。
 #[cfg(target_os = "macos")]
 pub(crate) fn start_managed_antigravity_on_macos_for_account(
@@ -1850,7 +1842,7 @@ pub fn collect_codex_process_entries() -> Vec<(u32, Option<String>)> {
         .collect()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 fn codex_macos_process_home(cmdline: &str) -> Option<Option<String>> {
     codex_macos_profile_hint(cmdline).map(|hint| hint.codex_home)
 }
@@ -2009,100 +2001,6 @@ fn collect_codex_direct_app_server_pids_for_roots(root_pids: &[u32]) -> Result<V
         root_pids,
         &executable,
     ))
-}
-
-#[cfg(target_os = "macos")]
-fn codex_macos_diagnostic_roots(
-    processes: &[CodexProcessTreeEntry],
-) -> Result<Vec<(u32, Option<String>)>, String> {
-    let Some(expected) = resolve_expected_codex_launch_path_for_match() else {
-        return Ok(Vec::new());
-    };
-    let expected_app_root = normalize_macos_app_root(Path::new(&expected))
-        .map(|root| normalize_path_for_compare(&root))
-        .filter(|root| !root.is_empty());
-    let mut candidates: Vec<_> = processes
-        .iter()
-        .filter(|entry| {
-            is_codex_macos_main_process_command_line(&entry.command_line.to_lowercase())
-        })
-        .filter_map(|entry| {
-            let path = extract_macos_exe_from_cmdline(&entry.command_line)?;
-            let actual = normalize_path_for_compare(&path);
-            let same_installation = actual == expected
-                || expected_app_root.as_ref().is_some_and(|root| {
-                    normalize_macos_app_root(Path::new(&actual)).is_some_and(|installation| {
-                        normalize_path_for_compare(&installation) == *root
-                    })
-                });
-            same_installation.then_some(entry.pid)
-        })
-        .collect();
-    if candidates.is_empty() {
-        return Ok(Vec::new());
-    }
-    candidates.sort_unstable();
-    candidates.dedup();
-    // Only inspect the environments of known desktop processes. A second
-    // machine-wide process listing and one ps invocation per instance are unnecessary.
-    let pids = candidates
-        .iter()
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
-    let output = crate::modules::process_timeout::output_with_timeout(
-        Command::new("ps").args(["-Eww", "-p", &pids, "-o", "pid=,command="]),
-        Duration::from_secs(1),
-    )
-    .map_err(|_| "CODEX_PROCESS_SCAN_FAILED")?;
-    if !output.status.success() {
-        return Err("CODEX_PROCESS_SCAN_FAILED".into());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| {
-            let (pid, command) = line.trim().split_once(char::is_whitespace)?;
-            let pid = pid.parse::<u32>().ok()?;
-            candidates.binary_search(&pid).ok()?;
-            let home = codex_macos_process_home(command.trim_start())?;
-            Some((pid, home))
-        })
-        .collect())
-}
-
-/// Capture one process tree and attribute each official app-server to the nearest
-/// registered desktop parent. A desktop parent without CODEX_HOME identifies the
-/// default profile, following the official launcher.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) fn collect_codex_app_server_pids_by_profile() -> Result<HashMap<String, Vec<u32>>, String>
-{
-    let default = dirs::home_dir().map(|home| home.join(".codex"));
-    #[cfg(target_os = "macos")]
-    let processes = collect_codex_process_tree_entries()?;
-    #[cfg(target_os = "macos")]
-    let entries = codex_macos_diagnostic_roots(&processes)?;
-    #[cfg(target_os = "linux")]
-    let entries = collect_codex_process_entries();
-
-    let roots = entries
-        .into_iter()
-        .filter_map(|(pid, home)| {
-            let profile = home.as_deref().map(Path::new).or(default.as_deref())?;
-            Some((pid, codex_diagnostic_profile_key(profile)))
-        })
-        .collect::<HashMap<_, _>>();
-    if roots.is_empty() {
-        return Ok(HashMap::new());
-    }
-    #[cfg(target_os = "linux")]
-    let processes = collect_codex_process_tree_entries()?;
-    let executable = codex_direct_app_server_executable()?;
-    Ok(codex_app_server_owners(&processes, &roots, &executable))
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) fn codex_diagnostic_profile_key(path: &Path) -> String {
-    normalize_path_for_compare(&path.to_string_lossy())
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

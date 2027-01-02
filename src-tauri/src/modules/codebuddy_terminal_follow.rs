@@ -220,6 +220,7 @@ fn log_pointer_change(region: Region, account_id: Option<&str>) {
     ));
 }
 
+#[cfg(any(windows, test))]
 fn escape_single_quotes(value: &str) -> String {
     value.replace('\'', "''")
 }
@@ -279,6 +280,7 @@ pub(crate) fn host_profile_block(pointer_path: &Path, executable_path: &Path) ->
 /// arguments); any explicit arguments fall through to the real CLI so that
 /// `codebuddy --version`, `codebuddy login` and similar commands keep their
 /// standard semantics.
+#[cfg(any(windows, test))]
 pub(crate) fn profile_block(pointer_path: &Path) -> String {
     let pointer = escape_single_quotes(&pointer_path.to_string_lossy());
     format!(

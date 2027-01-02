@@ -31,6 +31,7 @@ fn windows_user_data_candidates(roaming_dir: &Path) -> Vec<PathBuf> {
 }
 
 /// 优先选择「User/globalStorage/state.vscdb 真实存在」的候选目录，避免误选空壳安装路径。
+#[cfg(windows)]
 pub fn prefer_user_data_dir_with_state_db(candidates: &[PathBuf], fallback: PathBuf) -> PathBuf {
     for candidate in candidates {
         let state_db = candidate

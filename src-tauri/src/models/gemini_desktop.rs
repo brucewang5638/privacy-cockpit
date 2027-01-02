@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum GeminiDesktopStatus {
     Available,
     NotFound,
+    #[cfg(any(test, not(any(windows, target_os = "macos"))))]
     Unsupported,
 }
 
@@ -13,6 +14,7 @@ pub enum GeminiDesktopStatus {
 pub enum GeminiDesktopAuthFlow {
     #[default]
     Oauth,
+    #[cfg(any(windows, test))]
     WindowsClient,
 }
 
@@ -218,6 +220,7 @@ pub struct GeminiOAuthStartResponse {
     pub login_hint: Option<String>,
 }
 
+#[cfg(windows)]
 #[derive(Clone, Serialize)]
 pub struct GeminiWindowsLoginStartResponse {
     pub login_id: String,
@@ -225,6 +228,7 @@ pub struct GeminiWindowsLoginStartResponse {
     pub target_account_id: Option<String>,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GeminiDesktopSessionStatus {
@@ -241,6 +245,8 @@ pub struct GeminiSwitchResult {
     pub switched: bool,
     pub launched: bool,
     pub launch_error: Option<String>,
+    // 只有 Windows 客户端返回会话状态。macOS 不发送猜测的登录结果。
+    #[cfg(any(test, windows))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_status: Option<GeminiDesktopSessionStatus>,
 }
@@ -404,6 +410,16 @@ mod tests {
         .unwrap();
         assert_eq!(value["account"]["last_switched_at"], 123);
         assert_eq!(value["account"]["user_alias"], value["user_alias"]);
+        assert!(value.get("session_status").is_none());
+        assert_eq!(to_value(GeminiDesktopAuthFlow::WindowsClient).unwrap(), "windows_client");
+        for (status, expected) in [
+            (GeminiDesktopSessionStatus::Established, "established"),
+            (GeminiDesktopSessionStatus::LoginRequired, "login_required"),
+            (GeminiDesktopSessionStatus::Rejected, "rejected"),
+            (GeminiDesktopSessionStatus::Unconfirmed, "unconfirmed"),
+        ] {
+            assert_eq!(to_value(status).unwrap(), expected);
+        }
         assert_eq!(value["switched"], true);
         assert_eq!(value["launched"], false);
         assert_eq!(value["launch_error"], "GEMINI_DESKTOP_LAUNCH_FAILED");

@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 
+#[cfg(windows)]
 use tauri::{Runtime, WebviewWindow};
 
 use crate::modules::config;
@@ -12,6 +13,7 @@ pub struct WindowsAppearance {
 
 static LAST_APPEARANCE: Mutex<Option<WindowsAppearance>> = Mutex::new(None);
 
+#[cfg(any(windows, test))]
 fn resolve_theme_is_dark(theme: &str, system_is_dark: bool) -> bool {
     match theme.trim().to_ascii_lowercase().as_str() {
         "dark" => true,
@@ -82,11 +84,7 @@ fn is_windows_system_dark_mode() -> bool {
     apps_use_light_theme == 0
 }
 
-#[cfg(not(target_os = "windows"))]
-fn is_windows_system_dark_mode() -> bool {
-    false
-}
-
+#[cfg(windows)]
 pub fn resolve_appearance_from_config() -> WindowsAppearance {
     let user_config = config::get_user_config();
     let is_dark = resolve_theme_is_dark(&user_config.theme, is_windows_system_dark_mode());
@@ -96,6 +94,7 @@ pub fn resolve_appearance_from_config() -> WindowsAppearance {
     }
 }
 
+#[cfg(windows)]
 fn current_or_config_appearance() -> WindowsAppearance {
     if let Ok(guard) = LAST_APPEARANCE.lock() {
         if let Some(saved) = *guard {
@@ -210,13 +209,7 @@ pub fn apply_appearance_to_window<R: Runtime>(
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-pub fn apply_appearance_to_window<R: Runtime>(
-    _window: &WebviewWindow<R>,
-    _appearance: WindowsAppearance,
-) {
-}
-
+#[cfg(windows)]
 pub fn apply_to_window<R: Runtime>(window: &WebviewWindow<R>) {
     let appearance = current_or_config_appearance();
     apply_appearance_to_window(window, appearance);
