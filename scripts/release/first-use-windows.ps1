@@ -1,0 +1,96 @@
+#requires -Version 7.0
+param([Parameter(Mandatory)][int]$AppPid, [Parameter(Mandatory)][string]$ProfileRoot)
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    $env:GITHUB_REPOSITORY -ne 'brucewang5638/privacy-cockpit' -or !$IsWindows) { throw 'Hosted Windows required' }
+$root = (Resolve-Path -LiteralPath $ProfileRoot).Path
+$process = Get-Process -Id $AppPid
+if ((Split-Path -Parent $root) -ne (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path -or
+    !$process.Path.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected process' }
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
+$window = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+$descendants = [System.Windows.Automation.TreeScope]::Descendants
+$all = [System.Windows.Automation.Condition]::TrueCondition
+$buttons = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+# 查找范围固定为本次启动的主窗口，只输出预先定义的操作名和计数。
+function Find-Action([string]$Label, [bool]$AnyType = $false, $Container = $window) {
+    $condition = if ($AnyType) { $all } else { $buttons }
+    $stop = [datetime]::UtcNow.AddSeconds(12)
+    do {
+        $items = $Container.FindAll($descendants, $condition)
+        foreach ($item in $items) {
+            try {
+                if ($item.Current.Name.Trim().StartsWith($Label) -and $item.Current.IsEnabled) { return $item }
+            } catch [System.Windows.Automation.ElementNotAvailableException] { continue }
+        }
+        Start-Sleep -Milliseconds 200
+    } while ([datetime]::UtcNow -lt $stop)
+    throw "Missing UI action $Label, candidates $($items.Count)"
+}
+function Invoke-Action([string]$Label, $Container = $window) {
+    $item = Find-Action $Label $false $Container
+    $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 400
+}
+function Wait-Preference([string]$File, [string]$Key, [bool]$Expected) {
+    $stop = [datetime]::UtcNow.AddSeconds(8)
+    do {
+        if (Test-Path -LiteralPath $File) {
+            $value = (Get-Content -LiteralPath $File -Raw | ConvertFrom-Json).$Key
+            if ($value -is [bool] -and $value -eq $Expected) { return }
+        }
+        Start-Sleep -Milliseconds 200
+    } while ([datetime]::UtcNow -lt $stop)
+    throw "Preference mismatch $Key"
+}
+function Set-Preference([string]$Label, [string]$File, [string]$Key, [bool]$Expected) {
+    $item = Find-Action $Label $true
+    $pattern = $null
+    if ($item.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+        if (($pattern.Current.ToggleState -eq 'On') -eq $Expected) { throw "Unexpected initial state $Label" }
+        $pattern.Toggle()
+    } else {
+        $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+    Wait-Preference $File $Key $Expected
+    Start-Sleep -Milliseconds 450
+}
+
+$consent = Join-Path $root 'vault/privacy_consent.json'
+$update = Join-Path $root 'empty-profile/update_settings.json'
+$first = Find-Action '检查要发给 AI 的文字'
+$null = Find-Action '检查项目'
+$null = Find-Action '添加账号'
+Write-Host 'PASS three first-use actions'
+$first.SetFocus()
+Start-Sleep -Milliseconds 250
+if (!$first.Current.HasKeyboardFocus) { throw 'Text check did not receive focus' }
+[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+Invoke-Action '试用示例'
+$null = Find-Action '删掉第 4 行'
+Invoke-Action '删掉第 3 行'
+Invoke-Action '删掉第 3 行'
+$null = Find-Action '暂未发现常见密码或密钥特征' $true
+Invoke-Action '收起粘贴检查'
+if (!(Find-Action '检查要发给 AI 的文字').Current.HasKeyboardFocus) { throw 'Focus was not restored' }
+if ((Test-Path -LiteralPath $consent) -and (Get-Content -LiteralPath $consent -Raw | ConvertFrom-Json).basicUsageStatsEnabled) {
+    throw 'Sample must not enable analytics'
+}
+Write-Host 'PASS keyboard, line removal, focus and sample without consent'
+Invoke-Action '添加账号'
+$dialog = Find-Action '添加账号 ·' $true
+$null = $dialog
+[System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+Start-Sleep -Milliseconds 550
+Invoke-Action '工作台'
+$null = Find-Action '检查项目'
+Write-Host 'PASS cancel account setup and return to dashboard'
+Invoke-Action '设置'
+Set-Preference '自动检查更新' $update 'auto_check' $false
+Set-Preference '后台默认自动下载更新' $update 'auto_install' $false
+Write-Host 'PASS update defaults on, explicit disable saved'
+Set-Preference '允许松松在本地统计与分析' $consent 'basicUsageStatsEnabled' $true
+Set-Preference '允许松松在本地统计与分析' $consent 'basicUsageStatsEnabled' $false
+Wait-Preference $consent 'localSemanticEnabled' $false
+Write-Host 'PASS local analytics granted then revoked'

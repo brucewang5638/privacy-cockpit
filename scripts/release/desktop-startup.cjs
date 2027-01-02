@@ -12,7 +12,6 @@ const { createDmgMounts } = require('./dmg-mounts.cjs');
 const win = process.platform === 'win32';
 const run = (file, args) => execFileSync(file, args, { timeout: 30000, encoding: 'utf8' }).trim();
 const ps = script => run('pwsh', ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop';" + script]);
-const localPage = url => /^https?:\/\/tauri\.localhost(?:\/|$)/.test(url);
 const read = file => fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
 
 function verifyService({ pid, port, enabled }, record, sockets) {
@@ -89,50 +88,6 @@ async function reserve() {
   return server;
 }
 
-async function windowsPage(folder, temp) {
-  // WebView2 自行分配端口。只读本轮独立目录的就绪文件，不扫描其他应用的监听端口。
-  const { chromium } = require(path.join(temp, 'browser-driver/node_modules/playwright-core'));
-  const file = await until(() => [path.join(folder, 'EBWebView', 'DevToolsActivePort'),
-    path.join(folder, 'DevToolsActivePort')].find(name => fs.existsSync(name)), 'WebView2 未生成就绪文件', 18);
-  const [port, target] = fs.readFileSync(file, 'utf8').trim().split(/\r?\n/);
-  assert.match(port, /^\d+$/);
-  assert.match(target, /^\/devtools\/browser\/[a-z0-9-]+$/i);
-  const browser = await chromium.connectOverCDP('ws://127.0.0.1:' + port + target, { timeout: 10000 });
-  const page = await until(() => browser.contexts().flatMap(context => context.pages()).find(tab => localPage(tab.url())),
-    '未找到本机桌面入口', 20);
-  page.setDefaultTimeout(8000);
-  return page;
-}
-
-async function walkthrough(page) {
-  const cards = page.locator('.ss-wb-quick-card');
-  await cards.first().waitFor({ state: 'visible', timeout: 30000 });
-  assert.equal(await cards.count(), 3);
-  for (const index of [0, 1, 2]) assert.ok(await cards.nth(index).isEnabled());
-  const text = cards.first();
-  await text.focus();
-  await page.keyboard.press('Enter');
-  const input = page.locator('.pst-textarea');
-  await input.waitFor({ state: 'visible' });
-  await page.getByRole('button', { name: '试用示例' }).click({ timeout: 6000 });
-  const findings = page.locator('.pst-finding-card');
-  await until(async () => (await findings.count()) === 2, '示例未显示两条建议', 10);
-  await findings.first().getByRole('button').click();
-  await until(async () => (await findings.count()) === 1, '逐条修改未生效', 10);
-  await findings.first().getByRole('button').click();
-  await page.locator('.pst-verdict.is-clean').waitFor({ state: 'visible', timeout: 10000 });
-  assert.ok((await input.inputValue()).includes('ECONNREFUSED'));
-  assert.ok(!(await input.inputValue()).includes('SYNTHETIC'));
-  await page.getByRole('button', { name: '收起粘贴检查' }).click();
-  await until(() => text.evaluate(button => button === document.activeElement), '收起后焦点丢失', 4);
-  console.log('PASS three actions, keyboard, sample, 2 -> 1 -> 0, retained context and focus');
-  await page.locator('.ss-rail-bottom button').first().click();
-  const consent = page.getByRole('switch', { name: '允许松松在本地统计与分析' });
-  await consent.waitFor({ state: 'visible' });
-  assert.equal(await consent.getAttribute('aria-checked'), 'false');
-  console.log('PASS sample used before consent, local analytics off');
-}
-
 async function exercise(temp) {
   const root = fs.realpathSync(process.env.STARTUP_ROOT);
   assert.equal(path.dirname(root), temp);
@@ -160,10 +115,6 @@ async function exercise(temp) {
     const env = { ...process.env, PRIVACY_COCKPIT_DATA_DIR: data,
       PRIVACY_COCKPIT_VAULT_DIR: path.join(root, 'vault') };
     assert.ok(!env.GH_TOKEN && !env.GITHUB_TOKEN);
-    if (win && phase === 'fresh') {
-      env.WEBVIEW2_USER_DATA_FOLDER = path.join(root, 'webview');
-      env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=0';
-    }
     const start = Date.now();
     const child = spawn(exe, [], { cwd: root, env, stdio: 'ignore' });
     const finished = once(child, 'exit');
@@ -178,24 +129,11 @@ async function exercise(temp) {
       }, '未发现可见的主窗口');
       const first = Date.now() - start;
       console.log('WINDOW', phase, first, 'ms, main process RSS', Math.round(initial.rss / 1048576), 'MiB');
-      let page;
       if (win && phase === 'fresh') {
-        try { page = await windowsPage(env.WEBVIEW2_USER_DATA_FOLDER, temp); }
-        catch (error) {
-          console.log('FAIL browser', error.message.split('\\n')[0].slice(0, 100),
-            'alive', child.exitCode === null, 'profile', fs.existsSync(env.WEBVIEW2_USER_DATA_FOLDER),
-            'views with driver flag', ps("@(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object CommandLine -Match 'remote-debugging-port').Count"));
-          failures.push('WebView2');
-        }
-      }
-      if (page && phase === 'fresh') {
-        try { await walkthrough(page); }
-        catch (error) {
-          failures.push('首次体验');
-          console.log('FAIL first-use', error.message.split('\n')[0].slice(0, 128),
-            'cards', await page.locator('.ss-wb-quick-card').count(),
-            'dialogs', await page.locator('[role=dialog]').count());
-        }
+        const ui = spawnSync('pwsh', ['-NoProfile', '-STA', '-NonInteractive', '-File',
+          path.join(__dirname, 'first-use-windows.ps1'), '-AppPid', String(pid), '-ProfileRoot', root],
+          { timeout: 120000, stdio: 'inherit' });
+        if (ui.status !== 0) failures.push('首次使用');
       }
       await delay(5000);
       alive();
@@ -240,4 +178,4 @@ if (require.main === module) {
     exercise(temp).catch(error => { console.error(error.message.split('\n')[0], error.stack.split('\n')[1]); process.exit(1); });
   }
 }
-module.exports = { verifyService, localPage };
+module.exports = { verifyService };

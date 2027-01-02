@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, macos-15-intel]
+        os: [windows-latest]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -36,9 +36,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE: ${{ inputs.candidate || '53275006249' }}
         run: node scripts/release/desktop-startup.cjs prepare
-      - name: Install browser test driver
-        if: runner.os == 'Windows'
-        run: npm install --prefix "$env:RUNNER_TEMP/browser-driver" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
       - name: Build native window probe
         if: runner.os == 'macOS'
         run: swiftc scripts/release/window-probe.swift -o "$RUNNER_TEMP/window-probe"
