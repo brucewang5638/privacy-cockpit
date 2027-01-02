@@ -28,7 +28,7 @@ function fixture(t) {
     },
     detach(image) { assert.equal(image.mountPoint, mounted); detached = true; },
   };
-  return { verify: () => verifyDmg(app, 'app', dmg, mounts),
+  return { app, dmg, verify: () => verifyDmg(app, 'app', dmg, mounts),
     image: path.join(mounted, contents), detached: () => detached };
 }
 
@@ -44,5 +44,30 @@ for (const name of ['Info.plist', 'MacOS/app', 'MacOS/cockpit-cli-bundled', 'Res
     fs.writeFileSync(path.join(sample.image, name), 'different bytes');
     assert.throws(sample.verify, /DMG content mismatch/);
     assert.equal(sample.detached(), true);
+  });
+}
+
+if (process.platform === 'darwin') {
+  test('在 macOS 原生工具上检验带空格路径、双架构识别以及 DMG 挂载与卸载', t => {
+    const { execFileSync } = require('node:child_process');
+    const { createDmgMounts } = require('./dmg-mounts.cjs');
+    const { app, dmg } = fixture(t);
+    const mounts = createDmgMounts();
+    const source = path.dirname(path.dirname(app));
+    // 编译无业务逻辑的最小程序，错误架构也必须能被检出。
+    for (const [binary, cpu, other] of [['app', 'arm64', 'x86_64'], ['cockpit-cli-bundled', 'x86_64', 'arm64']]) {
+      const file = path.join(app, 'MacOS', binary);
+      execFileSync('clang', ['-arch', cpu, '-x', 'c', '-', '-o', file], { input: 'int main(void){return 0;}' });
+      execFileSync('lipo', [file, '-verify_arch', cpu]);
+      assert.throws(() => execFileSync('lipo', [file, '-verify_arch', other], { stdio: 'pipe' }));
+    }
+    execFileSync('hdiutil', ['create', '-fs', 'HFS+', '-srcfolder', source, '-format', 'UDZO', dmg]);
+    execFileSync('hdiutil', ['verify', dmg]);
+    try {
+      verifyDmg(app, 'app', dmg, mounts);
+    } finally {
+      mounts.cleanup();
+      mounts.assertImageUnmounted(dmg);
+    }
   });
 }

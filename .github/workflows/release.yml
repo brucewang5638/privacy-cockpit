@@ -398,6 +398,8 @@ jobs:
         with:
           name: build-inputs-release-frontend
           path: dist
+      - name: Check native DMG tools on a small fixture
+        run: node --test scripts/release/verify-macos-dmg.test.cjs
       - name: Validate unsigned packages without signing secrets
         if: needs.prepare-release.outputs.publish != 'true'
         run: |
@@ -439,7 +441,7 @@ jobs:
           binary="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")"
           for file in "$app/MacOS/$binary" "$app/MacOS/cockpit-cli-bundled"; do
             test -x "$file"
-            lipo -verify_arch ${{ matrix.cpu }} "$file"
+            lipo "$file" -verify_arch ${{ matrix.cpu }}
           done
           dmg=("$bundle"/dmg/*.dmg)
           test "${#dmg[@]}" -eq 1

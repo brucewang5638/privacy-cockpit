@@ -79,7 +79,9 @@ test('Windows 发布先验实际便携包和内嵌前端再暂存，不能跳过
 test('Mac 两种架构都要只读核对最终镜像，再暂存发布件', () => {
   const mac = workflow.slice(workflow.indexOf('  build-macos:'), workflow.indexOf('  assemble-release:'));
   const check = mac.indexOf('verify-macos-dmg.cjs');
-  assert.ok(check > mac.indexOf('lipo -verify_arch'));
+  // -verify_arch 后所有参数都会被当作架构，文件必须置于该选项之前。
+  const lipo = mac.indexOf('lipo "$file" -verify_arch ${{ matrix.cpu }}');
+  assert.ok(lipo >= 0 && check > lipo);
   assert.ok(check < mac.indexOf('stage_release_assets.cjs'));
   assert.match(mac, /hdiutil verify/);
 });
