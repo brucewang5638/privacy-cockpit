@@ -95,7 +95,11 @@ async function main() {
     assert.notEqual(run(cockpit, ['--json', 'switch', 'codex', 'missing']).status, 0);
     assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).OPENAI_API_KEY ===
       'sk-synthetic-testing-only-alpha', true);
-    console.log('PASS 无效目标未覆盖已选账号');
+    // 磁盘未变仍不足以确认客户端会继续使用原账号，再验证一次实际请求。
+    assert.equal(status().status, 0);
+    await checkRequest('alpha');
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'unchanged');
+    console.log('PASS 无效目标后原账号的授权状态、后续请求与会话标记保持不变');
   } finally {
     if (path.dirname(root) === path.resolve(os.tmpdir()) && path.basename(root).startsWith('cockpit-codex-switch-')) {
       fs.rmSync(root, { recursive: true, force: true });

@@ -38,3 +38,14 @@ export function restoredAccountIds(raw: unknown, imported: unknown[]) {
   }
   return new Map([...proposed].filter(([, id]) => !collisions.has(id)));
 }
+
+// 没有导入账号时按本机原 ID 找回。空映射表示本轮没有可确认的目标，不能回退到旧账号。
+export function resolveClaudeGroupMember(
+  sourceId: string | undefined,
+  local: ReadonlyMap<string, unknown>,
+  imported?: ReadonlyMap<string, string>,
+): string | null {
+  if (!sourceId) return null;
+  const id = imported ? imported.get(sourceId) : sourceId;
+  return id && local.has(id) ? id : null;
+}

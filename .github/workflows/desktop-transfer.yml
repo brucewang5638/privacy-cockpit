@@ -73,13 +73,20 @@ jobs:
             if (bins.length !== 1) throw Error("Expected one test binary");
             fs.appendFileSync(process.env.GITHUB_ENV, "TEST_BINARY=" + bins[0].executable.replaceAll("\\","/") + "\n");
           '
+      - name: Verify full restore and preserve the receiving device backup directory
+        run: |
+          set -euo pipefail
+          node --import tsx --test src/services/fullEnvironmentBackupService.test.ts src/services/accountImportIdentity.test.ts src/services/wakeupTransfer.test.ts
+          "$TEST_BINARY" --exact commands::data_transfer::backup_tests::restore_keeps_local_backup_destination_and_sync_history | tee backup.log
+          grep -F '1 passed' backup.log
       - name: Confirm shared skill directories on macOS
         if: runner.os == 'macOS'
         run: |
           "$TEST_BINARY" detects_shared_skills_directories_across_clients --test-threads=1 | tee skills.log
           grep -F '1 passed' skills.log
           "$TEST_BINARY" process:: gemini_desktop:: qoder_native:: main_window_theme:: codebuddy_terminal_follow:: antigravity_ssh:: --test-threads=2 | tee platform.log
-          grep -E '[1-9][0-9]* passed' platform.log
+          grep -F 'codex_app_server_snapshot_assigns_each_process_to_its_own_profile ... ok' platform.log
+          grep -F 'launch_error_is_separate_from_the_successful_native_account_switch ... ok' platform.log
       - name: Export synthetic migration package
         run: node scripts/verify-desktop-transfer.cjs "$TEST_BINARY" --send
       - uses: actions/upload-artifact@v6

@@ -641,7 +641,7 @@ export async function exportDurableUiSettings(): Promise<Record<string, string>>
   }));
 }
 
-export async function importDurableUiSettings(values: Record<string, unknown>): Promise<void> {
+export function validateDurableUiSettings(values: Record<string, unknown>) {
   if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error('invalid_ui_preference');
   const strings = Object.fromEntries(Object.entries(values).filter(
     (item): item is [string, string] => typeof item[1] === 'string',
@@ -653,6 +653,11 @@ export async function importDurableUiSettings(values: Record<string, unknown>): 
     if (!isPortable(key) || value === undefined) continue;
     if (typeof value !== 'string' || !settingFor(key)?.valid(value)) throw new Error('invalid_ui_preference');
   }
+  return { keys, values };
+}
+
+export async function importDurableUiSettings(input: Record<string, unknown>): Promise<void> {
+  const { keys, values } = validateDurableUiSettings(input);
   for (const key of keys) {
     const value = values[key];
     if (isPortable(key) && typeof value === 'string') await saveDurableUiSetting(key, value);

@@ -1,3 +1,5 @@
+import { resolveClaudeGroupMember } from './accountImportIdentity';
+import { validateBackupConfig } from './backupConfigValidation';
 import { exportDurableUiSettings, hydrateDurableUiSettings, importDurableUiSettings, readDurableUiSetting, saveDurableUiSetting } from '../utils/durableUiSettings';
 import { invoke } from '@tauri-apps/api/core';
 import { normalizeMfaRecords } from '../utils/mfaVault';
@@ -285,6 +287,7 @@ export interface DataTransferImportOptions extends DataTransferSelection {
 }
 
 interface AccountRegistry {
+  importedClaudeIds?: ReadonlyMap<string, string>;
   byPlatform: Record<PlatformId, TransferAccountRecord[]>;
   byId: Record<PlatformId, Map<string, TransferAccountRecord>>;
 }
@@ -445,6 +448,10 @@ function buildAccountRef(platform: PlatformId, account: TransferAccountRecord): 
       if (account.has_local_snapshot && typeof account.user_alias === 'string' && account.user_alias) {
         ref.authId = account.user_alias;
       }
+      break;
+    case 'claude_manager':
+      // Code 与 Desktop 可以同名，分组绑定始终使用账号库 ID，禁止用展示名猜测。
+      ref.accountId = account.id;
       break;
     case 'codex':
       ref.email = normalizeString(account.email) ?? undefined;
@@ -611,6 +618,9 @@ function resolveAccountRef(
   registry: AccountRegistry,
 ): string | null {
   if (!ref) return null;
+  if (ref.platform === 'claude_manager') {
+    return resolveClaudeGroupMember(ref.accountId, registry.byId.claude_manager, registry.importedClaudeIds);
+  }
   const candidates = registry.byPlatform[ref.platform] ?? [];
   let bestScore = 0;
   let bestId: string | null = null;
@@ -1051,8 +1061,9 @@ function validateMfaBackupRecords(value: unknown, errorCode: string) {
   return records;
 }
 
-async function importConfigBundle(bundle: DataTransferConfigBundle, warnings: DataTransferWarningCode[]): Promise<DataTransferConfigImportResult> {
-  // Validate before any writes. Older bundles intentionally retain the current layout.
+export function prepareBackupConfig(bundle: unknown) {
+  validateBackupConfig(bundle);
+  // 只读预检与应用分开。旧包未包含的可选设置保持目标设备原值。
   const platformLayout = bundle.platform_layout_config === undefined ? undefined
     : validateImportedPlatformLayout(bundle.platform_layout_config);
   const codexTopLayout = bundle.codex_top_layout === undefined ? undefined
@@ -1067,7 +1078,17 @@ async function importConfigBundle(bundle: DataTransferConfigBundle, warnings: Da
     : bundle.verification_history;
   const verificationRecords = validateMfaBackupRecords(rawVerificationRecords, 'mfa_saved_records_invalid');
   const verificationHistory = validateMfaBackupRecords(rawVerificationHistory, 'mfa_history_invalid');
+  return { bundle, platformLayout, codexTopLayout, codexAccountSort, verificationRecords, verificationHistory };
+}
+
+async function importConfigBundle(
+  prepared: ReturnType<typeof prepareBackupConfig>,
+  warnings: DataTransferWarningCode[],
+  importedClaudeIds?: ReadonlyMap<string, string>,
+): Promise<DataTransferConfigImportResult> {
+  const { bundle, platformLayout, codexTopLayout, codexAccountSort, verificationRecords, verificationHistory } = prepared;
   const registry = await loadAccountRegistry();
+  registry.importedClaudeIds = importedClaudeIds;
   let unresolvedAccountRefs = 0;
   let disabledTaskCount = 0;
 
@@ -1356,15 +1377,23 @@ export async function importDataTransferJson(
       throw new Error('invalid_bundle_version');
     }
 
+    // 先校验选中的配置，再调用任何平台的账号导入器。
+    const config = options.includeConfig && (parsed.config !== undefined || parsed.sections?.config)
+      ? prepareBackupConfig(parsed.config) : undefined;
     const warnings: DataTransferWarningCode[] = [];
+    let importedClaudeIds: ReadonlyMap<string, string> | undefined;
     let accountResult: AccountTransferImportResult | null = null;
     let configResult: DataTransferConfigImportResult | null = null;
 
     if (options.includeAccounts) {
       if (parsed.accounts) {
+        importedClaudeIds = new Map();
         accountResult = await importAllAccountsFromTransferJson(JSON.stringify(parsed.accounts), {
           onProgress: options.onAccountProgress,
-          onRestoredIds: options.onRestoredIds,
+          onRestoredIds(platform, ids) {
+            if (platform === 'claude_manager') importedClaudeIds = ids;
+            options.onRestoredIds?.(platform, ids);
+          },
         });
       } else {
         warnings.push('accounts_section_missing');
@@ -1372,8 +1401,8 @@ export async function importDataTransferJson(
     }
 
     if (options.includeConfig) {
-      if (parsed.config) {
-        configResult = await importConfigBundle(parsed.config, warnings);
+      if (config) {
+        configResult = await importConfigBundle(config, warnings, importedClaudeIds);
       } else {
         warnings.push('config_section_missing');
       }

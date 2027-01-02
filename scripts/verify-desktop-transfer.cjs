@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { createTransport, openTransport, restoreTransport } = require('../src/services/selectedAccountTransfer.ts');
+const { exportDataTransferBundle } = require('../src/services/dataTransferService.ts');
 const { inspectFullEnvironmentBackup, importFullEnvironmentBackup } = require('../src/services/fullEnvironmentBackupService.ts');
 const { groupsFor, restoreGroups } = require('../src/services/portableAccountGroups.ts');
 const { exportPortableAccount, importPortableAccount } = require('../src/services/accountTransferService.ts');
@@ -94,24 +95,61 @@ function verifyFields(expected, actual) {
 }
 
 // 分组转给真实存储命令。隐私设置仅模拟桌面 IPC 和 WebView 存储，不访问本机系统钥匙串。
-function useStore(store) {
+function useStore(store, entries = []) {
+  const rows = new Map(entries.map(entry => [entry.id, JSON.parse(entry.raw)[0]]));
+  const applied = {};
+  const ui = { values: store === target ? { 'agtools.codex_show_code_review_quota': '1' } : {}, revisions: {} };
+  const progress = { revision: 0, complete: true, offset: 0, sourceId: null };
   invalidateCodexModelProviderCache();
   const policies = new Map();
   const storage = new Map();
-  global.window = { localStorage: {
+  global.window = { dispatchEvent: () => true, localStorage: {
     getItem: key => storage.get(key) ?? null,
     setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key),
   } };
+  Object.defineProperty(global, 'localStorage', { configurable: true, value: window.localStorage });
   useAccountPrivacyStore.setState({ profiles: {} });
   mockIPC((command, args) => {
+    // 账号和分组由 Rust 落盘。系统自启动、预热、钥匙串与界面偏好只在测试内存中读写。
+    if (command === 'codex_discover_remote_service') return null;
+    if (command === 'list_claude_accounts') return [...rows.values()].filter(row => row.api_key);
+    if (command === 'list_codex_accounts') return [...rows.values()].filter(row => !row.api_key);
+    if (/^list_(.*_)?accounts$/.test(command)) return [];
+    if (command === 'load_user_memory') return { dismissed: {}, lists: {} };
+    if (command === 'save_user_memory_list') return;
+    if (command === 'load_ui_preferences' || command === 'migrate_ui_preference_values') return structuredClone(ui);
+    if (command === 'update_ui_preference') {
+      ui.values[args.key] = args.value;
+      ui.revisions[args.key] = (ui.revisions[args.key] ?? 0) + 1;
+      return structuredClone(ui);
+    }
+    if (command === 'read_mfa_vault') return { progress, records: [], removed: [] };
+    if (command === 'change_mfa_vault') return { ...progress, revision: 1 };
+    if (command === 'data_transfer_get_user_config') return {
+      language: 'en', backup_directory: 'local-only', webdav_sync_password: 'never-export',
+      codex_auto_switch_selected_account_ids: entries.filter(entry => entry.platformId === 'codex').map(entry => entry.id),
+    };
+    if (command === 'get_group_settings') return { groupMappings: { model: 'g' }, groupNames: { g: '自定义' }, groupOrder: ['g'] };
+    if (command === 'data_transfer_get_instance_store') return { defaultSettings: { extraArgs: '' }, instances: [] };
+    if (command === 'codex_wakeup_get_cli_status') return {};
+    if (['wakeup_initialize_state', 'wakeup_load_state', 'codex_wakeup_get_state'].includes(command)) {
+      return { enabled: false, rulesRevision: 1, tasks: [] };
+    }
+    if (['data_transfer_apply_user_config', 'save_group_settings', 'save_account_groups',
+      'data_transfer_replace_instance_store', 'wakeup_sync_state', 'codex_wakeup_save_state'].includes(command)) {
+      applied[command] = args;
+      return command === 'data_transfer_apply_user_config' ? false : args;
+    }
+    if (command === 'load_account_group_snapshot' && !['codex', code].includes(args.platform)) return { revision: 0, data: '[]' };
     if (['load_account_group_snapshot', 'save_codex_account_groups', 'save_platform_account_groups'].includes(command)) {
       return step(store, command, args);
     }
     if (command === 'export_claude_accounts' || command === 'export_codex_accounts') {
       const platform = command === 'export_claude_accounts' ? code : 'codex';
       const ids = args.accountIds;
-      assert.equal(ids.length, 1);
-      const json = exported(store, platform, ids[0]);
+      const json = JSON.stringify(ids.flatMap(id => JSON.parse(exported(store, platform, id))));
+      if (!args.includeReport) return json;
       return { json, requestedIds: ids, exported: JSON.parse(json).length, exportedIds: ids, failedIds: [], excludedIds: [] };
     }
     if (command === 'import_claude_from_json' || command === 'import_codex_from_json') {
@@ -120,6 +158,7 @@ function useStore(store) {
         const id = step(store, 'import', { platform, text: JSON.stringify([row]) });
         return JSON.parse(exported(store, platform, id))[0];
       });
+      for (const row of imported) rows.set(row.id, row);
       return platform === code ? { imported, failed: [] } : imported;
     }
     const providers = path.join(store, 'codex_model_providers.json');
@@ -134,7 +173,7 @@ function useStore(store) {
     throw Error('unexpected IPC ' + command);
   });
   return {
-    exportOne: exportPortableAccount,
+    applied, ui, exportOne: exportPortableAccount,
     groupsFor, restoreGroups, settingsFor: ({ platformId, id }) => {
       const { networkPolicy, useCustomProxy, proxyUrl, telemetryBlocked } = readStoredPrivacyProfile(platformId, id);
       return { networkPolicy, useCustomProxy, proxyUrl, telemetryBlocked };
@@ -224,6 +263,20 @@ async function verifySwitch(accounts, url, requests) {
   write(settings, { env: { KEEP_ME: 'original' }, language: 'english' });
   const marker = path.join(target, 'project.txt');
   fs.writeFileSync(marker, 'retain project');
+  const env = { ...scoped(target), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_MAX_RETRIES: '0' };
+  // 只检查登录方式和状态。不要在失败日志输出客户端返回的用户目录或账号信息。
+  function checkAuth(expected) {
+    const result = spawnSync(claude, ['auth', 'status', '--json'], {
+      cwd: target, env, encoding: 'utf8', windowsHide: true, timeout: 15000,
+    });
+    assert.equal(result.status, expected ? 0 : 1);
+    const info = JSON.parse(result.stdout);
+    assert.equal(info.loggedIn, expected);
+    assert.equal(info.authMethod, expected ? 'api_key' : 'none');
+    if (expected) assert.equal(info.apiKeySource, 'ANTHROPIC_API_KEY');
+  }
+  checkAuth(false);
   for (const label of ['A', 'B', 'A']) {
     step(target, 'switch-code', { id: accounts.get(label) });
     const config = read(settings);
@@ -233,8 +286,7 @@ async function verifySwitch(accounts, url, requests) {
     assert.equal(config.env.COCKPIT_TEST_LABEL, label);
     assert.ok(config.env.ANTHROPIC_API_KEY === sample(label, url).api_key);
     requests.length = 0;
-    const env = { ...scoped(target), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-      DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_MAX_RETRIES: '0' };
+    checkAuth(true);
     // 不给客户端注入密钥或服务地址，避免环境变量覆盖切号后生成的配置。
     await new Promise((resolve, reject) => {
       const child = execFile(claude, ['--print', '--no-session-persistence', '--tools', '',
@@ -248,24 +300,19 @@ async function verifySwitch(accounts, url, requests) {
     });
     assert.ok(requests.length && requests.every(id => id === label), 'Claude Code 请求与目标账号不符');
     assert.equal(fs.readFileSync(marker, 'utf8'), 'retain project');
-    console.log('PASS Claude Code', label, 'requests', requests.length);
+    console.log('PASS Claude Code auth status + API key', label, 'requests', requests.length);
   }
 }
 
 async function verifyDav(port, entries) {
-  const platforms = {};
-  const profiles = {};
-  for (const { platformId, id, raw, policy: saved } of entries) {
-    const section = platforms[platformId] ??= { account_count: 0, exported_data: [] };
-    section.exported_data.push(JSON.parse(raw)[0]);
-    section.account_count++;
-    profiles[platformId + ':' + id] = { platformId, accountId: id, ...saved };
-  }
-  const text = JSON.stringify({
-    schema: 'cockpit-tools.data-transfer', version: 1, sections: { accounts: true, config: false },
-    accounts: { schema: 'cockpit-tools.account-transfer', version: 1, platforms },
-    privacy_cockpit_extras: { accountPrivacyProfiles: profiles },
-  });
+  useStore(target, entries);
+  const bundle = await exportDataTransferBundle({ includeAccounts: true, includeConfig: true }, 'backup');
+  assert.equal(bundle.accounts.summary.account_count, entries.length);
+  const profiles = Object.fromEntries(entries.map(({ platformId, id, policy: saved }) =>
+    [platformId + ':' + id, { platformId, accountId: id, ...saved }]));
+  const text = JSON.stringify({ ...bundle, privacy_cockpit_extras: { accountPrivacyProfiles: profiles } });
+  assert.ok(!text.includes('never-export') && !text.includes('local-only'));
+  clearMocks();
   step(source, 'denied', { port });
   step(source, 'upload', { port, text });
   const downloaded = step(restored, 'read', { port });
@@ -275,10 +322,19 @@ async function verifyDav(port, entries) {
   const report = await importFullEnvironmentBackup(downloaded);
   assert.equal(report.importedAccountCount, entries.length);
   assert.deepEqual(report.warnings, []);
-  assert.ok(report.restoredPrivacyExtras);
+  assert.ok(report.restoredPrivacyExtras && report.restoredConfig);
+  const user = into.applied.data_transfer_apply_user_config.config;
+  assert.equal(user.language, 'en');
+  assert.deepEqual(user.codex_auto_switch_selected_account_ids, [entries.find(entry => entry.platformId === 'codex').id]);
+  assert.equal(into.applied.save_group_settings.groupNames.g, '自定义');
+  assert.equal(into.applied.wakeup_sync_state.enabled, false);
+  assert.equal(into.applied.codex_wakeup_save_state.enabled, false);
+  assert.equal(into.ui.values['agtools.codex_show_code_review_quota'], '1');
+  console.log('PASS full configuration, account references, preferences, schedules and group settings');
   for (const entry of entries) {
     verifyFields(JSON.parse(entry.raw)[0], JSON.parse(exported(restored, entry.platformId, entry.id))[0]);
     assert.deepEqual(into.settingsFor(entry), policy);
+    assert.deepEqual(await groupsFor(entry.platformId, entry.id), ['组 ' + entry.label]);
   }
   clearMocks();
   // 模拟远端同长度损坏，原文仍然是合法 JSON，错误必须在恢复前被发现。

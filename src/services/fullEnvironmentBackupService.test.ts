@@ -1,3 +1,4 @@
+import { importDataTransferJson } from './dataTransferService';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
@@ -10,6 +11,15 @@ import { getGlobalOAuthBrowserMode } from './vault/vaultOAuthService';
 import { getAutoWarmupEnabled } from './vault/vaultAutoWarmupService';
 import { getMascotPerchEnabled, getMascotQuiet } from '../components/mascot/mascotStore';
 import { useAccountPrivacyStore } from '../stores/privacy/useAccountPrivacyStore';
+
+const base = {
+  user_config: { auto_switch_selected_account_refs: [], codex_auto_switch_selected_account_refs: [] },
+  group_settings: { groupMappings: {}, groupNames: {}, groupOrder: [] },
+  account_groups: [], codex_account_groups: [], codex_model_providers: [],
+  instance_stores: {}, current_account_refresh_minutes: {},
+  antigravity_wakeup: { enabled: false, tasks: [] },
+  codex_wakeup: { enabled: false, tasks: [], model_presets: [] },
+};
 
 test('inspectFullEnvironmentBackup recognizes full bundles, account bundles, legacy settings, and rejects invalid JSON', () => {
   const full = inspectFullEnvironmentBackup(
@@ -24,7 +34,7 @@ test('inspectFullEnvironmentBackup recognizes full bundles, account bundles, leg
           antigravity: { accounts: [{ id: 'a1' }] },
         },
       },
-      config: { language: 'zh-cn' },
+      config: base,
       privacy_cockpit_extras: {
         autoWarmupEnabled: true,
       },
@@ -256,6 +266,67 @@ test('完整备份只向导入成功的目标账号恢复设置，跳过失败�
     assert.equal(outcome.restoredPrivacyExtras, false);
     assert.match(outcome.warnings.join(), /预计 3.*实际导入 2/);
     assert.doesNotMatch(JSON.stringify(outcome), /example.invalid/);
+  } finally {
+    clearMocks();
+    if (original) Object.defineProperty(globalThis, 'window', original);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
+});
+
+test('完整恢复在任何账号或配置写入前拒绝缺段、损坏的分组、预热、布局和偏好', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {} });
+  const calls: string[] = [];
+  const accounts = { schema: 'cockpit-tools.account-transfer', version: 1,
+    platforms: { codex: [{ id: 'source', email: 'fixture@example.invalid' }] } };
+  try {
+    mockIPC(command => { calls.push(command); return []; });
+    for (const config of [
+      undefined, null, { ...base, group_settings: {} },
+      { ...base, account_groups: [null] }, { ...base, codex_account_groups: {} },
+      { ...base, platform_account_groups: { claude_manager: [{ accountRefs: false }] } },
+      { ...base, instance_stores: { codex: {} } },
+      { ...base, antigravity_wakeup: { enabled: true, tasks: {} } },
+      { ...base, codex_wakeup: { enabled: true, tasks: [null] } },
+      { ...base, ui_preferences: { 'agtools.codex_show_code_review_quota': 'bad' } },
+      { ...base, codex_top_layout: { order: [42] } }, { ...base, verification_records: {} },
+    ]) {
+      const payload = JSON.stringify({
+        schema: 'cockpit-tools.data-transfer', version: 1, sections: { accounts: true, config: true },
+        accounts, config,
+      });
+      await assert.rejects(importFullEnvironmentBackup(payload), /配置|备份|invalid/);
+      await assert.rejects(importDataTransferJson(payload, {
+        includeAccounts: true, includeConfig: true,
+      }), /配置|备份|invalid/);
+      assert.deepEqual(calls, []);
+      assert.throws(() => inspectFullEnvironmentBackup(payload), /配置|备份|invalid/);
+    }
+    assert.throws(() => inspectFullEnvironmentBackup(JSON.stringify({
+      schema: 'cockpit-tools.data-transfer', version: 2, sections: { accounts: true, config: false }, accounts,
+    })), /版本/);
+  } finally {
+    clearMocks();
+    if (original) Object.defineProperty(globalThis, 'window', original);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
+});
+
+test('单独恢复账号不解析未选择的损坏配置，也不写入任何应用配置', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {} });
+  const calls: string[] = [];
+  const row = { id: 'a', email: 'a@example.invalid', auth_mode: 'api_key' };
+  try {
+    mockIPC(command => { calls.push(command); return { imported: [row], failed: [] }; });
+    const report = await importDataTransferJson(JSON.stringify({
+      schema: 'cockpit-tools.data-transfer', version: 1, sections: { accounts: true, config: true },
+      accounts: { schema: 'cockpit-tools.account-transfer', version: 1, platforms: { claude_manager: [row] } },
+      config: { ...base, codex_wakeup: null },
+    }), { includeAccounts: true, includeConfig: false });
+    assert.equal(report.imported_account_count, 1);
+    assert.equal(report.config_result, null);
+    assert.deepEqual(calls, ['import_claude_from_json']);
   } finally {
     clearMocks();
     if (original) Object.defineProperty(globalThis, 'window', original);

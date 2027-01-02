@@ -1,5 +1,6 @@
 import { readSoftwarePaths, saveSoftwarePaths } from './softwarePaths';
 import {
+  DATA_TRANSFER_SCHEMA, DATA_TRANSFER_VERSION, prepareBackupConfig,
   exportDataTransferBundle,
   importDataTransferJson,
   type DataTransferBundle,
@@ -128,7 +129,19 @@ export function inspectFullEnvironmentBackup(jsonText: string): FullEnvironmentB
   const obj = parsed as Record<string, unknown>;
   const schema = typeof obj.schema === 'string' ? obj.schema : '';
 
-  if (schema === 'cockpit-tools.data-transfer' || ('sections' in obj && ('accounts' in obj || 'config' in obj))) {
+  if (schema === DATA_TRANSFER_SCHEMA) {
+    if (obj.version !== DATA_TRANSFER_VERSION) throw new Error('备份版本不受支持。');
+    const sections = obj.sections as Partial<DataTransferBundle['sections']> | undefined;
+    if ((sections?.accounts && !obj.accounts) || (!obj.accounts && !obj.config)) {
+      throw new Error('备份内容不完整，请重新选择文件。');
+    }
+    if (sections?.config || obj.config !== undefined) {
+      try {
+        prepareBackupConfig(obj.config);
+      } catch {
+        throw new Error('备份配置缺失或格式错误，未写入账号和配置。请重新选择完整的备份。');
+      }
+    }
     const { accountCount, platformCount } = countAccountsInSection(obj.accounts);
     return {
       valid: true,

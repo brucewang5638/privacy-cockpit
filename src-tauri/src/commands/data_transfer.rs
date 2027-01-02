@@ -85,6 +85,23 @@ pub fn data_transfer_get_user_config() -> Result<UserConfig, String> {
     Ok(config::get_user_config())
 }
 
+// 备份目的地属于当前设备，取提交瞬间的值，避免覆盖同步期间的新记录。
+fn preserve_backup_destination(next_config: &mut UserConfig, current: &UserConfig) {
+    next_config.backup_directory = current.backup_directory.clone();
+    next_config.webdav_sync_enabled = current.webdav_sync_enabled;
+    next_config.webdav_sync_url = current.webdav_sync_url.clone();
+    next_config.webdav_sync_username = current.webdav_sync_username.clone();
+    next_config.webdav_sync_password = current.webdav_sync_password.clone();
+    next_config.webdav_sync_remote_dir = current.webdav_sync_remote_dir.clone();
+    next_config.webdav_sync_retention_days = current.webdav_sync_retention_days;
+    next_config.webdav_sync_last_upload_at = current.webdav_sync_last_upload_at.clone();
+    next_config.webdav_sync_last_upload_file_name =
+        current.webdav_sync_last_upload_file_name.clone();
+    next_config.webdav_sync_last_download_at = current.webdav_sync_last_download_at.clone();
+    next_config.webdav_sync_last_download_file_name =
+        current.webdav_sync_last_download_file_name.clone();
+}
+
 #[tauri::command]
 pub fn data_transfer_apply_user_config(
     app: tauri::AppHandle,
@@ -107,19 +124,7 @@ pub fn data_transfer_apply_user_config(
     let mut tray_icon_style_changed = false;
 
     let patch_result = config::patch_user_config(|current| {
-        // 恢复备份配置时，以提交瞬间的值保留 WebDAV 配置和同步历史。
-        next_config.webdav_sync_enabled = current.webdav_sync_enabled;
-        next_config.webdav_sync_url = current.webdav_sync_url.clone();
-        next_config.webdav_sync_username = current.webdav_sync_username.clone();
-        next_config.webdav_sync_password = current.webdav_sync_password.clone();
-        next_config.webdav_sync_remote_dir = current.webdav_sync_remote_dir.clone();
-        next_config.webdav_sync_retention_days = current.webdav_sync_retention_days;
-        next_config.webdav_sync_last_upload_at = current.webdav_sync_last_upload_at.clone();
-        next_config.webdav_sync_last_upload_file_name =
-            current.webdav_sync_last_upload_file_name.clone();
-        next_config.webdav_sync_last_download_at = current.webdav_sync_last_download_at.clone();
-        next_config.webdav_sync_last_download_file_name =
-            current.webdav_sync_last_download_file_name.clone();
+        preserve_backup_destination(&mut next_config, current);
 
         needs_restart = current.ws_port != next_config.ws_port
             || current.ws_enabled != next_config.ws_enabled
@@ -196,4 +201,38 @@ pub fn data_transfer_replace_instance_store(
 ) -> Result<(), String> {
     let sanitized = sanitize_instance_store(&store);
     save_instance_store_by_platform(platform.trim(), &sanitized)
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn restore_keeps_local_backup_destination_and_sync_history() {
+        let local = UserConfig {
+            backup_directory: "device-backups".into(),
+            webdav_sync_url: "https://example.invalid/dav".into(),
+            webdav_sync_password: "fixture-local".into(),
+            webdav_sync_last_upload_at: Some("local-upload".into()),
+            ..UserConfig::default()
+        };
+        // 正常备份省略本机目录，旧包也可能携带源电脑的值。
+        for directory in ["", "previous-device"] {
+            let mut incoming = UserConfig {
+                backup_directory: directory.into(),
+                language: "en".into(),
+                webdav_sync_password: "fixture-foreign".into(),
+                ..UserConfig::default()
+            };
+            preserve_backup_destination(&mut incoming, &local);
+            assert_eq!(incoming.backup_directory, local.backup_directory);
+            assert_eq!(incoming.webdav_sync_url, local.webdav_sync_url);
+            assert_eq!(incoming.webdav_sync_password, local.webdav_sync_password);
+            assert_eq!(
+                incoming.webdav_sync_last_upload_at,
+                local.webdav_sync_last_upload_at
+            );
+            assert_eq!(incoming.language, "en");
+        }
+    }
 }
