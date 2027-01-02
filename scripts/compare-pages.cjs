@@ -186,7 +186,22 @@ async function capture({ send, evaluate }, port, current) {
         opened = await evaluate(modal + '.length === 1');
       }
       if (!opened) throw Error('首页点击添加账号后，未显示唯一的添加账号弹窗');
-      await evaluate(modal + '[0].querySelector(\'button[aria-label="关闭"]\').click()');
+      if (current) {
+        // 旧版只验证点击关闭，新版还要真实派发按键，确认焦点不会跳到后台页面。
+        const press = async (key, windowsVirtualKeyCode) => {
+          for (const type of ['keyDown', 'keyUp']) {
+            await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode });
+          }
+          await delay(120);
+        };
+        await delay(300);
+        if (!await evaluate(modal + '[0].contains(document.activeElement)')) throw Error('添加账号时焦点没有进入向导');
+        await press('Tab', 9);
+        if (!await evaluate(modal + '[0].contains(document.activeElement)')) throw Error('Tab 离开了账号向导');
+        await press('Escape', 27);
+      } else {
+        await evaluate(modal + '[0].querySelector(\'button[aria-label="关闭"]\').click()');
+      }
       await delay(500);
       if (await evaluate(modal + '.length')) throw Error('关闭添加账号后弹窗仍然存在');
       console.log('首页首次打开添加账号并关闭成功');

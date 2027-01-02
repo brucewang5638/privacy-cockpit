@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [windows-latest, macos-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -34,11 +34,13 @@ jobs:
       - name: Verify candidate and prepare a clean profile
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE: ${{ inputs.candidate || '53275006249' }}
+          CANDIDATE: ${{ inputs.candidate || '53289818868' }}
         run: node scripts/release/desktop-startup.cjs prepare
       - name: Build native window probe
         if: runner.os == 'macOS'
         run: swiftc scripts/release/window-probe.swift -o "$RUNNER_TEMP/window-probe"
       - name: Launch ordinary desktop and check restarts
         if: runner.environment == 'github-hosted'
+        env:
+          IDLE_PROBE: '1'
         run: node scripts/release/desktop-startup.cjs exercise

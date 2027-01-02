@@ -1,16 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { loadHookModule } from '../../../tests/helpers/reactHookHarness';
 
 test('添加账号的 Esc 仅关闭空闲发现页，使用原关闭逻辑并保留导入和授权草稿', () => {
   let dismiss: (() => void) | undefined;
   let setBusy!: (busy: boolean) => void;
+  let edit!: (kind: 'json') => void;
+  let json!: {
+    onBack(): void;
+    onChange(value: { platform: string; content: string; fileName: string }): void;
+    draft: { content: string };
+  };
   let closed = 0;
   let cancelled = 0;
   const scan = { invalidate() {}, resetScan() {}, ccFilePath: '' };
   const harness = loadHookModule(new URL('./AccountMigrationModal.tsx', import.meta.url), {
-    './VaultDiscoveryStep': { VaultDiscoveryStep: () => null },
-    './VaultJsonStep': { VaultJsonStep: () => null },
+    './VaultDiscoveryStep': { VaultDiscoveryStep: (p: { openManualSource: typeof edit }) => { edit = p.openManualSource; return null; } },
+    './VaultJsonStep': { VaultJsonStep: (p: typeof json) => { json = p; return null; } },
     './VaultLoginStep': { VaultLoginStep: () => null },
     './VaultImportReport': { VaultImportReport: () => null },
     './useVaultDiscovery': { useVaultDiscovery: (props: { setBusy: typeof setBusy }) => {
@@ -45,6 +52,19 @@ test('添加账号的 Esc 仅关闭空闲发现页，使用原关闭逻辑并保
   scan.ccFilePath = '';
   harness.flush();
   assert.equal(typeof dismiss, 'function');
+
+  // 用户从 JSON 返回扫描页后，仍能重新进入并继续编辑原草稿。
+  renderToStaticMarkup(harness.flush());
+  edit('json');
+  renderToStaticMarkup(harness.flush());
+  assert.equal(dismiss, undefined);
+  json.onChange({ platform: 'codex', content: 'fixture draft', fileName: '' });
+  json.onBack();
+  renderToStaticMarkup(harness.flush());
+  assert.equal(dismiss, undefined);
+  edit('json');
+  renderToStaticMarkup(harness.flush());
+  assert.equal(json.draft.content, 'fixture draft');
   harness.render(() => harness.exports.AccountMigrationModal({
     ...props, reauthTarget: { accountId: 'test', platformId: 'codex', label: 'test' },
   }));
