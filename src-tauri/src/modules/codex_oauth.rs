@@ -31,7 +31,7 @@ const OAUTH_TIMEOUT_SECONDS: i64 = 10 * 60;
 const OFFICIAL_HOSTED_AUTH_ENDPOINT: &str = "https://chatgpt.com/codex/desktop-auth";
 const OFFICIAL_CLIENT_IDENTITY_FILE: &str = "codex-official-client-identity.txt";
 const TOKEN_REFRESH_SKEW_SECONDS: i64 = 300;
-pub const ID_TOKEN_REFRESH_LEAD_SECONDS: i64 = 10 * 60;
+
 const TOKEN_REFRESH_TIMEOUT: Duration = Duration::from_secs(25);
 const DEVICE_USER_CODE_ENDPOINT: &str = "https://auth.openai.com/api/accounts/deviceauth/usercode";
 const DEVICE_TOKEN_ENDPOINT: &str = "https://auth.openai.com/api/accounts/deviceauth/token";
@@ -849,13 +849,6 @@ fn explicit_browser_uses_only_the_active_browser_login() {
 
 fn authorize_url_matches_pending(url: &Url, pending: &OAuthState) -> bool {
     Url::parse(&pending.auth_url).is_ok_and(|expected| expected == *url)
-}
-
-fn is_callback_navigation(url: &Url, callback_port: u16) -> bool {
-    url.scheme() == "http"
-        && url.host_str() == Some("localhost")
-        && url.port() == Some(callback_port)
-        && url.path() == "/auth/callback"
 }
 
 pub(crate) fn browser_proxy_supported() -> bool {
@@ -2301,14 +2294,6 @@ pub fn is_jwt_token_expired(token: &str) -> bool {
 
 pub fn is_id_token_expired(id_token: &str) -> bool {
     is_jwt_token_expired(id_token.trim())
-}
-
-pub fn is_id_token_refresh_due(id_token: &str) -> bool {
-    let Some(exp) = jwt_token_expiration_timestamp(id_token.trim()) else {
-        return true;
-    };
-
-    exp <= chrono::Utc::now().timestamp() + ID_TOKEN_REFRESH_LEAD_SECONDS
 }
 
 pub fn jwt_token_expiration_timestamp(token: &str) -> Option<i64> {

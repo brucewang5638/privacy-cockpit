@@ -66,8 +66,10 @@ impl Drop for Session {
 
 /// Keep a lease for the entire request and another until its child exits.
 /// An intervening short-lived lease also invalidates a stale preview.
+#[cfg(test)]
 pub(crate) struct SessionLease(Arc<Session>);
 
+#[cfg(test)]
 pub(crate) fn protect(dir: &Path) -> SessionLease {
     let session = Session::at(dir);
     let mut access = session.access.lock().unwrap_or_else(|e| e.into_inner());
@@ -77,6 +79,7 @@ pub(crate) fn protect(dir: &Path) -> SessionLease {
     SessionLease(session)
 }
 
+#[cfg(test)]
 impl Drop for SessionLease {
     fn drop(&mut self) {
         self.0

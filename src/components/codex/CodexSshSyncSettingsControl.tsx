@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Server, Settings2 } from 'lucide-react';
-import { useSshServerStore } from '../../stores/useSshServerStore';
+import { useSshServerStore } from '../../stores/shell/useSshServerStore';
 import { CodexSshSyncModal } from './CodexSshSyncModal';
 import { Switch } from '../../components/ui/Switch';
 

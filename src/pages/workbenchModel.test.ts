@@ -9,7 +9,7 @@ import {
 import type { UnifiedVaultAccount } from '../services/vault/vaultTypes';
 import type { PrivacyAuditReport } from '../services/privacyShieldService';
 import { buildOverviewInput, privacySummary, type PrivacyEvidence } from '../services/privacyOverview';
-import { createPrivacyOverviewStore } from '../stores/usePrivacyOverviewStore';
+import { createPrivacyOverviewStore } from '../stores/privacy/usePrivacyOverviewStore';
 import { adaptGenericAccount } from '../services/vault/platformAdapters';
 
 function makeAccount(overrides: Partial<UnifiedVaultAccount> = {}): UnifiedVaultAccount {
@@ -323,6 +323,33 @@ test('项目文件检查失败、MCP 未读取或检查请求失败时同一结�
   }
 });
 
+test('首次重复挂载共享同一次检查，用户主动重查仍会读取最新状态', async () => {
+  let scans = 0;
+  const store = createPrivacyOverviewStore(async () => {
+    scans += 1;
+    return makeReport({ backendConnected: false });
+  });
+  const { refresh } = store.getState();
+  const initial = await Promise.all([refresh(undefined, true), refresh(undefined, true)]);
+  assert.equal(scans, 1);
+  assert.ok(initial[0]);
+  assert.equal(initial[0], initial[1]);
+  await refresh();
+  assert.equal(scans, 2);
+});
+
+test('主目录或不存在的项目不能用全局报告冒充项目结果，失效范围不得继续生成计划', async () => {
+  const store = createPrivacyOverviewStore(async () => makeReport());
+  await assert.rejects(store.getState().refresh('home'), /未检查此目录/);
+  const state = store.getState();
+  assert.equal(state.report, null);
+  assert.equal(state.checkFailed, true);
+  assert.equal(state.activeWorkspace, '');
+  assert.equal(state.checking, false);
+  await state.refresh();
+  assert.ok(store.getState().report);
+});
+
 test('新项目检查优先，重查沿用项目，失败撤销上次结论', async () => {
   let resolveOld!: (report: PrivacyAuditReport) => void;
   const old = new Promise<PrivacyAuditReport>((resolve) => { resolveOld = resolve; });
@@ -336,7 +363,7 @@ test('新项目检查优先，重查沿用项目，失败撤销上次结论', as
   const first = store.getState().refresh('a');
   await store.getState().refresh('b');
   resolveOld(makeReport({ backendConnected: false, scannedAt: 1 }));
-  await first;
+  assert.equal(await first, null);
   assert.equal(store.getState().report?.scannedAt, 2);
   await assert.rejects(store.getState().refresh(), /offline/);
   assert.deepEqual(calls, ['a', 'b', 'b']);
@@ -348,4 +375,23 @@ test('SongsongHomePage has no dangling protecting reference and exports default 
   const src = readFileSync(new URL('./SongsongHomePage.tsx', import.meta.url), 'utf8');
   assert.ok(src.includes('export function SongsongHomePage'));
   assert.ok(!/\bprotecting\b/.test(src));
+});
+
+test('工作台分别列出两端，Desktop 核对失败仍能从统一入口返回，不重复汇总告警', () => {
+  const code = makeAccount({ id: 'code', platformId: 'claude_manager', claudeClient: 'claude_code', active: true });
+  const desk = makeAccount({ id: 'desk', platformId: 'claude_manager', claudeClient: 'claude_desktop', active: true });
+  const both = buildWorkbenchModel(baseInput({ accounts: [code, desk] }));
+  assert.match(both.activeAccountSummary ?? '', /Claude Code/);
+  assert.match(both.activeAccountSummary ?? '', /Claude Desktop/);
+  const failed = (platformId: string) => ({
+    platformId, localConfig: { status: 'read_error' },
+  }) as import('../services/vault/vaultTypes').PlatformActiveAccountState;
+  const model = buildWorkbenchModel(baseInput({
+    accounts: [code, { ...desk, active: false }],
+    activeAccountStates: { claude_manager: failed('claude_manager'), claude_desktop: failed('claude_desktop') },
+  }));
+  const issues = model.attentions.filter(x => x.id.startsWith('identity-'));
+  assert.equal(issues.length, 1);
+  assert.match(issues[0].title, /Claude Desktop/);
+  assert.deepEqual(issues[0].action, { kind: 'open_platform', platformId: 'claude_manager' });
 });

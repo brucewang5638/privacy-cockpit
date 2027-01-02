@@ -32,21 +32,6 @@ impl Route {
 static CONNECTIONS: LazyLock<StdMutex<HashMap<Key, Arc<Route>>>> =
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 
-pub(super) fn observer(proxy_url: &str) -> Option<RequestRouteObserver> {
-    let url = url::Url::parse(proxy_url).ok()?;
-    if url.host_str()? != "127.0.0.1" {
-        return None;
-    }
-    Some(RequestRouteObserver {
-        proxy_url: proxy_url.to_owned(),
-        mapping_url: format!("http://127.0.0.1:{}{PATH}", url.port()?),
-        controller_url: String::new(),
-        controller_secret: SECRET.clone(),
-        node_names: BTreeMap::new(),
-        proxy_name: String::new(),
-    })
-}
-
 pub(super) struct Guard {
     key: Key,
     value: Arc<Route>,

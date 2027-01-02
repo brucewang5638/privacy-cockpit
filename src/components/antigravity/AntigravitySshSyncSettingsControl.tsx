@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Server, Settings2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { useAntigravitySshSyncStore } from '../../stores/useAntigravitySshSyncStore';
+import { useAntigravitySshSyncStore } from '../../stores/shell/useAntigravitySshSyncStore';
 import type { AntigravitySshSyncConfig } from '../../services/antigravitySshService';
 import { isPlatformRuntimeSupported } from '../../utils/platformRuntimeSupport';
 import { AntigravitySshSyncModal } from './AntigravitySshSyncModal';

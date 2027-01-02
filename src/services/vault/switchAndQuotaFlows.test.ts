@@ -1,3 +1,4 @@
+import { executeAccountSwitch } from './executeAccountSwitch';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildSwitchPreflightPlan } from './switchPreflightModel';
@@ -57,7 +58,13 @@ test('full switch flow: preflight -> confirmed readback -> fingerprint allowed -
 
   assert.equal(preflight.checks.length, 5);
   assert.doesNotMatch(preflight.maskedTargetLabel, /bob\.synthetic@example\.invalid/);
-  assert.equal(preflight.unconfirmedCount, 1);
+  // 登录身份与任务完成是两类独立证据，不能用前者给后者打勾。
+  const task = preflight.checks.find(check => check.id === 'running_tasks')!;
+  assert.equal(task.status, 'unknown');
+  assert.match(task.summary, /无法确认.*任务/);
+  assert.match(task.detail, /重启/);
+  assert.equal(preflight.checks.find(c => c.id === 'next_request_account')?.status, 'warn');
+  assert.equal(preflight.unconfirmedCount, 2);
 
   // Confirm post-switch readback matches target ID.
   const decision = evaluateFlagshipSwitchConfirmation(
@@ -150,4 +157,53 @@ test('preflight warns loudly on runtime conflict/read_error and unsupported fing
   assert.match(running?.summary ?? '', /冲突/);
   assert.equal(plan.checks.find((c) => c.id === 'history_sessions')?.status, 'warn');
   assert.ok(plan.unconfirmedCount >= 1);
+});
+
+test('切号只写一次，读回不匹配时跳过设备设置，保留不同平台的错误处理', async () => {
+  for (const platform of ['codex', 'claude_manager'] as const) {
+    const steps: string[] = [];
+    const result = executeAccountSwitch(makeAccount('target', 'test@example.invalid', platform), {
+      switchClient: async () => { steps.push('switch'); },
+      verify: async () => {
+        steps.push('check');
+        return makeActiveState({ localStatus: 'confirmed', localAccountId: 'other' });
+      },
+      syncDevice: async () => { throw new Error('不应同步'); },
+    });
+    if (platform === 'codex') await assert.rejects(result);
+    else assert.equal((await result).accountStatus, 'unconfirmed');
+    assert.deepEqual(steps, ['switch', 'check']);
+  }
+});
+
+test('本机授权已切换但可选设备设置失败时不重试切号，也不显示未脱敏的底层错误', async () => {
+  const steps: string[] = [];
+  const result = await executeAccountSwitch({ id: 'target', platformId: 'codex' }, {
+    switchClient: async () => { steps.push('switch'); },
+    verify: async () => {
+      steps.push('verify');
+      return makeActiveState({ localStatus: 'confirmed', localAccountId: 'target' });
+    },
+    syncDevice: async () => { steps.push('device'); throw new Error('private@example.org'); },
+  });
+  assert.deepEqual(steps, ['switch', 'verify', 'device']);
+  assert.equal(result.accountStatus, 'confirmed');
+  assert.equal(result.deviceOutcome, 'failed');
+  assert.equal(result.isWarning, true);
+  assert.doesNotMatch(result.message, /private@example/);
+});
+
+test('切号写入后读回异常时标明未确认，不重复切换、写设备或暴露底层错误', async () => {
+  for (const platform of ['codex', 'claude_manager', 'antigravity'] as const) {
+    const events: string[] = [];
+    const result = await executeAccountSwitch({ id: 'target', platformId: platform }, {
+      switchClient: async () => { events.push('write'); },
+      verify: async () => { events.push('read'); throw Error('test-secret'); },
+      syncDevice: async () => { events.push('device'); throw Error('unexpected'); },
+    });
+    assert.deepEqual(events, ['write', 'read']);
+    assert.equal(result.accountStatus, 'unconfirmed');
+    assert.match(result.message, /重新核对/);
+    assert.doesNotMatch(result.message, /test-secret/);
+  }
 });

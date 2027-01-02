@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { withClaudeProfileErrors } from './claudeProfileErrors';
 import type {
   ClaudeAccount,
+  ClaudeClient,
   ClaudeDesktopGatewayConnectionMode,
   ClaudeDesktopGatewayModelMapping,
   ClaudeDesktopGatewayModelsResult,
@@ -275,8 +276,8 @@ export async function getClaudeAccountsIndexPath(): Promise<string> {
   return await invoke('get_claude_accounts_index_path');
 }
 
-export async function switchClaudeAccount(accountId: string): Promise<string> {
-  return await withClaudeProfileErrors(() => invoke('switch_claude_account', { accountId }));
+export async function switchClaudeAccount(accountId: string, expectedClient?: ClaudeClient): Promise<string> {
+  return await withClaudeProfileErrors(() => invoke('switch_claude_account', { accountId, expectedClient }));
 }
 
 export async function applyClaudeCliAccountToUserConfig(accountId: string): Promise<void> {

@@ -17,7 +17,7 @@ function launchFixture(confirmEnable: boolean, firstError?: string) {
     },
     i18next: { t: (key: string) => key },
     '../utils/cliLaunchPath': {},
-    '../stores/useCodexPathRecoveryStore': {
+    '../stores/accounts/useCodexPathRecoveryStore': {
       codexPathRecoveryKey: () => 'start',
       withCodexPathRecovery: (run: () => Promise<unknown>) => run(),
     },

@@ -9,23 +9,23 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-pub(crate) const KEY_FILE: &str = "secure-account-storage.key";
-pub(crate) const LEGACY_TOKEN_KEY_FILE: &str = "account-token.key";
+pub const KEY_FILE: &str = "secure-account-storage.key";
+pub const LEGACY_TOKEN_KEY_FILE: &str = "account-token.key";
 const VERSION: u32 = 1;
-pub(crate) const ROTATION_SECONDS: i64 = 30 * 24 * 60 * 60;
+pub const ROTATION_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct SecureAccountEnvelope {
+pub struct SecureAccountEnvelope {
     version: u32,
-    pub(crate) kind: String,
+    pub kind: String,
     algorithm: String,
     key_id: String,
     nonce: String,
     ciphertext: String,
-    pub(crate) encrypted_at: i64,
+    pub encrypted_at: i64,
 }
 
-pub(crate) fn restore_legacy_antigravity_token(
+pub fn restore_legacy_antigravity_token(
     root: &Path,
     value: &mut serde_json::Value,
 ) -> Result<(), String> {
@@ -54,11 +54,11 @@ pub(crate) fn restore_legacy_antigravity_token(
     Ok(())
 }
 
-pub(crate) fn lock_account_file(path: &Path) -> Result<fs::File, String> {
+pub fn lock_account_file(path: &Path) -> Result<fs::File, String> {
     acquire_account_file_lock(path, Duration::ZERO)
 }
 
-pub(crate) fn lock_account_file_for_write(path: &Path) -> Result<fs::File, String> {
+pub fn lock_account_file_for_write(path: &Path) -> Result<fs::File, String> {
     // A foreground edit may arrive just after a background replacement starts.
     // Bound the wait so a slow filesystem never turns contention into a hang.
     acquire_account_file_lock(path, Duration::from_millis(40))
@@ -87,7 +87,7 @@ fn acquire_account_file_lock(path: &Path, budget: Duration) -> Result<fs::File, 
     }
 }
 
-pub(crate) fn read_key(path: &Path) -> Result<[u8; 32], String> {
+pub fn read_key(path: &Path) -> Result<[u8; 32], String> {
     let raw = fs::read_to_string(path).map_err(|e| format!("读取账号详情加密密钥失败: {}", e))?;
     let bytes = general_purpose::STANDARD
         .decode(raw.trim())
@@ -97,7 +97,7 @@ pub(crate) fn read_key(path: &Path) -> Result<[u8; 32], String> {
         .map_err(|_| "账号详情加密密钥长度无效".to_string())
 }
 
-pub(crate) fn read_or_create_key_at(path: &Path) -> Result<[u8; 32], String> {
+pub fn read_or_create_key_at(path: &Path) -> Result<[u8; 32], String> {
     if path.exists() {
         return read_key(path);
     }
@@ -127,7 +127,7 @@ pub(crate) fn read_or_create_key_at(path: &Path) -> Result<[u8; 32], String> {
     Ok(key)
 }
 
-pub(crate) fn decrypt_envelope<T: DeserializeOwned>(
+pub fn decrypt_envelope<T: DeserializeOwned>(
     envelope: &SecureAccountEnvelope,
     cipher: Aes256Gcm,
 ) -> Result<T, String> {
@@ -157,7 +157,7 @@ fn decrypt_payload<T: DeserializeOwned>(
     serde_json::from_slice(&plaintext).map_err(|e| format!("解析账号详情明文失败: {}", e))
 }
 
-pub(crate) fn serialize_with_cipher(
+pub fn serialize_with_cipher(
     kind: &str,
     plaintext: &[u8],
     cipher: Aes256Gcm,

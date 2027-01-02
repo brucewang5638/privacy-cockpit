@@ -2520,10 +2520,6 @@ pub(crate) fn canonical_thread_id_for_profiling(file_path: &Path) -> Option<Stri
     thread_id_from_filename(file_path)
 }
 
-pub(crate) fn continuation_root_id_for_profiling(file_path: &Path) -> Option<String> {
-    continuation_root_thread_id(file_path)
-}
-
 pub(crate) fn is_compressed_rollout_for_profiling(file_path: &Path) -> bool {
     is_compressed_rollout(file_path)
 }

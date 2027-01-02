@@ -93,32 +93,3 @@ pub fn update_group_order(app: tauri::AppHandle, order: Vec<String>) -> Result<(
     refresh_tray_menu(&app);
     Ok(())
 }
-
-/// 获取排序后的分组列表（最多3个，用于桌面端显示）
-#[tauri::command]
-pub fn get_display_groups() -> Result<Vec<DisplayGroup>, String> {
-    let settings = group_settings::load_group_settings();
-    let group_ids = settings.get_ordered_groups(Some(3));
-
-    let groups: Vec<DisplayGroup> = group_ids
-        .iter()
-        .map(|gid| {
-            let models = settings.get_models_in_group(gid);
-            DisplayGroup {
-                id: gid.clone(),
-                name: settings.get_group_name(gid),
-                models,
-            }
-        })
-        .collect();
-
-    Ok(groups)
-}
-
-/// 显示用分组信息
-#[derive(serde::Serialize)]
-pub struct DisplayGroup {
-    pub id: String,
-    pub name: String,
-    pub models: Vec<String>,
-}

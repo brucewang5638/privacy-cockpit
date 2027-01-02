@@ -21,7 +21,7 @@ import {
   type CapabilityCategoryId,
   type CapabilityUsageGuide,
 } from './capabilityCatalog';
-import type { CapabilityUserMeta } from '../../stores/useCapabilityMetaStore';
+import type { CapabilityUserMeta } from '../../stores/extensions/useCapabilityMetaStore';
 
 const SOURCE_ONLY_PLATFORMS = new Set(['agents', 'codex_system', 'plugin_cache']);
 const SENSITIVE_KEY_RE = /key|token|secret|pass|auth|cookie|credential|private/i;

@@ -867,52 +867,26 @@ pub async fn scan_auto_local_import(
     modules::auto_local_import::scan_now(app).await
 }
 
-// --- Codex SSH sync (#1404 vertical slice) ---
-#[tauri::command]
-pub fn codex_ssh_list_servers() -> Result<modules::codex_ssh::CodexSshListResult, String> {
-    let (servers, selected_id) = modules::codex_ssh::list_servers()?;
-    Ok(modules::codex_ssh::CodexSshListResult {
-        servers,
-        selected_id,
-    })
-}
-
-#[tauri::command]
-pub fn codex_ssh_upsert_server(
-    server: modules::codex_ssh::CodexSshServer,
-) -> Result<modules::codex_ssh::CodexSshServer, String> {
-    modules::codex_ssh::upsert_server(server)
-}
-
-#[tauri::command]
-pub fn codex_ssh_delete_server(id: String) -> Result<(), String> {
-    modules::codex_ssh::delete_server(&id)
-}
-
-#[tauri::command]
-pub fn codex_ssh_select_server(id: String) -> Result<(), String> {
-    modules::codex_ssh::select_server(&id)
-}
-
-#[tauri::command]
-pub fn codex_ssh_test_connection(id: String) -> Result<String, String> {
-    modules::codex_ssh::test_connection(&id)
-}
-
-#[tauri::command]
-pub fn codex_ssh_sync_current(id: String) -> Result<String, String> {
-    modules::codex_ssh::sync_current_account(&id)
-}
-
-/// Managed provider id for local API LB (#980 vertical slice).
-#[tauri::command]
-pub fn codex_managed_lb_provider_id() -> String {
-    "cockpit-codex-lb".to_string()
-}
-
 #[cfg(test)]
 mod antigravity_switch_configuration_tests {
     use super::*;
+
+    #[test]
+    fn general_patch_keeps_scan_roots_separate_and_preserves_untouched_paths() {
+        let mut config = UserConfig::default();
+        config.trae_app_scan_roots = "original".into();
+        let patch = serde_json::json!({
+            "claude_app_scan_roots": "  claude dir ",
+            "trae_solo_cn_app_scan_roots": " solo cn ",
+            "codex_local_access_entry_visible": !config.codex_local_access_entry_visible,
+        });
+        let previous = config.codex_local_access_entry_visible;
+        apply_general_config_updates(&mut config, patch.as_object().unwrap()).unwrap();
+        assert_eq!(config.claude_app_scan_roots, "claude dir");
+        assert_eq!(config.trae_solo_cn_app_scan_roots, "solo cn");
+        assert_eq!(config.trae_app_scan_roots, "original");
+        assert_ne!(config.codex_local_access_entry_visible, previous);
+    }
 
     #[test]
     fn antigravity_family_quota_config_patch_round_trips_independent_rules() {

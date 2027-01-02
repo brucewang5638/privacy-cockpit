@@ -300,6 +300,7 @@ pub fn get_app_speed_config() -> Result<CodexAppSpeedConfig, String> {
     read_official_app_speed_config()
 }
 
+#[cfg(test)]
 pub fn get_app_speed_config_for_dir(base_dir: &Path) -> Result<CodexAppSpeedConfig, String> {
     read_official_app_speed_config_from_config_toml(&get_config_toml_path_for_dir(base_dir))
 }
@@ -494,9 +495,4 @@ fn resolve_app_speed_for_launch_with(
 pub fn save_api_service_app_speed(speed: CodexAppSpeed) -> Result<CodexAppSpeedConfig, String> {
     write_preferred_speed(&speed)?;
     Ok(build_config_with_speed(&get_preference_path()?, speed))
-}
-
-pub fn apply_api_service_speed_to_official_state() -> Result<CodexAppSpeedConfig, String> {
-    let speed = read_preferred_speed()?.unwrap_or_default();
-    write_official_app_speed(speed)
 }

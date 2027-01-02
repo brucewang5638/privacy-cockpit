@@ -838,6 +838,7 @@ fn merge_orca_native_usage_cache_files(
     }
 }
 
+#[cfg(test)]
 pub fn compute_orca_usage_summary_at(
     user_data_dir: &Path,
     query: &T3CodeUsageQuery,

@@ -285,14 +285,6 @@ fn parse_and_repair_project_sections(
     }
 }
 
-pub fn normalize_codex_config_input(content: &str) -> (String, bool) {
-    let (content, removed_bom) = strip_utf8_bom(content);
-    match parse_and_repair_project_sections(content) {
-        Ok((_, Some(repaired))) => (repaired, true),
-        _ => (content.to_owned(), removed_bom),
-    }
-}
-
 pub fn parse_codex_config_doc(content: &str) -> Result<(Document, bool), String> {
     let (content, removed_bom) = strip_utf8_bom(content);
     parse_and_repair_project_sections(content)

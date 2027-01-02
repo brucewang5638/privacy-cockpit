@@ -6,8 +6,7 @@
 //! - ONLY writes user-space software telemetry identifiers (`~/.codex/installation_id`
 //!   and existing VS Code-family `globalStorage/storage.json` files) with managed
 //!   backups (zero sidecar `.bak` files in user/IDE directories).
-//! - Optionally exports a Windows Sandbox (`.wsb`) launch config for true OS-level
-//!   fresh `MachineGuid` and virtual MAC isolation.
+//! - 导出 Windows Sandbox 配置，不启动沙盒或推断客户端隔离效果。
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -767,16 +766,33 @@ fn xml_escape(input: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+// 只有显式选择的最小项目目录才能映射。解析链接后再排除主目录及其父级。
+fn readonly_sandbox_project(project: &Path, home: &Path) -> Result<String, String> {
+    if !project.is_absolute() || !project.is_dir() {
+        return Err("请选择可访问的项目目录。".into());
+    }
+    let real = fs::canonicalize(project).map_err(|e| format!("无法核实共享目录: {e}"))?;
+    let home = fs::canonicalize(home).map_err(|e| format!("无法核实主目录: {e}"))?;
+    if real.parent().is_none() || home.starts_with(&real) {
+        return Err("不能共享整个主目录或磁盘，请单独选择项目文件夹。".into());
+    }
+    // 保留调用方显示的绝对路径，避免把 Windows 扩展路径前缀写入配置。
+    Ok(project.display().to_string())
+}
+
 pub fn export_windows_sandbox_wsb_at(
     output_dir: &Path,
     workspace_path: Option<&Path>,
 ) -> Result<ExportSandboxResult, String> {
+    let valid_ws = match workspace_path {
+        None => None,
+        Some(project) => {
+            let home = dirs::home_dir().ok_or("无法核实主目录，已取消共享。")?;
+            Some(readonly_sandbox_project(project, &home)?)
+        }
+    };
     fs::create_dir_all(output_dir)
         .map_err(|e| format!("无法创建沙盒配置目录 {}: {e}", output_dir.display()))?;
-
-    let valid_ws = workspace_path
-        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
-        .map(|p| p.display().to_string());
 
     let mapped_block = if let Some(ref host_folder) = valid_ws {
         let escaped = xml_escape(host_folder);
@@ -785,7 +801,7 @@ pub fn export_windows_sandbox_wsb_at(
     <MappedFolder>
       <HostFolder>{escaped}</HostFolder>
       <SandboxFolder>C:\Users\WDAGUtilityAccount\Desktop\workspace</SandboxFolder>
-      <ReadOnly>false</ReadOnly>
+      <ReadOnly>true</ReadOnly>
     </MappedFolder>
   </MappedFolders>
 "#
@@ -797,7 +813,7 @@ pub fn export_windows_sandbox_wsb_at(
     let xml = format!(
         r#"<Configuration>
   <VGpu>Default</VGpu>
-  <Networking>Enable</Networking>
+  <Networking>Disable</Networking>
   <AudioInput>Disable</AudioInput>
   <VideoInput>Disable</VideoInput>
   <ClipboardRedirection>Disable</ClipboardRedirection>
@@ -811,8 +827,11 @@ pub fn export_windows_sandbox_wsb_at(
 
     Ok(ExportSandboxResult {
         wsb_path: wsb_path.display().to_string(),
+        message: match &valid_ws {
+            Some(path) => format!("已导出配置，尚未启动。沙盒可只读查看 {path}，网络与剪贴板已禁用。"),
+            None => "已导出配置，尚未启动。未共享目录，网络与剪贴板已禁用。".to_string(),
+        },
         mapped_workspace: valid_ws,
-        message: "已导出 Windows Sandbox 隔离配置（.wsb）。双击启动即可获得全新系统级 MachineGuid 与虚拟网卡，不影响宿主机。".to_string(),
     })
 }
 
@@ -918,9 +937,18 @@ mod tests {
         let ws = out_dir.path().join("A&B 'proj'");
         fs::create_dir_all(&ws).expect("ws dir");
 
+        assert!(readonly_sandbox_project(out_dir.path(), out_dir.path()).is_err());
+        assert!(readonly_sandbox_project(&ws.join(".."), out_dir.path()).is_err());
+        assert!(readonly_sandbox_project(out_dir.path(), &ws).is_err());
+        let default = export_windows_sandbox_wsb_at(out_dir.path(), None).unwrap();
+        let xml = fs::read_to_string(default.wsb_path).unwrap();
+        assert!(default.mapped_workspace.is_none() && !xml.contains("<MappedFolder"));
+        assert!(xml.contains("<Networking>Disable</Networking>"));
         let res = export_windows_sandbox_wsb_at(out_dir.path(), Some(&ws)).expect("export");
         let xml = fs::read_to_string(&res.wsb_path).expect("read wsb");
         assert!(xml.contains("<Configuration>"));
+        assert!(xml.contains("<ReadOnly>true</ReadOnly>"));
+        assert!(xml.contains("<Networking>Disable</Networking>"));
         assert!(xml.contains("<ClipboardRedirection>Disable</ClipboardRedirection>"));
         assert!(xml.contains("A&amp;B &apos;proj&apos;"));
         assert!(!xml.contains("A&B 'proj'"));

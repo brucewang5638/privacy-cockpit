@@ -13,6 +13,32 @@ pub enum ClaudeAuthMode {
     DesktopGateway,
 }
 
+/// 同一账号中心的两个写入目标。只按授权类型路由，不能从邮箱或历史快照推断。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaudeClient {
+    ClaudeCode,
+    ClaudeDesktop,
+}
+
+impl ClaudeClient {
+    pub fn current_key(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude_code_account",
+            Self::ClaudeDesktop => "claude_desktop_account",
+        }
+    }
+}
+
+impl ClaudeAuthMode {
+    pub fn client(&self) -> ClaudeClient {
+        match self {
+            Self::DesktopOAuth | Self::DesktopGateway => ClaudeClient::ClaudeDesktop,
+            Self::OAuth | Self::SetupToken | Self::ApiKey => ClaudeClient::ClaudeCode,
+        }
+    }
+}
+
 impl Default for ClaudeAuthMode {
     fn default() -> Self {
         Self::OAuth

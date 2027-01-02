@@ -173,35 +173,6 @@ fn read_instance_list() -> Result<Vec<InstanceProfileView>, String> {
 }
 
 #[tauri::command]
-pub async fn antigravity_legacy_create_instance(
-    name: String,
-    user_data_dir: String,
-    extra_args: Option<String>,
-    bind_account_id: Option<String>,
-    copy_source_instance_id: Option<String>,
-    init_mode: Option<String>,
-) -> Result<InstanceProfileView, String> {
-    let instance = modules::antigravity_legacy_instance::create_instance(
-        modules::antigravity_legacy_instance::CreateInstanceParams {
-            working_dir: None,
-            name,
-            user_data_dir,
-            extra_args: extra_args.unwrap_or_default(),
-            bind_account_id,
-            copy_source_instance_id,
-            init_mode,
-        },
-    )?;
-
-    let initialized = is_profile_initialized(&instance.user_data_dir);
-    Ok(InstanceProfileView::from_profile(
-        instance,
-        false,
-        initialized,
-    ))
-}
-
-#[tauri::command]
 pub async fn antigravity_legacy_update_instance(
     instance_id: String,
     name: Option<String>,
@@ -261,34 +232,6 @@ pub async fn antigravity_legacy_update_instance(
         running,
         initialized,
     ))
-}
-
-#[tauri::command]
-pub async fn antigravity_legacy_delete_instance(instance_id: String) -> Result<(), String> {
-    if instance_id == DEFAULT_INSTANCE_ID {
-        return Err("默认实例不可删除".to_string());
-    }
-    #[cfg(target_os = "windows")]
-    let _guard = MANAGED_LIFECYCLE.lock().await;
-    #[cfg(target_os = "windows")]
-    {
-        let store = modules::antigravity_legacy_instance::load_instance_store()?;
-        if let Some(instance) = store
-            .instances
-            .iter()
-            .find(|instance| instance.id == instance_id)
-        {
-            if modules::process::resolve_antigravity_legacy_pid(
-                instance.last_pid,
-                Some(&instance.user_data_dir),
-            )
-            .is_some()
-            {
-                return Err("请先停止 Antigravity 实例，再删除实例".into());
-            }
-        }
-    }
-    modules::antigravity_legacy_instance::delete_instance(&instance_id)
 }
 
 #[tauri::command]

@@ -42,20 +42,22 @@ import {
   type ImportBackupReport,
   type LocalBackupSnapshot,
 } from '../services/dataManagerService';
-import { useDataManagerStore } from '../stores/useDataManagerStore';
+import { useDataManagerStore } from '../stores/data/useDataManagerStore';
 import { EChartBox } from '../components/charts/EChartBox';
 import { Eli5Tip } from '../components/common/Eli5Tip';
 import {
   AgentUnverifiedBanner,
   AgentVerificationBadge,
 } from '../components/common/AgentVerificationBadge';
-import { useAgentTreeStore } from '../stores/useAgentTreeStore';
-import { useCodebuddyAccountStore } from '../stores/useCodebuddyAccountStore';
-import { useCodebuddyCnAccountStore } from '../stores/useCodebuddyCnAccountStore';
-import { useWorkbuddyAccountStore } from '../stores/useWorkbuddyAccountStore';
+import { useAgentTreeStore } from '../stores/shell/useAgentTreeStore';
+import { useCodebuddyAccountStore } from '../stores/accounts/useCodebuddyAccountStore';
+import { useCodebuddyCnAccountStore } from '../stores/accounts/useCodebuddyCnAccountStore';
+import { useWorkbuddyAccountStore } from '../stores/accounts/useWorkbuddyAccountStore';
 import { AgentSessionGroupList } from '../components/data-manager/AgentSessionGroupList';
 import { isNativeSessionManagerAgent } from '../components/data-manager/agentSessionGrouping';
 import { Modal } from '../components/ui/Modal';
+// 会话列表与两个客户端管理器共用基础样式，页面覆盖规则放在后面。
+import '../styles/pages/codex-session-manager.css';
 import './DataManagerPage.css';
 
 const CodexSessionManager = lazy(() =>
@@ -456,6 +458,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
         }
         targetPath = picked;
       }
+      setImportPreview(null);
       const prev = await previewAgentBackup(targetPath);
       setImportPreview(prev);
       setImportAllowCredentials(false);
@@ -474,6 +477,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
     try {
       const report = await importAgentBackup({
         archivePath: importPreview.archivePath,
+        previewId: importPreview.previewId,
         conflictPolicy: importConflictPolicy,
         allowCredentials: importAllowCredentials,
         agentIds: agentId !== 'all' ? [agentId] : [],
@@ -494,6 +498,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
       await loadBackups();
       await loadAuditLogs();
     } catch (err) {
+      setImportPreview(null);
       setNotice({ text: `导入失败：${displayError(err)}`, error: true });
     } finally {
       setImpBusy(false);
@@ -655,6 +660,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
                 {importPreview.totalFiles} 文件 · {formatBytes(importPreview.totalBytes)} · 来源 {importPreview.sourceOs}
               </span>
             </div>
+            {importPreview.warnings.length > 0 && <p role="alert">{importPreview.warnings[0]}</p>}
             <div className="dm-preview-agents">
               {importPreview.agents.map((ag) => (
                 <div key={ag.agentId} className="dm-preview-row">
@@ -702,7 +708,7 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
               <button
                 type="button"
                 className="dt-btn-primary"
-                disabled={impBusy || !importPreview.checksumValid}
+                disabled={impBusy || !importPreview.checksumValid || !importPreview.previewId}
                 onClick={() => void handleExecuteImport()}
               >
                 {impBusy ? '导入中…' : '确认导入'}
@@ -712,7 +718,8 @@ export function DataManagerPage({ agentId: propAgentId, onSelectAgent }: DataMan
         )}
         {lastImportReport && (
           <div className="dm-result-hint">
-            上次导入：写入 {lastImportReport.importedFiles} 项，跳过 {lastImportReport.skippedExisting} 项
+            上次导入：写入 {lastImportReport.importedFiles} 项，保留本机文件 {lastImportReport.skippedExisting} 项，跳过登录信息和密钥 {lastImportReport.skippedCredentials} 项
+            {lastImportReport.warnings.length > 0 && <p role="status">{lastImportReport.warnings[0]}</p>}
           </div>
         )}
       </section>

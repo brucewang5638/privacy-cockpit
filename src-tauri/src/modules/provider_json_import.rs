@@ -1,8 +1,7 @@
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-#[path = "../../../crates/cockpit-core/src/modules/provider_json_import.rs"]
-mod rows;
+use cockpit_core::modules::provider_json_import as rows;
 use rows::save_rows;
 pub(crate) use rows::Progress;
 

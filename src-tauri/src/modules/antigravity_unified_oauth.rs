@@ -1123,7 +1123,15 @@ esac
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         tokio::time::timeout(Duration::from_secs(3), async {
-            while tokio::fs::try_exists(&path).await.unwrap() {
+            loop {
+                match tokio::fs::try_exists(&path).await {
+                    Ok(false) => break,
+                    Ok(true) => {}
+                    // Windows 在后台删除目录时可短暂返回拒绝访问。仅确认不存在才算清理完成。
+                    #[cfg(windows)]
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+                    Err(error) => panic!("无法检查续期临时目录: {error}"),
+                }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })

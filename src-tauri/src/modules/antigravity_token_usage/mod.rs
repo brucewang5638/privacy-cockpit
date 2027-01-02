@@ -20,7 +20,7 @@ mod jsonl;
 pub mod models;
 mod orca_roots;
 mod overview_cache;
-pub mod pricing;
+pub use cockpit_profiling::antigravity_pricing as pricing;
 pub mod protobuf;
 pub mod quota_calibration;
 pub mod rehydrate;

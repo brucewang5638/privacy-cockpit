@@ -1,5 +1,7 @@
 //! The same per-CODEX_HOME credential namespace as the desktop projection.
-use super::{fs, Digest, Path, Sha256};
+use super::Path;
+#[cfg(not(windows))]
+use super::{fs, Digest, Sha256};
 use serde_json::Value;
 
 pub(super) const NO_SECRET_SERVICE: &str = "CODEX_AUTH_NO_SECRET_SERVICE";
@@ -86,7 +88,7 @@ impl Credentials for System {
 }
 
 #[cfg(windows)]
-use super::{get_config_toml_path, PathBuf};
+use crate::modules::windows_auth_store;
 #[cfg(windows)]
 fn parse_windows_credentials_config(
     raw: &str,
@@ -95,18 +97,15 @@ fn parse_windows_credentials_config(
 }
 
 #[cfg(windows)]
-include!("../../../../src-tauri/src/modules/codex_account_windows_auth_store.rs");
-
-#[cfg(windows)]
 impl Credentials for System {
     fn read(&self, dir: &Path) -> Result<Option<Value>, String> {
-        windows_auth_store::read(dir)
+        windows_auth_store::read(dir, parse_windows_credentials_config)
     }
 
     fn set(&self, dir: &Path, auth: Option<&Value>) -> Result<(), String> {
         match auth {
-            Some(value) => windows_auth_store::write(dir, value),
-            None => windows_auth_store::clear_login(dir),
+            Some(value) => windows_auth_store::write(dir, value, parse_windows_credentials_config),
+            None => windows_auth_store::clear_login(dir, parse_windows_credentials_config),
         }
     }
 }

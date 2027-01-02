@@ -10,23 +10,17 @@ import type {
   UnifiedVaultAccount,
 } from './vaultTypes';
 
-export const FLAGSHIP_ACTIVE_PLATFORMS: readonly PlatformId[] = [
-  'codex',
-  'claude_manager',
-  'antigravity',
-  'antigravity_ide',
-];
-
-export type ActiveAccountKey = PlatformId | 'claude_code' | 'claude_desktop';
+import {
+  FLAGSHIP_ACTIVE_PLATFORMS, isFlagshipActivePlatform, clientKeys,
+  type ActiveAccountKey, type ActiveStates,
+} from './accountIdentity';
+export { FLAGSHIP_ACTIVE_PLATFORMS, isFlagshipActivePlatform };
+export type { ActiveAccountKey };
 
 export function normalizeActiveAccountPlatformId(pid: string): ActiveAccountKey {
   const trimmed = pid.trim();
   if (trimmed === 'claude') return 'claude_manager';
   return trimmed as ActiveAccountKey;
-}
-
-export function isFlagshipActivePlatform(pid: PlatformId): boolean {
-  return FLAGSHIP_ACTIVE_PLATFORMS.includes(normalizeActiveAccountPlatformId(pid) as PlatformId);
 }
 
 const DEFAULT_RUNTIME_NOT_CHECKED: ObservedAccountIdentity = {
@@ -39,7 +33,7 @@ const DEFAULT_RUNTIME_NOT_CHECKED: ObservedAccountIdentity = {
   checkedAt: null,
 };
 
-function makeReadErrorState(platformId: PlatformId, error: unknown): PlatformActiveAccountState {
+function makeReadErrorState(platformId: ActiveAccountKey, error: unknown): PlatformActiveAccountState {
   return {
     platformId,
     selectedAccountId: null,
@@ -57,7 +51,7 @@ function makeReadErrorState(platformId: PlatformId, error: unknown): PlatformAct
 }
 
 export interface ActiveAccountStoreData {
-  states: Partial<Record<PlatformId, PlatformActiveAccountState>>;
+  states: ActiveStates;
   loadError: string | null;
 }
 
@@ -68,16 +62,16 @@ export const activeAccountStore = createStore<ActiveAccountStoreData>(() => ({
 
 // Unified per-platform request sequence table so a slow batch refresh
 // can NEVER overwrite a newer single-platform refresh (or vice versa).
-const seqByPlatform: Partial<Record<PlatformId, number>> = {};
+const seqByPlatform: Partial<Record<ActiveAccountKey, number>> = {};
 
-function nextPlatformSeq(pid: PlatformId): number {
+function nextPlatformSeq(pid: ActiveAccountKey): number {
   const next = (seqByPlatform[pid] ?? 0) + 1;
   seqByPlatform[pid] = next;
   return next;
 }
 
-export function beginRefreshTokensForBatch(platforms: readonly PlatformId[]): Map<PlatformId, number> {
-  const tokens = new Map<PlatformId, number>();
+export function beginRefreshTokensForBatch(platforms: readonly ActiveAccountKey[]): Map<ActiveAccountKey, number> {
+  const tokens = new Map<ActiveAccountKey, number>();
   for (const pid of platforms) {
     tokens.set(pid, nextPlatformSeq(pid));
   }
@@ -85,23 +79,18 @@ export function beginRefreshTokensForBatch(platforms: readonly PlatformId[]): Ma
 }
 
 export function applyBatchRefreshResult(
-  tokens: Map<PlatformId, number>,
+  tokens: Map<ActiveAccountKey, number>,
   items: PlatformActiveAccountState[],
 ): void {
-  const nextStates: Partial<Record<PlatformId, PlatformActiveAccountState>> = {
+  const nextStates: ActiveStates = {
     ...activeAccountStore.getState().states,
   };
   let appliedAny = false;
   for (const item of items) {
     if (!item || typeof item.platformId !== 'string') continue;
-    const key = normalizeActiveAccountPlatformId(item.platformId) as PlatformId;
+    const key = normalizeActiveAccountPlatformId(item.platformId);
     const expectedSeq = tokens.get(key);
-    if (expectedSeq !== undefined && seqByPlatform[key] !== expectedSeq) {
-      continue;
-    }
-    if (expectedSeq === undefined && (seqByPlatform[key] ?? 0) > 0) {
-      continue;
-    }
+    if (expectedSeq === undefined || seqByPlatform[key] !== expectedSeq) continue;
     nextStates[key] = { ...item, platformId: key };
     appliedAny = true;
   }
@@ -117,7 +106,7 @@ export async function refreshFlagshipActiveAccounts(): Promise<void> {
     const list = await invoke<PlatformActiveAccountState[]>('list_flagship_active_account_states');
     applyBatchRefreshResult(tokens, list);
   } catch (err) {
-    const nextStates: Partial<Record<PlatformId, PlatformActiveAccountState>> = {
+    const nextStates: ActiveStates = {
       ...activeAccountStore.getState().states,
     };
     let updated = false;
@@ -133,7 +122,7 @@ export async function refreshFlagshipActiveAccounts(): Promise<void> {
   }
 }
 
-function makeSupersededState(platformId: PlatformId): PlatformActiveAccountState {
+function makeSupersededState(platformId: ActiveAccountKey): PlatformActiveAccountState {
   return {
     platformId,
     selectedAccountId: null,
@@ -151,18 +140,19 @@ function makeSupersededState(platformId: PlatformId): PlatformActiveAccountState
 }
 
 export async function refreshPlatformActiveAccount(
-  platformId: PlatformId,
+  platformId: ActiveAccountKey,
 ): Promise<PlatformActiveAccountState | null> {
   if (!isTauriRuntime()) return null;
-  const normalized = normalizeActiveAccountPlatformId(platformId);
-  if (!isFlagshipActivePlatform(normalized as PlatformId)) return null;
-  const key = normalized as PlatformId;
+  const key = normalizeActiveAccountPlatformId(platformId);
+  if (!isFlagshipActivePlatform(key)) return null;
   const seq = nextPlatformSeq(key);
   try {
     const state = await invoke<PlatformActiveAccountState>('get_platform_active_account_state', {
       platformId: key,
     });
     if (seqByPlatform[key] !== seq) return makeSupersededState(key);
+    // 不允许错发的另一客户端回执被重命名为本次切号成功。
+    if (normalizeActiveAccountPlatformId(state.platformId) !== key) throw new Error('返回的客户端与核对目标不一致。');
     const normalizedState: PlatformActiveAccountState = { ...state, platformId: key };
     activeAccountStore.setState((prev) => ({
       states: { ...prev.states, [key]: normalizedState },
@@ -180,8 +170,12 @@ export async function refreshPlatformActiveAccount(
   }
 }
 
+export async function refreshAccountScope(platform: PlatformId): Promise<void> {
+  await Promise.all(clientKeys(platform).map(refreshPlatformActiveAccount));
+}
+
 export function resetActiveAccountSeqForTests(): void {
-  for (const key of Object.keys(seqByPlatform) as PlatformId[]) {
+  for (const key of Object.keys(seqByPlatform) as ActiveAccountKey[]) {
     delete seqByPlatform[key];
   }
   activeAccountStore.setState({ states: {}, loadError: null });

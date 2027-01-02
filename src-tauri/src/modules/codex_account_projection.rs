@@ -345,7 +345,7 @@ fn write_codex_keychain_value_to_dir(
     base_dir: &Path,
     payload: &serde_json::Value,
 ) -> Result<(), String> {
-    windows_auth_store::write(base_dir, payload)
+    windows_auth_store::write(base_dir, payload, parse_windows_credentials_config)
 }
 
 fn is_disk_full_io_error(error: &std::io::Error) -> bool {
@@ -524,105 +524,6 @@ pub fn read_managed_projection_account_id_from_dir(base_dir: &Path) -> Option<St
     read_managed_projection_from_dir(base_dir).map(|projection| projection.account_id)
 }
 
-pub(super) fn managed_runtime_credential_owner(base_dir: &Path, runtime_id: &str) -> Option<String> {
-    read_managed_projection_from_dir(base_dir)
-        .filter(|projection| projection.account_id == runtime_id)
-        .and_then(|projection| projection.credential_account_id)
-}
-
-pub(crate) fn has_managed_oauth_api_projection(base_dir: &Path) -> bool {
-    read_managed_projection_from_dir(base_dir).is_some_and(|projection| {
-        projection.credential_account_id.as_deref().is_some_and(|owner| {
-            !owner.is_empty() && owner != projection.account_id
-        })
-    })
-}
-
-/// Recognize the OAuth credential owner, not token bytes: the official client may
-/// have rotated its refresh token since takeover. A stale projection alone is not
-/// sufficient to claim a different account signed in by the user.
-pub(crate) fn preserve_owned_oauth_auth_for_runtime(
-    base_dir: &Path,
-    runtime_account_id: &str,
-    auth_text: &str,
-) -> Result<bool, String> {
-    let Some(projection) = read_managed_projection_from_dir(base_dir)
-        .filter(|projection| projection.account_id == runtime_account_id)
-    else {
-        return Ok(false);
-    };
-    // Older combined projections without a credential owner cannot prove which
-    // OAuth login the takeover wrote. Preserve such unknown credentials.
-    let Some(owner_id) = projection.credential_account_id.as_deref() else {
-        return Ok(false);
-    };
-    let Some(mut owner) = load_account(owner_id).filter(|account| !account.is_api_key_auth())
-    else {
-        return Ok(false);
-    };
-    let Some(snapshot) = serde_json::from_str::<CodexAuthFile>(auth_text)
-        .ok()
-        .and_then(load_local_oauth_snapshot_from_auth_file)
-    else {
-        return Ok(false);
-    };
-    if !local_oauth_snapshot_matches_account(&snapshot, &owner) {
-        return Ok(false);
-    }
-    // Keep a rotated RT in the account authority before removing this projection.
-    if should_accept_managed_authority_snapshot(&owner, &snapshot, base_dir)
-        && apply_local_oauth_snapshot(&mut owner, &snapshot)
-    {
-        save_account(&owner)?;
-    }
-    Ok(true)
-}
-
-/// Restore identity from the backup without replaying an old refresh token when
-/// that same identity is still live here or has newer credentials in the account store.
-pub(crate) fn resolve_oauth_auth_backup_for_restore(
-    backup_text: &str,
-    current_text: Option<&str>,
-) -> Result<String, String> {
-    let snapshot_from_text = |text: &str| {
-        serde_json::from_str::<CodexAuthFile>(text)
-            .ok()
-            .and_then(load_local_oauth_snapshot_from_auth_file)
-    };
-    let Some(backup) = snapshot_from_text(backup_text) else {
-        return Ok(backup_text.to_string());
-    };
-    if let Some(current) = current_text.and_then(snapshot_from_text) {
-        if current.email.eq_ignore_ascii_case(&backup.email)
-            && current.account_id == backup.account_id
-            && current.organization_id == backup.organization_id
-            && current.user_id == backup.user_id
-        {
-            return Ok(current_text.unwrap_or(backup_text).to_string());
-        }
-    }
-    let stored = load_account_index()
-        .accounts
-        .into_iter()
-        .filter(|entry| entry.email.eq_ignore_ascii_case(&backup.email))
-        .filter_map(|entry| load_account(&entry.id))
-        .find(|account| {
-            !account.is_api_key_auth() && local_oauth_snapshot_matches_account(&backup, account)
-        });
-    if let Some(account) = stored {
-        if !should_accept_authority_snapshot(&account, &backup) {
-            let existing = serde_json::from_str::<serde_json::Value>(backup_text)
-                .ok()
-                .and_then(|value| value.as_object().cloned());
-            let (restored, _) =
-                merge_existing_auth_file_value(existing, build_auth_file_value(&account)?);
-            return serde_json::to_string_pretty(&restored)
-                .map_err(|error| format!("序列化恢复的 OAuth 凭据失败: {error}"));
-        }
-    }
-    Ok(backup_text.to_string())
-}
-
 fn ensure_directory_writable_for_import(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|e| format_io_error("创建导入目录", path, &e))?;
     let probe_path = build_temp_file_path(path, path, "import-probe");
@@ -775,6 +676,7 @@ fn record_switch_auth_write(base_dir: &Path) {
 }
 
 // Provider profiles are projected on a blocking worker, outside the caller's task.
+#[cfg(test)]
 pub(crate) fn spawn_profile_write<T: Send + 'static>(
     write: impl FnOnce() -> T + Send + 'static,
 ) -> tokio::task::JoinHandle<T> {
@@ -819,10 +721,6 @@ fn write_auth_value_to_configured_store(
             }
         }
     }
-}
-
-pub fn write_auth_file_to_dir(base_dir: &Path, account: &CodexAccount) -> Result<(), String> {
-    write_auth_file_to_dir_with_after_commit(base_dir, account, || {}, true)
 }
 
 fn write_auth_file_to_dir_with_after_commit(
@@ -1446,17 +1344,6 @@ where
     }
 }
 
-fn is_default_codex_projection_dir(dir: &Path) -> bool {
-    if projection_dirs_equal(dir, &get_codex_home()) {
-        return true;
-    }
-
-    configured_codex_wsl_config_dir()
-        .as_deref()
-        .map(|wsl_dir| projection_dirs_equal(dir, wsl_dir))
-        .unwrap_or(false)
-}
-
 fn is_bound_api_key_account_id(
     bound_account_id: Option<&str>,
     oauth_account_id: &str,
@@ -1532,17 +1419,6 @@ fn managed_projection_dirs_for_account(account_id: &str) -> Vec<PathBuf> {
     dirs
 }
 
-/// 返回可能持有该 OAuth 账号最新轮换凭据的所有受管目录。
-///
-/// `managed_projection_dirs_for_account` 只描述当前绑定关系，适合 Token 写穿；这里还会
-/// 读取投影中持久化的凭据所有者，使 API Key 解绑或实例改绑后，原组合实例产生的新 RT
-/// 仍能在 OAuth 账号下次启动前被接回。v1 组合投影没有凭据所有者字段，只在 Token 身份
-/// 确认匹配时兼容接回，避免把其它账号的投影误归属。
-fn authority_projection_dirs_for_account(account: &CodexAccount) -> Vec<PathBuf> {
-    let process_entries = crate::modules::process::collect_codex_process_entries();
-    authority_projection_dirs_for_account_with_entries(account, &process_entries)
-}
-
 fn authority_projection_dirs_for_account_with_entries(
     account: &CodexAccount,
     process_entries: &[(u32, Option<String>)],
@@ -1594,74 +1470,6 @@ fn authority_projection_dirs_for_account_with_entries(
         }
     }
     dirs
-}
-
-pub fn cleanup_managed_model_catalogs_on_startup() -> Result<usize, String> {
-    let current_account_id = load_account_index().current_account_id;
-    let account_requires_managed_catalog = |account_id: Option<&str>| {
-        account_id
-            .and_then(load_account)
-            .map(|account| {
-                crate::modules::codex_local_access::account_requires_provider_gateway(&account)
-                    || account_syncs_model_catalog_to_codex(&account)
-            })
-            .unwrap_or(false)
-    };
-    let current_requires_managed_catalog =
-        account_requires_managed_catalog(current_account_id.as_deref());
-    let mut dirs: HashMap<String, (PathBuf, bool)> = HashMap::new();
-    let mut add_dir = |dir: PathBuf, preserve_catalog: bool| {
-        let key = dir.to_string_lossy().to_string();
-        dirs.entry(key)
-            .and_modify(|(_, preserve)| *preserve |= preserve_catalog)
-            .or_insert((dir, preserve_catalog));
-    };
-
-    add_dir(get_codex_home(), current_requires_managed_catalog);
-    if let Some(wsl_dir) = configured_codex_wsl_config_dir() {
-        add_dir(wsl_dir, current_requires_managed_catalog);
-    }
-    if let Ok(store) = crate::modules::codex_instance::load_instance_store() {
-        if let Ok(default_home) = crate::modules::codex_instance::get_default_codex_home() {
-            add_dir(
-                default_home,
-                account_requires_managed_catalog(store.default_settings.bind_account_id.as_deref()),
-            );
-        }
-        for instance in store.instances {
-            add_dir(
-                PathBuf::from(instance.user_data_dir),
-                account_requires_managed_catalog(instance.bind_account_id.as_deref()),
-            );
-        }
-    }
-
-    let mut cleaned = 0;
-    let mut failures = Vec::new();
-    for (_, (dir, preserve_catalog)) in dirs {
-        if preserve_catalog || experimental_model_policy_enabled(&dir) {
-            continue;
-        }
-        match cleanup_managed_model_catalog_for_dir(&dir) {
-            Ok(true) => cleaned += 1,
-            Ok(false) => {}
-            Err(error) => failures.push(format!("profile_dir={}, error={}", dir.display(), error)),
-        }
-    }
-
-    if failures.is_empty() {
-        Ok(cleaned)
-    } else {
-        Err(format!(
-            "清理受管 Codex 模型目录部分失败: cleaned={}, failures={}",
-            cleaned,
-            failures.join("; ")
-        ))
-    }
-}
-
-fn projection_dirs_equal(left: &Path, right: &Path) -> bool {
-    left.to_string_lossy() == right.to_string_lossy()
 }
 
 fn sync_managed_account_sidecar(account: &CodexAccount) {

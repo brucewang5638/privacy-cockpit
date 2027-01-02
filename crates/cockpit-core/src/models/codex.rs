@@ -241,7 +241,7 @@ pub struct CodexAccountIndex {
     pub accounts: Vec<CodexAccountSummary>,
     pub current_account_id: Option<String>,
     #[serde(skip)]
-    pub(crate) storage_revision: Option<u64>,
+    pub storage_revision: Option<u64>,
 }
 
 /// 账号摘要信息
@@ -382,5 +382,59 @@ impl CodexAccount {
 
     pub fn update_last_used(&mut self) {
         self.last_used = chrono::Utc::now().timestamp();
+    }
+}
+
+/// Cockpit 管理的 Codex 模型目录条目
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CodexExperimentalModelDefinition {
+    pub model_id: String,
+    pub display_name: String,
+    /// None 表示跟随官方推理强度；Some 表示用户自定义可选推理强度集合。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_efforts: Option<Vec<String>>,
+    /// None preserves the official catalog default; explicit values must be supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_effort: Option<String>,
+    /// Request effort used when the client selects Ultra. None inherits the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultra_reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_token_limit: Option<i64>,
+}
+
+
+/// Codex 官方 App 推理速度
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CodexAppSpeed {
+    Standard,
+    Fast,
+    Ultrafast,
+}
+
+impl CodexAppSpeed {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Fast => "fast",
+            Self::Ultrafast => "ultrafast",
+        }
+    }
+
+    pub fn service_tier(&self) -> Option<&'static str> {
+        match self {
+            Self::Standard => None,
+            Self::Fast => Some("priority"),
+            Self::Ultrafast => Some("ultrafast"),
+        }
+    }
+}
+
+impl Default for CodexAppSpeed {
+    fn default() -> Self {
+        Self::Standard
     }
 }

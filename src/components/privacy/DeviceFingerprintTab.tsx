@@ -17,8 +17,8 @@ import {
   type PrivacyAuditReport,
 } from '../../services/privacyShieldService';
 import type { VaultAccountItem } from '../../services/songsongVaultService';
-import { useSelfPrivacyStore } from '../../stores/useSelfPrivacyStore';
-import { maskDeviceId } from '../../stores/useAccountPrivacyStore';
+import { useSelfPrivacyStore } from '../../stores/privacy/useSelfPrivacyStore';
+import { maskDeviceId } from '../../stores/privacy/useAccountPrivacyStore';
 
 interface DeviceFingerprintTabProps {
   selectedAgent: PlatformId | 'all';

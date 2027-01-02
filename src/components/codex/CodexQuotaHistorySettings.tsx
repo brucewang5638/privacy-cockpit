@@ -7,7 +7,7 @@ import { useModalFocusTrap } from "../../hooks/useModalFocusTrap";
 import { useModalScrollLock } from "../../hooks/useModalScrollLock";
 import { CodexAccountPlanBadge } from "./CodexAccountPlanBadge";
 import { useTranslation } from "react-i18next";
-import { useCodexAccountStore } from "../../stores/useCodexAccountStore";
+import { useCodexAccountStore } from "../../stores/accounts/useCodexAccountStore";
 import { isCodexApiKeyAccount } from "../../types/codex";
 import { resolveCodexAccountDisplayName } from "../../utils/codexAccountDisplayName";
 import { isPrivacyModeEnabledByDefault, maskSensitiveValue } from "../../utils/privacy";

@@ -1,4 +1,8 @@
-const CODEX_MODEL_INSTRUCTIONS_FILE_KEY: &str = "model_instructions_file";
+use std::{fs, path::Path};
+use super::{CODEX_ACCOUNT_MUTATION_LOCK, get_config_toml_path, try_acquire_profile_mutation_lease};
+use super::{DEEPSEEK_TOP_LEVEL_BACKUP_SECTION, deepseek_compaction_backup_path, restore_deepseek_top_level_backup, write_string_atomic};
+
+pub(super) const CODEX_MODEL_INSTRUCTIONS_FILE_KEY: &str = "model_instructions_file";
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]

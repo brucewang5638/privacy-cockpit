@@ -209,28 +209,3 @@ pub fn restore_recycled_account(id: &str) -> Result<(), String> {
     }
     Ok(())
 }
-
-pub fn delete_recycled_account(
-    id: &str,
-    forget_preferences: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<(), String> {
-    let _guard = CODEX_ACCOUNT_MUTATION_LOCK
-        .lock()
-        .map_err(|_| "Codex account mutation lock poisoned".to_string())?;
-    let path = codex_recycle_path(id)?;
-    if !path.exists() {
-        return Ok(());
-    }
-    let entry = read_codex_recycled_account(id)?;
-    // Remove leftovers from an interrupted soft deletion, but never remove a
-    // newly imported live account with the same identity. Keep the tombstone.
-    if account_is_tombstoned(&entry.summary.account_id) {
-        delete_account_file_unlocked(&entry.summary.account_id)?;
-        let backup = get_accounts_dir().join(format!("{}.json.bak", entry.summary.account_id));
-        crate::modules::atomic_write::remove_file_locked(&backup)?;
-        // Complete the account-scoped cleanup while a concurrent import cannot
-        // replace this identity. Keep the recycle entry retryable on failure.
-        forget_preferences(&entry.summary.account_id)?;
-    }
-    crate::modules::atomic_write::remove_file_locked(&path).map(|_| ())
-}

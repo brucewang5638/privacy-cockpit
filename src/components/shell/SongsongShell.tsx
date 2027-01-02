@@ -1,3 +1,4 @@
+import { isVaultPage } from '../../app/navigation/pageRouting';
 import {
   useEffect,
   useMemo,
@@ -58,9 +59,9 @@ import { resolvePlatformIdFromPage } from '../../utils/accountSyncEvents';
 import { subscribeTauriEvent } from '../../utils/tauriEventListener';
 import { useVaultAccounts } from '../../services/songsongVaultService';
 import { useExtensionCoverage } from '../../services/extensionCoverageService';
-import { useAgentTreeStore } from '../../stores/useAgentTreeStore';
-import { usePrivacyOverview, usePrivacyOverviewStore } from '../../stores/usePrivacyOverviewStore';
-import { useReturnTaskStore } from '../../stores/useReturnTaskStore';
+import { useAgentTreeStore } from '../../stores/shell/useAgentTreeStore';
+import { usePrivacyOverview, usePrivacyOverviewStore } from '../../stores/privacy/usePrivacyOverviewStore';
+import { useReturnTaskStore } from '../../stores/shell/useReturnTaskStore';
 import { SongsongMascot } from '../mascot/SongsongMascot';
 import {
   getMascotPerchEnabled,
@@ -69,7 +70,7 @@ import {
 import type { MascotQuickActionId } from '../mascot/mascotContext';
 import { invoke } from '@tauri-apps/api/core';
 import { isTauriRuntime } from '../../services/privacyShieldService';
-import { requestOpenVaultAddModal } from '../../pages/SongsongAccountVaultPage';
+import { requestOpenVaultAddModal } from '../../app/navigation/vaultAddRequest';
 import { AmbientThemeSwitcher } from './AmbientThemeSwitcher';
 import './SongsongShell.css';
 
@@ -85,13 +86,6 @@ interface SongsongShellProps {
 
 type TreeSection = 'vault' | 'privacy' | 'insights' | 'extensions' | 'data' | 'other';
 
-const PLATFORM_PAGES = new Set<Page>([
-  'overview',
-  'claude-cli',
-  'gemini-desktop',
-  ...(Object.values(PLATFORM_PAGE_MAP) as Page[]),
-]);
-
 function resolveTreeSection(page: Page): TreeSection {
   if (page === 'privacy-shield') return 'privacy';
   if (page === 'usage-forecast') return 'insights';
@@ -100,7 +94,7 @@ function resolveTreeSection(page: Page): TreeSection {
   }
   if (page === 'data-manager') return 'data';
   if (page === 'codex-api-service' || page === 'model-providers') return 'other';
-  if (PLATFORM_PAGES.has(page)) return 'vault';
+  if (isVaultPage(page)) return 'vault';
   return 'other';
 }
 

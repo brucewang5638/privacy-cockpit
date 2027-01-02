@@ -106,15 +106,6 @@ pub fn save_config(config: &WorkbuddyAiAutoCheckinConfig) -> Result<(), String> 
     Ok(())
 }
 
-pub fn migrate_config_if_missing(
-    legacy_config: &WorkbuddyAiAutoCheckinConfig,
-) -> Result<WorkbuddyAiAutoCheckinConfig, String> {
-    let _guard = STORAGE_LOCK.lock().map_err(|_| "自动签到存储锁已损坏")?;
-    let config = state_store().seed_webview(legacy_config)?;
-    wake_scheduler();
-    Ok(config)
-}
-
 async fn save_schedules(
     previous: Option<HashMap<String, WorkbuddyAiAccountScheduleState>>,
     schedules: Option<HashMap<String, WorkbuddyAiAccountScheduleState>>,

@@ -8,7 +8,7 @@ import {
   isCodexApiKeyAccount,
   type CodexAccount,
 } from '../../types/codex';
-import { isClaudeSessionInvalid, type ClaudeAccount } from '../../types/claude';
+import { claudeClientForMode, isClaudeSessionInvalid, type ClaudeAccount } from '../../types/claude';
 import type { GeminiDesktopAccount } from '../../types/geminiDesktop';
 import {
   antigravityAuthAction,
@@ -1452,6 +1452,7 @@ export function adaptGenericAccount(
     planClass: pres?.planClass,
     planTitle: pres?.planTitle,
     active: activeId === id,
+    ...(claudeRaw && { claudeClient: claudeClientForMode(claudeRaw.auth_mode) }),
     authStatus,
     resourceStatus: genericResourceStatus,
     syncStatus,

@@ -18,7 +18,7 @@ fn binding_file(root: &Path, platform: &str) -> Result<File, String> {
         .map_err(|error| error.to_string())
 }
 
-pub(crate) fn binding_writes<'a>(
+pub fn binding_writes<'a>(
     root: &Path,
     platforms: impl IntoIterator<Item = &'a str>,
 ) -> Result<Vec<File>, String> {
@@ -43,7 +43,7 @@ pub(crate) fn binding_writes<'a>(
     Ok(locks)
 }
 
-pub(crate) fn try_retirement(root: &Path, platform: &str) -> Result<Option<File>, String> {
+pub fn try_retirement(root: &Path, platform: &str) -> Result<Option<File>, String> {
     let file = binding_file(root, platform)?;
     match fs2::FileExt::try_lock_exclusive(&file) {
         Ok(()) => Ok(Some(file)),
@@ -52,7 +52,7 @@ pub(crate) fn try_retirement(root: &Path, platform: &str) -> Result<Option<File>
     }
 }
 
-pub(crate) struct Merged {
+pub struct Merged {
     pub updated: super::antigravity_account_index_store::StoredSummary,
     pub primary_change: Option<(std::path::PathBuf, [u8; 32], String)>,
     pub removed: String,
@@ -61,7 +61,7 @@ pub(crate) struct Merged {
     pub _locks: [std::fs::File; 2],
 }
 
-pub(crate) fn identity(
+pub fn identity(
     platform: &str,
     uid: Option<&str>,
     email: &str,
@@ -85,7 +85,7 @@ pub(crate) fn identity(
 
 /// Token-only imports have no stable user ID. Keep distinct opaque credentials
 /// separate without putting a token in a file name or an account index.
-pub(crate) fn unidentified_id(prefix: &str, scope: Option<&str>, token: &str) -> String {
+pub fn unidentified_id(prefix: &str, scope: Option<&str>, token: &str) -> String {
     use sha2::{Digest, Sha256};
     let scope = scope.unwrap_or_default().trim();
     let mut hash = Sha256::new();
@@ -103,7 +103,7 @@ fn key(tenant: Option<&str>, value: Option<&str>) -> Option<String> {
     value.map(|s| format!("{}:{tenant}{s}", tenant.len()))
 }
 
-pub(crate) fn normalized_keys(value: &serde_json::Value) -> (Option<String>, Option<String>) {
+pub fn normalized_keys(value: &serde_json::Value) -> (Option<String>, Option<String>) {
     if !matches!(
         value.get("platform").and_then(|v| v.as_str()),
         Some("workbuddy" | "codebuddy" | "minimax_code")
@@ -117,7 +117,7 @@ pub(crate) fn normalized_keys(value: &serde_json::Value) -> (Option<String>, Opt
     )
 }
 
-pub(crate) fn matching_index<T: IndexDocument>(
+pub fn matching_index<T: IndexDocument>(
     store: &IndexStore<T>,
     incoming: &QueryIdentity,
     generated: &str,
@@ -133,7 +133,7 @@ pub(crate) fn matching_index<T: IndexDocument>(
     }
 }
 
-pub(crate) fn resolve_id<S: IdentitySummary>(
+pub fn resolve_id<S: IdentitySummary>(
     rows: &[S],
     incoming: &QueryIdentity,
     generated: String,
@@ -209,22 +209,23 @@ fn select_account(
 
 /// Keep the same write order in the CLI and the host. Use the active SQLite
 /// row when possible, reserving full replacement for legacy or recovered data.
+#[macro_export]
 macro_rules! account_writes {
     ($index:ty,$account:ty,$lock:ident) => {
         fn resolve_account(
             index: &$index,
-            identity: &crate::modules::query_identity::QueryIdentity,
+            identity: &$crate::modules::query_identity::QueryIdentity,
             generated: String,
         ) -> Result<(String, Option<$account>), String> {
             resolve_from_rows(&index.accounts, identity, generated)
         }
 
         fn resolve_from_rows(
-            rows: &[impl crate::modules::account_query_identity::IdentitySummary],
-            identity: &crate::modules::query_identity::QueryIdentity,
+            rows: &[impl $crate::modules::account_query_identity::IdentitySummary],
+            identity: &$crate::modules::query_identity::QueryIdentity,
             generated: String,
         ) -> Result<(String, Option<$account>), String> {
-            let id = crate::modules::provider_identity::resolve_id(
+            let id = $crate::modules::provider_identity::resolve_id(
                 rows,
                 identity,
                 generated,
@@ -234,7 +235,7 @@ macro_rules! account_writes {
             if let Some(account) = &existing {
                 let actual = account.summary().query_identity.ok_or("账号身份信息缺失")?;
                 if account.id != id
-                    || !crate::modules::provider_identity::compatible(&actual, identity)
+                    || !$crate::modules::provider_identity::compatible(&actual, identity)
                 {
                     return Err("账号身份已变化，请刷新后重试".into());
                 }
@@ -286,11 +287,11 @@ macro_rules! account_writes {
                     // The first save can activate an unmigrated JSON index.
                     if store.active_revision()?.is_some() {
                         prepared = true;
-                        if let Err(error) = crate::modules::account_query_identity::BackfillCursor::prepare_import(
+                        if let Err(error) = $crate::modules::account_query_identity::BackfillCursor::prepare_import(
                             &store, &$lock, resolve_account_file_path,
                             |id| load_account(id).map(|account| account.summary()),
                         ) {
-                            crate::modules::logger::log_warn(&format!(
+                            $crate::modules::logger::log_warn(&format!(
                                 "[{}] Import identity backfill: {error}", stringify!($account)
                             ));
                         }
@@ -329,9 +330,9 @@ macro_rules! account_writes {
         }
     };
 }
-pub(crate) use account_writes;
+pub use crate::account_writes;
 
-pub(crate) fn compatible(actual: &QueryIdentity, incoming: &QueryIdentity) -> bool {
+pub fn compatible(actual: &QueryIdentity, incoming: &QueryIdentity) -> bool {
     if actual.tenant != incoming.tenant || actual.platform != incoming.platform {
         return false;
     }

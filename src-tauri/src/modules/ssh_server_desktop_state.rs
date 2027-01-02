@@ -2,7 +2,7 @@
 use super::ssh_server_identity as identity;
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 use serde_json::{Map, Value};
-use std::{fs, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
 const DATABASE: &str = ".codex-global-state.sqlite";
 pub(super) const BUSY: &str = "profile_state_busy";
@@ -61,16 +61,6 @@ fn read_sqlite_state(db: &Connection, _next_owner: Option<&str>) -> StateResult<
         snapshot.insert(key, value);
     }
     Ok(Value::Object(snapshot))
-}
-
-pub(super) fn load(profile: &Path) -> StateResult<Value> {
-    // After migration the JSON file can still exist, but Desktop writes its SQLite store.
-    if let Some(mut db) = open_sqlite(profile, OpenFlags::SQLITE_OPEN_READ_ONLY)? {
-        let snapshot = db.transaction().map_err(sqlite_error)?;
-        return read_sqlite_state(&snapshot, None);
-    }
-    let raw = fs::read(profile.join(".codex-global-state.json")).map_err(|_| UNAVAILABLE)?;
-    serde_json::from_slice(&raw).map_err(|_| INVALID)
 }
 
 /// Called under the launch lease after the Desktop instance has stopped.

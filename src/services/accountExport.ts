@@ -68,6 +68,13 @@ function exportRecords(json: string) {
   return { records, prefix: source.slice(0, startOfArray), suffix: source.slice(endOfArray) };
 }
 
+// 单选迁移只取原始账号数组。Zed 的完整备份还包含源电脑当前账号，不能在目标电脑自动选中。
+export function selectedZedRecords(raw: string): string {
+  const { records } = exportRecords(raw);
+  if (records.length !== 1) throw new Error('EXPORT_INVALID_BATCH');
+  return '[' + records[0] + ']';
+}
+
 export function mergeAccountExport(previous: AccountExport, retry: AccountExport): AccountExport {
   const records = new Map<string, string>();
   const excluded = new Set<string>();

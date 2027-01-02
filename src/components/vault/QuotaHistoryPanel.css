@@ -1,0 +1,20 @@
+.ss-history {
+  min-width: 0;
+  font-size: var(--dt-text-sm);
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+.ss-history p { margin: 0; color: var(--dt-fg-2); }
+.ss-history strong { color: var(--dt-fg); }
+.ss-history select { width: 100%; min-width: 0; }
+.ss-history summary { color: var(--dt-accent); cursor: pointer; }
+.ss-history svg { width: 100%; display: block; }
+.ss-history svg text { font-size: 10px; fill: var(--dt-fg-2); }
+.ss-history-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ss-history-list { max-height: 160px; overflow: auto; padding-right: 5px; }
+.ss-history-list > div { border-bottom: 1px solid var(--dt-border); padding: 5px 0; }
+.ss-history-pro { display: grid; gap: 7px; border-top: 1px solid var(--dt-border); padding-top: 10px; }
+.ss-history-days { display: grid; grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); gap: 4px; }
+.ss-history-days > div { padding: 4px; border-radius: 6px; background: var(--dt-surface-alt); text-align: center; }
+.ss-history-days [data-state="covered"] { color: var(--dt-ok); }
+.ss-history-days [data-state="gap"] { color: var(--dt-warn); }

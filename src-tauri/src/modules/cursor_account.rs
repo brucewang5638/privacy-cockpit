@@ -10,7 +10,6 @@ use std::sync::Mutex;
 use crate::models::cursor::{CursorAccount, CursorAccountIndex, CursorImportPayload, CursorSandUsage};
 use crate::modules::{account, logger};
 
-const ACCOUNTS_INDEX_FILE: &str = "cursor_accounts.json";
 const ACCOUNTS_DIR: &str = "cursor_accounts";
 const CURSOR_QUOTA_ALERT_COOLDOWN_SECONDS: i64 = 10 * 60;
 const CURSOR_ACCESS_TOKEN_REFRESH_THRESHOLD_SECONDS: i64 = 5 * 60;
@@ -74,10 +73,6 @@ fn get_accounts_dir() -> Result<PathBuf, String> {
         fs::create_dir_all(&dir).map_err(|e| format!("创建 Cursor 账号目录失败: {}", e))?;
     }
     Ok(dir)
-}
-
-fn get_accounts_index_path() -> Result<PathBuf, String> {
-    Ok(get_data_dir()?.join(ACCOUNTS_INDEX_FILE))
 }
 
 fn normalize_account_id(account_id: &str) -> Result<String, String> {
@@ -172,7 +167,36 @@ fn delete_account_file(account_id: &str) -> Result<(), String> {
     crate::modules::atomic_write::remove_file_locked(&path).map(|_| ())
 }
 
-include!("../../../crates/cockpit-core/src/modules/cursor_account_index_flow.rs");
+use cockpit_core::modules::cursor_account::index_flow;
+use crate::modules::antigravity_account_index_store::IndexStore;
+use crate::modules::cursor_account_recovery;
+pub use index_flow::accounts_index_path_string;
+use index_flow::{index_store, save_account_index};
+
+fn load_account_index_checked() -> Result<CursorAccountIndex, String> {
+    index_flow::load_index(schedule_cursor_recovery)
+}
+
+fn normalize_account_index(index: &mut CursorAccountIndex) -> Result<Vec<CursorAccount>, String> {
+    index_flow::normalize(
+        index, load_account, merge_duplicate_account, save_account_file,
+        delete_account_file, cursor_recovery_busy,
+    )
+}
+
+pub fn list_accounts() -> Vec<CursorAccount> {
+    list_accounts_checked().unwrap_or_else(|error| {
+        logger::log_warn(&format!("[Cursor Account] {error}"));
+        Vec::new()
+    })
+}
+
+pub fn list_accounts_checked() -> Result<Vec<CursorAccount>, String> {
+    let _lock = CURSOR_ACCOUNT_INDEX_LOCK
+        .lock()
+        .map_err(|_| "获取 Cursor 账号锁失败".to_string())?;
+    normalize_account_index(&mut load_account_index_checked()?)
+}
 
 fn refresh_summary(index: &mut CursorAccountIndex, account: &CursorAccount) {
     if let Some(summary) = index.accounts.iter_mut().find(|item| item.id == account.id) {
@@ -421,21 +445,6 @@ fn merge_duplicate_account(primary: &mut CursorAccount, duplicate: &CursorAccoun
     primary.created_at = primary.created_at.min(duplicate.created_at);
     primary.last_used = primary.last_used.max(duplicate.last_used);
     primary.last_switched_at = primary.last_switched_at.max(duplicate.last_switched_at);
-}
-
-fn choose_primary_account_index(group: &[usize], accounts: &[CursorAccount]) -> usize {
-    group
-        .iter()
-        .copied()
-        .max_by(|left, right| {
-            let left_account = &accounts[*left];
-            let right_account = &accounts[*right];
-            left_account
-                .last_used
-                .cmp(&right_account.last_used)
-                .then_with(|| right_account.created_at.cmp(&left_account.created_at))
-        })
-        .unwrap_or(group[0])
 }
 
 fn schedule_cursor_recovery(store: IndexStore<CursorAccountIndex>) -> Result<(), String> {
@@ -983,7 +992,7 @@ pub fn import_from_local() -> Result<Option<CursorAccount>, String> {
 // Inject (write auth fields back to Cursor's state.vscdb)
 // ---------------------------------------------------------------------------
 
-include!("../../../crates/cockpit-core/src/modules/cursor_auth_write.rs");
+use cockpit_core::modules::cursor_account::auth_write::{write_cursor_auth, write_cursor_auth_fields};
 
 pub(super) fn sync_refreshed_session(previous: &CursorAccount) -> Result<(), String> {
     let path = get_default_cursor_state_db_path()?;

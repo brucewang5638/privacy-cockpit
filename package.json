@@ -6,10 +6,12 @@
   "scripts": {
     "dev": "vite",
     "test": "node scripts/run_node_tests.cjs",
+    "test:pages": "node scripts/compare-pages.cjs",
     "test:scrollbars": "node scripts/test-scrollbars-browser.cjs",
     "test:rust": "cargo test --package privacy-cockpit --lib",
     "clean:rust:debug": "cargo clean --profile dev",
     "test:all": "npm test && npm run test:release && npm run test:rust",
+    "audit:architecture": "node scripts/architecture-report.cjs",
     "test:release": "node scripts/run_node_tests.cjs --release",
     "proxy-engine:prepare": "node scripts/prepare-proxy-engine.cjs",
     "proxy-engine:bundle-config": "node scripts/proxy-engine-bundle-config.cjs",

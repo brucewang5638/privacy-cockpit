@@ -18,7 +18,7 @@ test('a burst of Codex import completions shares one list read and catches up to
   const hook = loadHookModule(new URL('./useCodexQuotaSync.ts', import.meta.url), {
     '../utils/durableUiSettings': { hydrateDurableUiSettings: async () => {} },
     '@tauri-apps/api/core': { invoke: async () => {} },
-    '../stores/useCodexAccountStore': { useCodexAccountStore: { getState: () => store } },
+    '../stores/accounts/useCodexAccountStore': { useCodexAccountStore: { getState: () => store } },
     '../utils/currentAccountRefresh': { loadAccountRefreshOverrides: () => ({}) },
     '../utils/accountSyncEvents': events,
     '../utils/tauriEventListener': {

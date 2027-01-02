@@ -17,7 +17,7 @@ const BATCH_TIME: Duration = Duration::from_millis(25);
 const DATABASE: &str = "wakeup_history.sqlite";
 const MIGRATION_VERSION: u32 = 2;
 
-pub(crate) trait HistoryRow: Serialize + DeserializeOwned + Send + 'static {
+pub trait HistoryRow: Serialize + DeserializeOwned + Send + 'static {
     fn id(&self) -> &str;
     fn timestamp(&self) -> i64;
 }
@@ -26,7 +26,7 @@ type BatchRunner = fn(&HistoryStore) -> Result<bool, String>;
 type Scheduler = fn(HistoryStore, BatchRunner);
 
 #[derive(Clone)]
-pub(crate) struct HistoryStore {
+pub struct HistoryStore {
     source: PathBuf,
     scope: &'static str,
     database: &'static str,
@@ -44,7 +44,7 @@ struct Fallback {
 }
 
 impl HistoryStore {
-    pub(crate) fn new(source: PathBuf, scope: &'static str, limit: usize) -> Self {
+    pub fn new(source: PathBuf, scope: &'static str, limit: usize) -> Self {
         Self {
             source,
             scope,
@@ -56,7 +56,7 @@ impl HistoryStore {
         }
     }
 
-    pub(crate) fn daily_checkin(source: PathBuf, scope: &'static str) -> Self {
+    pub fn daily_checkin(source: PathBuf, scope: &'static str) -> Self {
         Self {
             source,
             scope,
@@ -68,7 +68,7 @@ impl HistoryStore {
         }
     }
 
-    pub(crate) fn switches(source: PathBuf, scope: &'static str, limit: usize) -> Self {
+    pub fn switches(source: PathBuf, scope: &'static str, limit: usize) -> Self {
         Self {
             source,
             scope,
@@ -80,12 +80,12 @@ impl HistoryStore {
         }
     }
 
-    pub(crate) fn with_scheduler(mut self, scheduler: Scheduler) -> Self {
+    pub fn with_scheduler(mut self, scheduler: Scheduler) -> Self {
         self.scheduler = Some(scheduler);
         self
     }
 
-    pub(crate) fn with_fallback(
+    pub fn with_fallback(
         mut self,
         source: PathBuf,
         scope: &'static str,
@@ -99,7 +99,7 @@ impl HistoryStore {
         self
     }
 
-    pub(crate) fn migration_key(&self) -> String {
+    pub fn migration_key(&self) -> String {
         format!("local-history:{}:{}", self.scope, self.source.display())
     }
 
@@ -239,7 +239,7 @@ impl HistoryStore {
         Ok(())
     }
 
-    pub(crate) fn schedule<T: HistoryRow>(&self) {
+    pub fn schedule<T: HistoryRow>(&self) {
         if let Some(schedule) = self.scheduler {
             schedule(self.clone(), Self::migrate_sources::<T>);
         }
@@ -353,7 +353,7 @@ impl HistoryStore {
 
     /// Read only committed rows. Interactive callers can show these while the
     /// maintenance worker imports the remainder of the legacy source.
-    pub(crate) fn load_available<T: HistoryRow>(&self) -> Result<(Vec<T>, bool), String> {
+    pub fn load_available<T: HistoryRow>(&self) -> Result<(Vec<T>, bool), String> {
         let mut conn = self.open()?;
         let tx = conn.transaction().map_err(sql_error)?;
         let state = self.migration(&tx)?;
@@ -394,7 +394,7 @@ impl HistoryStore {
         Ok(rows)
     }
 
-    pub(crate) fn load<T: HistoryRow>(&self) -> Result<Vec<T>, String> {
+    pub fn load<T: HistoryRow>(&self) -> Result<Vec<T>, String> {
         let mut conn = self.open()?;
         let tx = conn.transaction().map_err(sql_error)?;
         let state = self.migration(&tx)?;
@@ -482,7 +482,7 @@ impl HistoryStore {
         });
     }
 
-    pub(crate) fn add<T: HistoryRow>(&self, rows: &[T]) -> Result<(), String> {
+    pub fn add<T: HistoryRow>(&self, rows: &[T]) -> Result<(), String> {
         if rows.is_empty() {
             return Ok(());
         }
@@ -502,7 +502,7 @@ impl HistoryStore {
         Ok(())
     }
 
-    pub(crate) fn replace_item<T: HistoryRow>(&self, row: T) -> Result<(), String> {
+    pub fn replace_item<T: HistoryRow>(&self, row: T) -> Result<(), String> {
         let mut conn = self.open()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -524,7 +524,7 @@ impl HistoryStore {
 
     /// Merge a platform's daily row without rewriting its other days. If the
     /// old day has not reached the importer, read that day before taking a write lock.
-    pub(crate) fn merge_day<T: HistoryRow>(
+    pub fn merge_day<T: HistoryRow>(
         &self,
         incoming: T,
         cutoff: i64,
@@ -644,7 +644,7 @@ impl HistoryStore {
         }
     }
 
-    pub(crate) fn clear(&self) -> Result<(), String> {
+    pub fn clear(&self) -> Result<(), String> {
         let mut conn = self.open()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -815,7 +815,7 @@ fn next_byte(source: &mut BufReader<File>) -> Result<Option<u8>, String> {
     Ok(value)
 }
 
-pub(crate) fn checkin_timestamp(timestamp: &str) -> i64 {
+pub fn checkin_timestamp(timestamp: &str) -> i64 {
     use chrono::{Local, NaiveDateTime, TimeZone};
     let Ok(naive) = NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%d %H:%M:%S") else {
         return i64::MAX;

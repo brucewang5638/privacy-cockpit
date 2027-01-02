@@ -967,7 +967,7 @@ async fn switch(
                     .ok_or_else(|| "CLAUDE_WORKING_DIRECTORY_UNAVAILABLE".to_string())
             })
             .await?;
-            commands::claude::switch_claude_account(app.clone(), id.clone())
+            commands::claude::switch_claude_account(app.clone(), id.clone(), Some(crate::models::claude::ClaudeClient::ClaudeCode))
                 .await
                 .map_err(Failure::host)?;
             blocking(move || {
@@ -976,7 +976,11 @@ async fn switch(
             .await?;
             return Ok(launch_effect("cli_launch_dispatched"));
         }
-        Claude => Box::pin(commands::claude::switch_claude_account(app, id)).await,
+        Claude => {
+            use crate::models::claude::ClaudeClient;
+            let target = if claude_desktop { ClaudeClient::ClaudeDesktop } else { ClaudeClient::ClaudeCode };
+            Box::pin(commands::claude::switch_claude_account(app, id, Some(target))).await
+        }
         Zed => Box::pin(commands::zed::inject_zed_account(app, id)).await,
         Copilot => {
             Box::pin(commands::github_copilot::switch_github_copilot(

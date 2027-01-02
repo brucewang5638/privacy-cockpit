@@ -51,9 +51,11 @@ fn official_analysis() {
     let data = PathBuf::from(std::env::var_os("DUBIAS_DATA").unwrap());
     let fixture =
         |file: &str| serde_json::from_slice::<Value>(&fs::read(dir.join(file)).unwrap()).unwrap();
-    assert_eq!(
-        fs::read(dir.join("templates.json")).unwrap(),
-        include_bytes!("templates.json")
+    // Windows 检出会把 LF 转换为 CRLF。仅统一换行，模板文本、空格和顺序仍逐字核对。
+    let upstream = fs::read_to_string(dir.join("templates.json")).unwrap();
+    assert!(
+        upstream.replace("\r\n", "\n") == include_str!("templates.json").replace("\r\n", "\n"),
+        "template content differs from the pinned reference"
     );
     let parse = fixture("parse.json");
     for case in parse.as_array().unwrap() {

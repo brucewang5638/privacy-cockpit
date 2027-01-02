@@ -1,3 +1,4 @@
+/* 仅保留仍有调用方的共享规则，顺序决定同权重样式的覆盖关系。 */
 @import "./pages/settings.css";
 @import "./pages/loading.css";
 @import "./pages/scrollbar.css";
@@ -14,7 +15,5 @@
 @import "./pages/github-copilot.css";
 @import "./pages/codebuddy.css";
 @import "./pages/workbuddy.css";
-@import "./pages/minimax-code.css";
-@import "./pages/grok.css";
 @import "./pages/instances.css";
 @import "./pages/codex-plan-badges.css";

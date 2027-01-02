@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { readSoftwarePaths, saveSoftwarePaths } from './softwarePaths';
 import {
   exportDataTransferBundle,
   importDataTransferJson,
@@ -7,8 +7,8 @@ import {
 import {
   useAccountPrivacyStore,
   type AccountPrivacyProfile,
-} from '../stores/useAccountPrivacyStore';
-import { useSelfPrivacyStore, type RetentionDays } from '../stores/useSelfPrivacyStore';
+} from '../stores/privacy/useAccountPrivacyStore';
+import { useSelfPrivacyStore, type RetentionDays } from '../stores/privacy/useSelfPrivacyStore';
 import {
   getGlobalOAuthBrowserMode,
   setGlobalOAuthBrowserMode,
@@ -25,7 +25,8 @@ import {
   setMascotQuiet,
 } from '../components/mascot/mascotStore';
 import { changeLanguage, getCurrentLanguage } from '../i18n';
-import { isTauriRuntime, saveAccountEgressPolicy } from './privacyShieldService';
+import { restoreAccountPolicy } from './accountPolicyRestore';
+import { isTauriRuntime } from './privacyShieldService';
 
 export interface PrivacyCockpitBackupExtras {
   accountPrivacyProfiles?: Record<string, AccountPrivacyProfile>;
@@ -74,6 +75,22 @@ const VALID_OAUTH_MODES = new Set<OAuthBrowserMode>([
   'incognito_window',
 ]);
 
+function countPlatformAccounts(value: unknown): number {
+  if (Array.isArray(value)) return value.length;
+  if (!value || typeof value !== 'object') return 0;
+
+  // 受管备份把平台内容放在 exported_data。能读到列表时优先数实际条目，
+  // 只有采用平台自定义对象格式时才回退到导出时记录的数量。
+  const section = value as Record<string, unknown>;
+  const payload = section.exported_data ?? section.data ?? section.accounts;
+  if (Array.isArray(payload)) return payload.length;
+  if (!payload || typeof payload !== 'object') return 0;
+  const nested = (payload as Record<string, unknown>).accounts;
+  if (Array.isArray(nested)) return nested.length;
+  const count = section.account_count;
+  return typeof count === 'number' && Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+
 function countAccountsInSection(accountsSection: unknown): {
   accountCount: number;
   platformCount: number;
@@ -89,15 +106,10 @@ function countAccountsInSection(accountsSection: unknown): {
   let accountCount = 0;
   let platformCount = 0;
   for (const val of Object.values(platforms as Record<string, unknown>)) {
-    if (Array.isArray(val) && val.length > 0) {
+    const count = countPlatformAccounts(val);
+    if (count > 0) {
       platformCount += 1;
-      accountCount += val.length;
-    } else if (val && typeof val === 'object') {
-      const inner = (val as { accounts?: unknown }).accounts;
-      if (Array.isArray(inner) && inner.length > 0) {
-        platformCount += 1;
-        accountCount += inner.length;
-      }
+      accountCount += count;
     }
   }
   return { accountCount, platformCount };
@@ -179,16 +191,7 @@ export async function exportFullEnvironmentBackup(): Promise<{
   let generalPaths: Record<string, unknown> | undefined;
   if (isTauriRuntime()) {
     try {
-      const cfg = await invoke<Record<string, unknown>>('get_general_config');
-      if (cfg && typeof cfg === 'object') {
-        generalPaths = {
-          codex_app_path: cfg.codex_app_path ?? '',
-          claude_app_path: cfg.claude_app_path ?? '',
-          cursor_app_path: cfg.cursor_app_path ?? '',
-          antigravity_app_path: cfg.antigravity_app_path ?? '',
-          windsurf_app_path: cfg.windsurf_app_path ?? '',
-        };
-      }
+      generalPaths = await readSoftwarePaths();
     } catch {
       generalPaths = undefined;
     }
@@ -230,30 +233,28 @@ export async function exportFullEnvironmentBackup(): Promise<{
 
 export async function applyPrivacyCockpitExtras(
   extras: PrivacyCockpitBackupExtras,
+  warnings: string[] = [],
+  restoredIds?: ReadonlyMap<string, ReadonlyMap<string, string>>,
 ): Promise<boolean> {
   if (!extras || typeof extras !== 'object') return false;
 
+  const before = warnings.length;
   if (extras.accountPrivacyProfiles && typeof extras.accountPrivacyProfiles === 'object') {
-    const store = useAccountPrivacyStore.getState();
+    let incomplete = 0;
     for (const profile of Object.values(extras.accountPrivacyProfiles)) {
-      if (!profile || !profile.platformId || !profile.accountId) continue;
-      store.updateProfile(profile.platformId, profile.accountId, profile.accountLabel || profile.accountId, {
-        networkPolicy: profile.networkPolicy,
-        useCustomProxy: Boolean(profile.useCustomProxy),
-        proxyUrl: typeof profile.proxyUrl === 'string' ? profile.proxyUrl : '',
-        telemetryBlocked: profile.telemetryBlocked ?? true,
-      });
-      if (isTauriRuntime() && profile.proxyUrl) {
-        await saveAccountEgressPolicy({
-          platformId: profile.platformId,
-          accountId: profile.accountId,
-          accountLabel: profile.accountLabel || profile.accountId,
-          networkPolicy: profile.networkPolicy,
-          useCustomProxy: Boolean(profile.useCustomProxy),
-          proxyUrl: profile.proxyUrl,
-        }).catch(() => {});
+      if (!profile?.platformId || !profile.accountId) { incomplete++; continue; }
+      const target = restoredIds ? restoredIds.get(profile.platformId)?.get(profile.accountId) : profile.accountId;
+      if (!target) { incomplete++; continue; }
+      try {
+        await restoreAccountPolicy(profile.platformId, target, profile.accountLabel || target, {
+          networkPolicy: profile.networkPolicy, useCustomProxy: profile.useCustomProxy ?? false,
+          proxyUrl: profile.proxyUrl ?? '', telemetryBlocked: profile.telemetryBlocked ?? true,
+        });
+      } catch {
+        incomplete++;
       }
     }
+    if (incomplete) warnings.push(incomplete + ' 项账号网络或隐私设置未确认恢复，请核对本机代理与授权。');
   }
 
   if (extras.selfPrivacy && typeof extras.selfPrivacy === 'object') {
@@ -277,8 +278,13 @@ export async function applyPrivacyCockpitExtras(
       const wantOn =
         extras.selfPrivacy.basicUsageStatsEnabled &&
         extras.selfPrivacy.localSemanticAnalysisEnabled;
-      if (wantOn && isTauriRuntime()) {
-        await selfStore.setUnifiedLocalAnalytics(true).catch(() => {});
+      if (isTauriRuntime()) {
+        if (extras.selfPrivacy.basicUsageStatsEnabled !== extras.selfPrivacy.localSemanticAnalysisEnabled) {
+          warnings.push('统计开关不一致，已保留本机授权，请手动核对。');
+        } else if (selfStore.basicUsageStatsEnabled !== wantOn || selfStore.localSemanticAnalysisEnabled !== wantOn) {
+          const result = await selfStore.setUnifiedLocalAnalytics(wantOn);
+          if (!result.ok) warnings.push('统计授权未恢复，请在本机重新核对。');
+        }
       }
     }
   }
@@ -301,28 +307,22 @@ export async function applyPrivacyCockpitExtras(
     try {
       window.localStorage.setItem('songsong.ambient.v1', JSON.stringify(extras.ambient));
     } catch {
-      // Ignore storage errors.
+      warnings.push('界面偏好未保存，请检查本机存储。');
     }
   }
   if (extras.language === 'zh-cn' || extras.language === 'zh-CN' || extras.language === 'en' || extras.language === 'en-US') {
     const normalized = extras.language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en';
-    await changeLanguage(normalized).catch(() => {});
+    await changeLanguage(normalized).catch(() => { warnings.push('语言设置未恢复。'); });
   }
   if (extras.generalPaths && typeof extras.generalPaths === 'object' && isTauriRuntime()) {
     try {
-      const existing = await invoke<Record<string, unknown>>('get_general_config');
-      await invoke('save_general_config', {
-        config: {
-          ...existing,
-          ...extras.generalPaths,
-        },
-      });
+      await saveSoftwarePaths(extras.generalPaths);
     } catch {
-      // Ignore path sync failures on incompatible hosts.
+      warnings.push('软件路径未恢复，请在设置中检查并重新保存。');
     }
   }
 
-  return true;
+  return warnings.length === before;
 }
 
 export async function importFullEnvironmentBackup(
@@ -337,8 +337,7 @@ export async function importFullEnvironmentBackup(
 
   if (preview.formatLabel === '旧版设置文件') {
     if (parsed.paths && isTauriRuntime()) {
-      const existing = await invoke<Record<string, unknown>>('get_general_config').catch(() => ({}));
-      await invoke('save_general_config', { config: { ...existing, ...parsed.paths } });
+      await saveSoftwarePaths(parsed.paths);
     }
     if (typeof parsed.mascotQuiet === 'boolean') {
       setMascotQuiet(parsed.mascotQuiet);
@@ -356,19 +355,36 @@ export async function importFullEnvironmentBackup(
 
   const includeAccounts = preview.accountCount > 0 || Boolean(parsed.accounts) || preview.formatLabel === '多平台账号备份';
   const includeConfig = preview.hasConfig;
+  // 关联表只在这次恢复中有效，避免把失败账号的网络设置写入本机同名账号。
+  const restoredIds = new Map<string, ReadonlyMap<string, string>>();
   const transferRes = await importDataTransferJson(jsonText, {
+    onRestoredIds: (platform, ids) => restoredIds.set(platform, ids),
     includeAccounts,
     includeConfig,
   });
 
+  const warnings: string[] = transferRes.warnings.map(warning => ({
+    cli_paths_kept_local: '已保留本机 Codex CLI 和 Node 路径。如需更改，请在本机重新选择程序。',
+    accounts_section_missing: '备份缺少账号部分。',
+    config_section_missing: '备份缺少配置部分。',
+  })[warning]);
+  const accounts = transferRes.account_result;
+  const config = transferRes.config_result;
+  // 只汇报数量。平台导入器的原始异常可能含路径、账号和认证信息。
+  if (accounts?.platform_failed_count || transferRes.imported_account_count < preview.accountCount) {
+    warnings.push('预计 ' + preview.accountCount + ' 个账号，实际导入 ' + transferRes.imported_account_count +
+      ' 个，' + (accounts?.platform_failed_count ?? 0) + ' 个平台报告失败。请核对缺失账号。');
+  }
+  if (config?.unresolved_account_ref_count) warnings.push(config.unresolved_account_ref_count + ' 个账号关联未恢复。');
+  if (config?.disabled_task_count) warnings.push(config.disabled_task_count + ' 个任务已停用，请先核对关联账号。');
   const restoredPrivacyExtras = parsed.privacy_cockpit_extras
-    ? await applyPrivacyCockpitExtras(parsed.privacy_cockpit_extras)
+    ? await applyPrivacyCockpitExtras(parsed.privacy_cockpit_extras, warnings, includeAccounts ? restoredIds : undefined)
     : false;
 
   return {
     importedAccountCount: transferRes.imported_account_count,
-    restoredConfig: Boolean(transferRes.config_result) || includeConfig,
+    restoredConfig: config?.applied === true,
     restoredPrivacyExtras,
-    warnings: transferRes.warnings,
+    warnings,
   };
 }

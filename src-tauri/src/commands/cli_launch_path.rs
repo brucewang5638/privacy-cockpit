@@ -32,7 +32,7 @@ pub(crate) fn executable_file(path: &Path) -> bool {
 }
 
 pub(crate) fn detect_claude_cli() -> Option<PathBuf> {
-    let mut dirs = crate::modules::codex_wakeup::collect_runtime_search_dirs();
+    let mut dirs = crate::modules::codex_cli_runtime::collect_runtime_search_dirs();
     if let Some(home) = dirs::home_dir() {
         dirs.push(home.join(".local/bin"));
     }

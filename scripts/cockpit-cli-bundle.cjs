@@ -58,6 +58,14 @@ function prepareCockpitCliBundle({ args, platform, repoRoot, run, toolchainOptio
     }
   }
 
+  // 安装包与便携包从同一份 CLI 分流。只在正式 Windows 构建中、复制前签名。
+  const env = toolchainOptions?.env;
+  if (platform === 'win32' && target.endsWith('-pc-windows-msvc') && !debug && env?.RELEASE_PUBLISH === 'true') {
+    if (!/^[a-f0-9]{40}$/i.test(env.CERT_THUMBPRINT ?? '')) throw Error('Invalid CERT_THUMBPRINT');
+    if (!env.WINDOWS_SIGNTOOL) throw Error('Missing WINDOWS_SIGNTOOL');
+    run(env.WINDOWS_SIGNTOOL, ['sign', '/sha1', env.CERT_THUMBPRINT, '/fd', 'sha256',
+      '/tr', 'http://timestamp.digicert.com', '/td', 'sha256', binary(buildTarget)]);
+  }
   stage(buildTarget, target);
   const configPath = path.join(directory, `tauri.${target}.conf.json`);
   const source = path.relative(path.join(repoRoot, 'src-tauri'), path.join(directory, bundledName));

@@ -15,6 +15,7 @@ pub(super) fn macos_loopback_bypass_prefix() -> String {
     format!("NO_PROXY={entries} no_proxy={entries} ")
 }
 
+#[cfg(target_os = "macos")]
 fn escape_applescript(value: &str) -> String {
     value
         .replace('\\', "\\\\")
@@ -208,6 +209,7 @@ fn build_windows_codex_terminal_launch_plan_with_availability(
     }
 }
 
+#[cfg(target_os = "macos")]
 fn build_macos_codex_terminal_launch_plan(
     command: &str,
     terminal: &str,
@@ -283,7 +285,7 @@ fn build_macos_codex_terminal_launch_plan(
     })
 }
 
-#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[cfg(target_os = "linux")]
 fn build_linux_codex_terminal_launch_plan(
     command: &str,
     terminal: &str,

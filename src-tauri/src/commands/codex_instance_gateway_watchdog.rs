@@ -103,37 +103,6 @@ pub(crate) fn instance_store_saved(store: &InstanceStore) {
     }
 }
 
-pub fn start_mixed_model_gateway_watchdog(app: AppHandle) {
-    {
-        let mut c = CONTROL.lock().unwrap_or_else(|e| e.into_inner());
-        if c.app.is_some() {
-            return;
-        }
-        c.app = Some(app);
-    }
-    // One startup read, not a permanent disabled polling loop. A concurrent
-    // successful save wins over this potentially stale disk snapshot.
-    tauri::async_runtime::spawn_blocking(|| {
-        let snapshot = modules::codex_instance::load_instance_store();
-        let mut c = CONTROL.lock().unwrap_or_else(|e| e.into_inner());
-        if !c.initialized {
-            match snapshot {
-                Ok(store) => {
-                    update(&mut c, &store);
-                }
-                Err(error) => modules::logger::log_warn(&format!(
-                    "[MixedModelRouting] 读取待恢复实例失败: {error}"
-                )),
-            }
-        }
-        let start = c.state.arm();
-        drop(c);
-        if start {
-            tauri::async_runtime::spawn(scheduler());
-        }
-    });
-}
-
 fn current(lease: &Lease) -> bool {
     !modules::app_lifecycle::is_shutdown_started()
         && CONTROL

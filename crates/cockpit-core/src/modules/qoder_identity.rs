@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-pub(crate) fn field<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {
+pub fn field<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {
     value?
         .get(key)?
         .as_str()
@@ -8,7 +8,7 @@ pub(crate) fn field<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> 
         .filter(|value| !value.is_empty())
 }
 
-pub(crate) fn scope<'a>(
+pub fn scope<'a>(
     info: Option<&'a Value>,
     plan: Option<&'a Value>,
 ) -> (Option<&'a str>, Option<&'a str>) {
@@ -17,7 +17,7 @@ pub(crate) fn scope<'a>(
     (source, organization)
 }
 
-pub(crate) fn matches(
+pub fn matches(
     left_id: Option<&str>,
     right_id: Option<&str>,
     left_email: Option<&str>,
@@ -32,7 +32,7 @@ pub(crate) fn matches(
     }
 }
 
-pub(crate) fn normalize_account_id(account_id: &str) -> Result<String, String> {
+pub fn normalize_account_id(account_id: &str) -> Result<String, String> {
     let trimmed = account_id.trim();
     if trimmed.is_empty() {
         return Err("账号 ID 不能为空".to_string());

@@ -753,6 +753,7 @@ pub async fn complete_login(login_id: &str) -> Result<GitHubCopilotOAuthComplete
     ));
 
     Ok(GitHubCopilotOAuthCompletePayload {
+        copilot_token_based_billing: None,
         github_login: github_user.login,
         github_id: github_user.id,
         github_name: github_user.name,
@@ -800,6 +801,7 @@ pub async fn build_payload_from_github_access_token(
     let copilot = fetch_copilot_token(&client, github_access_token).await?;
 
     Ok(GitHubCopilotOAuthCompletePayload {
+        copilot_token_based_billing: None,
         github_login: github_user.login,
         github_id: github_user.id,
         github_name: github_user.name,

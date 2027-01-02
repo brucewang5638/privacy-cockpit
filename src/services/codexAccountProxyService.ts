@@ -11,18 +11,6 @@ export interface CodexProxyProbeResult {
   protocol: string;
 }
 
-export interface CodexProxyRecentRequest {
-  timestamp: number;
-  modelId: string;
-  success: boolean;
-  httpStatus: number | null;
-  latencyMs: number;
-}
-
-export function getCodexAccountProxyRecentRequests(accountId: string): Promise<CodexProxyRecentRequest[]> {
-  return invoke('codex_account_proxy_recent_requests', { accountId });
-}
-
 export type CodexProxyRuntimeState = 'unbound' | 'direct' | 'idle' | 'starting' | 'running' | 'stopped' | 'missing';
 export interface CodexProxyDesktopEntryStatus {
   state: 'listening' | 'failed' | 'stopped';

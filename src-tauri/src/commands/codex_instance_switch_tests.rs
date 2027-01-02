@@ -1,5 +1,5 @@
 use super::*;
-use crate::models::codex::CodexApiProviderMode;
+use crate::models::codex::{CodexAccount, CodexApiProviderMode};
 use crate::modules::{codex_account, codex_instance, instance_store};
 use serde_json::json;
 use std::fs;

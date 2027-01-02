@@ -267,14 +267,6 @@ pub fn load_account_index() -> CodexAccountIndex {
     }
 }
 
-pub(crate) fn list_indexed_account_ids() -> Result<HashSet<String>, String> {
-    Ok(load_account_index_checked()?
-        .accounts
-        .into_iter()
-        .map(|account| account.id)
-        .collect())
-}
-
 pub(crate) fn load_account_index_checked() -> Result<CodexAccountIndex, String> {
     load_account_index_inner(true)
 }
@@ -1073,14 +1065,6 @@ fn save_account_from_user_action_unlocked(account: &mut CodexAccount) -> Result<
     Ok(())
 }
 
-/// 删除单个账号
-pub fn delete_account_file(account_id: &str) -> Result<(), String> {
-    let _guard = CODEX_ACCOUNT_MUTATION_LOCK
-        .lock()
-        .map_err(|_| "Codex 账号写入锁已损坏".to_string())?;
-    delete_account_file_unlocked(account_id)
-}
-
 fn delete_account_file_unlocked(account_id: &str) -> Result<(), String> {
     let path = get_accounts_dir().join(format!("{}.json", account_id));
     if path.exists() {
@@ -1216,17 +1200,6 @@ fn load_indexed_account_detail(summary: &CodexAccountSummary) -> Option<CodexAcc
             None
         }
     }
-}
-
-pub(crate) fn load_indexed_accounts_by_ids(ids: &[String]) -> Vec<CodexAccount> {
-    let selected: HashSet<&str> = ids.iter().map(String::as_str).collect();
-    load_account_index()
-        .accounts
-        .iter()
-        .filter(|summary| selected.contains(summary.id.as_str()))
-        .filter_map(load_indexed_account_detail)
-        .filter(|account| selected.contains(account.id.as_str()))
-        .collect()
 }
 
 /// 列出所有账号

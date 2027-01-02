@@ -7,7 +7,7 @@ import {
   summarizeAccountFingerprint,
   summarizeAccountNetwork,
 } from './vaultAccountPrivacySummary';
-import type { AccountPrivacyProfile } from '../../stores/useAccountPrivacyStore';
+import type { AccountPrivacyProfile } from '../../stores/privacy/useAccountPrivacyStore';
 import type { FingerprintProfileView } from '../privacyShieldService';
 
 const baseProfile: AccountPrivacyProfile = {

@@ -1,30 +1,35 @@
+import { SessionTransferDialog, SessionTransferSummary } from './SessionTransferProgress';
+import { useSessionTransfer } from './useSessionTransfer';
+import { CodexSessionImportDialog } from './CodexSessionImportDialog';
+import { useSessionImportPreview } from './useSessionImportPreview';
+import { CodexSessionExportDialog } from './CodexSessionExportDialog';
+import { useSessionExportPreview } from './useSessionExportPreview';
+import { formatBytes, formatRelativeTime, formatSessionId, formatTokenStats } from './sessionDisplay';
+import {
+  buildDefaultExpandedGroups,
+  buildGroups,
+  resolveGroupLabel,
+  sortInstancesForDisplay,
+  type SessionGroup,
+} from './sessionGroups';
 import { displayError } from '../../utils/displayError';
 import { QuickActions } from '../quick-actions/QuickActions';
 import { SessionNavigator } from '../data-manager/SessionNavigator';
 import { useDurableUiSetting } from '../../hooks/useDurableUiSetting';
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { confirm as confirmDialog, open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { ArrowLeftRight, Check, ChevronDown, ChevronRight, Copy, Download, Eye, FileText, Folder, FolderOpen, Minimize2, RefreshCw, RotateCcw, Search, Trash2, Upload, Wrench, X } from 'lucide-react';
+import { confirm as confirmDialog, open as openFileDialog } from '@tauri-apps/plugin-dialog';
+import { ArrowLeftRight, Check, ChevronDown, ChevronRight, Copy, Download, Eye, FileText, Folder, FolderOpen, RefreshCw, RotateCcw, Search, Trash2, Upload, Wrench, X } from 'lucide-react';
 import { ModalErrorMessage, useModalErrorState } from '../ModalErrorMessage';
 import { SingleSelectDropdown, type SingleSelectOption } from '../SingleSelectDropdown';
 import { useDialogControls } from '../../hooks/useDialogControls';
 import type {
-  CodexSessionImportPreview,
-  CodexSessionImportPreviewItem,
-  CodexSessionExportPreview,
-  CodexSessionExportPreviewItem,
   CodexSessionRecord,
   CodexSessionTokenStats,
-  CodexSessionTransferOperation,
-  CodexSessionTransferProgress,
   CodexSessionTrashSummary,
   CodexTrashedSessionRecord,
 } from '../../types/codex';
-import type { InstanceProfile } from '../../types/instance';
-import { useCodexInstanceStore } from '../../stores/useCodexInstanceStore';
-import { validateSessionImportPaths } from '../../services/codexInstanceService';
+import { useCodexInstanceStore } from '../../stores/accounts/useCodexInstanceStore';
 import {
   filterCodexSessionsByKind,
   type CodexSessionKindFilter,
@@ -39,200 +44,6 @@ type SessionManagerView = 'list' | 'usage';
 
 type MessageState = { text: string; tone?: 'error' };
 type SessionTokenStatsMap = Record<string, CodexSessionTokenStats>;
-
-type SessionGroup = {
-  cwd: string;
-  /** 官方客户端项目名（可重命名），优先用作分组标题。 */
-  projectName?: string | null;
-  sessions: CodexSessionRecord[];
-  latestUpdatedAt: number;
-};
-
-type InstanceSortField = 'createdAt' | 'lastLaunchedAt';
-type InstanceSortDirection = 'asc' | 'desc';
-type SessionTransferStatus = 'running' | 'success' | 'error';
-type ExportSelectionFilter = 'all' | 'selected' | 'unselected';
-
-type SessionTransferTask = {
-  id: string;
-  operation: CodexSessionTransferOperation;
-  status: SessionTransferStatus;
-  progress: CodexSessionTransferProgress;
-  message?: string;
-  error?: string;
-};
-
-function sortInstancesForDisplay(
-  instances: InstanceProfile[],
-  field: InstanceSortField,
-  direction: InstanceSortDirection,
-): InstanceProfile[] {
-  return [...instances].sort((left, right) => {
-    if (left.isDefault && !right.isDefault) return -1;
-    if (!left.isDefault && right.isDefault) return 1;
-    const leftValue =
-      field === 'createdAt'
-        ? left.createdAt || 0
-        : left.lastLaunchedAt || 0;
-    const rightValue =
-      field === 'createdAt'
-        ? right.createdAt || 0
-        : right.lastLaunchedAt || 0;
-    return direction === 'asc'
-      ? leftValue - rightValue
-      : rightValue - leftValue;
-  });
-}
-
-function buildGroups(sessions: CodexSessionRecord[]): SessionGroup[] {
-  const groups = new Map<string, CodexSessionRecord[]>();
-  sessions.forEach((session) => {
-    const bucket = groups.get(session.cwd) ?? [];
-    bucket.push(session);
-    groups.set(session.cwd, bucket);
-  });
-
-  return Array.from(groups.entries())
-    .map(([cwd, groupSessions]) => {
-      const projectName = groupSessions.find((session) => session.projectName?.trim())?.projectName ?? null;
-      return {
-        cwd,
-        projectName,
-        sessions: [...groupSessions].sort(
-          (left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0) || left.title.localeCompare(right.title),
-        ),
-        latestUpdatedAt: Math.max(...groupSessions.map((item) => item.updatedAt ?? 0), 0),
-      };
-    })
-    .sort(
-      (left, right) =>
-        right.latestUpdatedAt - left.latestUpdatedAt || left.cwd.localeCompare(right.cwd, 'zh-CN'),
-    );
-}
-
-function buildDefaultExpandedGroups(_groups: SessionGroup[]): string[] {
-  return [];
-}
-
-function formatRelativeTime(value: number | null | undefined, isZh: boolean): string {
-  if (!value) return isZh ? '时间未知' : 'Unknown';
-  const diffSeconds = Math.max(0, Math.floor(Date.now() / 1000) - value);
-  const minute = 60;
-  const hour = 60 * minute;
-  const day = 24 * hour;
-  const week = 7 * day;
-
-  if (diffSeconds < hour) {
-    const minutes = Math.max(1, Math.floor(diffSeconds / minute));
-    return isZh ? `${minutes} 分钟` : `${minutes}m`;
-  }
-  if (diffSeconds < day) {
-    const hours = Math.floor(diffSeconds / hour);
-    return isZh ? `${hours} 小时` : `${hours}h`;
-  }
-  if (diffSeconds < week) {
-    const days = Math.floor(diffSeconds / day);
-    return isZh ? `${days} 天` : `${days}d`;
-  }
-  const weeks = Math.floor(diffSeconds / week);
-  return isZh ? `${weeks} 周` : `${weeks}w`;
-}
-
-function resolveGroupLabel(cwd: string, projectName?: string | null): string {
-  const trimmedProjectName = projectName?.trim();
-  if (trimmedProjectName) return trimmedProjectName;
-  const normalized = cwd.replace(/\\/g, '/').replace(/\/$/, '');
-  const parts = normalized.split('/').filter(Boolean);
-  return parts[parts.length - 1] || cwd;
-}
-
-function formatSessionId(sessionId: string): string {
-  if (sessionId.length <= 18) return sessionId;
-  return `${sessionId.slice(0, 8)}...${sessionId.slice(-6)}`;
-}
-
-function formatLargeNumber(value: number): string {
-  if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(1)}M`;
-  }
-  if (value >= 1_000) {
-    return `${(value / 1_000).toFixed(1)}K`;
-  }
-  return value.toLocaleString();
-}
-
-function formatTokenStats(stats?: CodexSessionTokenStats): string {
-  if (!stats) {
-    return '';
-  }
-  const input = stats.inputTokens ?? 0;
-  const output = stats.outputTokens ?? 0;
-  const total = stats.totalTokens ?? 0;
-  // #1510: when only total is available, show total-only instead of 0/0.
-  if (input === 0 && output === 0) {
-    if (total > 0) {
-      return `${formatLargeNumber(total)} tokens`;
-    }
-    return '';
-  }
-  return `${formatLargeNumber(input)} / ${formatLargeNumber(output)} tokens`;
-}
-
-function formatBytes(value: number): string {
-  if (value >= 1024 * 1024 * 1024) {
-    return `${(value / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-  }
-  if (value >= 1024 * 1024) {
-    return `${(value / (1024 * 1024)).toFixed(1)} MB`;
-  }
-  if (value >= 1024) {
-    return `${(value / 1024).toFixed(1)} KB`;
-  }
-  return `${value} B`;
-}
-
-function buildDefaultSessionExportName(): string {
-  const now = new Date();
-  const pad = (value: number) => String(value).padStart(2, '0');
-  const timestamp = [
-    now.getFullYear(),
-    pad(now.getMonth() + 1),
-    pad(now.getDate()),
-    '-',
-    pad(now.getHours()),
-    pad(now.getMinutes()),
-    pad(now.getSeconds()),
-  ].join('');
-  return `codex-sessions-${timestamp}.zip`;
-}
-
-function createSessionTransferId(): string {
-  return `session-transfer-${Date.now().toString(36)}-${Math.random()
-    .toString(36)
-    .slice(2, 8)}`;
-}
-
-function clampPercent(value: number | null | undefined): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
-  return Math.max(0, Math.min(100, Math.round(value)));
-}
-
-function buildInitialTransferProgress(
-  transferId: string,
-  operation: CodexSessionTransferOperation,
-  total: number,
-): CodexSessionTransferProgress {
-  return {
-    transferId,
-    operation,
-    phase: 'prepare',
-    current: 0,
-    total,
-    percent: 0,
-    currentLabel: null,
-    running: true,
-  };
-}
 
 export function CodexSessionManager({ initialView = 'list' }: { initialView?: SessionManagerView }) {
   const { t, i18n } = useTranslation();
@@ -272,23 +83,13 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
   const [showSyncTargetModal, setShowSyncTargetModal] = useState(false);
   const [syncTargetInstanceId, setSyncTargetInstanceId] = useState('');
   const [showRestoreModal, setShowRestoreModal] = useState(false);
-  const [showExportModal, setShowExportModal] = useState(false);
-  const [showImportModal, setShowImportModal] = useState(false);
-  const exportPreviewActive = useRef(false);
-  const importPreviewActive = useRef(false);
+  const exportPreview = useSessionExportPreview(previewSessionExport);
+  const loadingExportPreview = exportPreview.dialog?.loading ?? false;
+  const importFlow = useSessionImportPreview(previewSessionImport);
+  const loadingImportPreview = importFlow.dialog?.loading ?? false;
   const [repairDialogKind, setRepairDialogKind] = useState<'visibility' | 'history' | null>(null);
   const [trashedSessions, setTrashedSessions] = useState<CodexTrashedSessionRecord[]>([]);
   const [selectedTrashIds, setSelectedTrashIds] = useState<string[]>([]);
-  const [exportPreview, setExportPreview] = useState<CodexSessionExportPreview | null>(null);
-  const [exportPath, setExportPath] = useState('');
-  const [selectedExportIds, setSelectedExportIds] = useState<string[]>([]);
-  const [removedExportIds, setRemovedExportIds] = useState<string[]>([]);
-  const [exportSourceFilter, setExportSourceFilter] = useState('all');
-  const [exportSelectionFilter, setExportSelectionFilter] = useState<ExportSelectionFilter>('all');
-  const [importPreview, setImportPreview] = useState<CodexSessionImportPreview | null>(null);
-  const [importTargetInstanceId, setImportTargetInstanceId] = useState('');
-  const [importCwdMappings, setImportCwdMappings] = useState<Record<string, string>>({});
-  const [selectedImportIds, setSelectedImportIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncingToInstance, setSyncingToInstance] = useState(false);
@@ -297,12 +98,9 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
   const [loadingTrash, setLoadingTrash] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [purgingTrash, setPurgingTrash] = useState(false);
-  const [loadingExportPreview, setLoadingExportPreview] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [loadingImportPreview, setLoadingImportPreview] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [transferTask, setTransferTask] = useState<SessionTransferTask | null>(null);
-  const [showTransferModal, setShowTransferModal] = useState(false);
+  const transfer = useSessionTransfer();
   const [message, setMessage] = useState<MessageState | null>(null);
   const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
   const [tokenStatsBySessionId, setTokenStatsBySessionId] = useState<SessionTokenStatsMap>({});
@@ -328,27 +126,6 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
     set: setSyncTargetModalError,
   } = useModalErrorState();
   const {
-    message: importModalError,
-    scrollKey: importModalErrorScrollKey,
-    set: setImportModalError,
-  } = useModalErrorState();
-  const [importPathErrors, setImportPathErrors] = useState<Record<string, string>>({});
-  const importPathInputs = useRef<Record<string, HTMLInputElement | null>>({});
-  useEffect(() => {
-    const source = Object.keys(importPathErrors)[0];
-    if (!source) return;
-    const input = importPathInputs.current[source];
-    const mappings = input?.closest('details');
-    if (mappings) mappings.open = true;
-    input?.scrollIntoView({ block: 'center' });
-    input?.focus();
-  }, [importPathErrors]);
-  const {
-    message: exportModalError,
-    scrollKey: exportModalErrorScrollKey,
-    set: setExportModalError,
-  } = useModalErrorState();
-  const {
     message: sessionLocationError,
     scrollKey: sessionLocationErrorScrollKey,
     set: setSessionLocationError,
@@ -357,7 +134,6 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
   const loadSessionsPromiseRef = useRef<Promise<void> | null>(null);
   const copyResetTimerRef = useRef<number | null>(null);
   const tokenStatsVersionRef = useRef(0);
-  const transferTaskIdRef = useRef<string | null>(null);
   const isZh = i18n.resolvedLanguage?.toLowerCase().startsWith('zh') ?? true;
 
   const visibleSessions = useMemo(
@@ -381,9 +157,7 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
   }, [allSessionIds]);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedTrashIdSet = useMemo(() => new Set(selectedTrashIds), [selectedTrashIds]);
-  const selectedExportIdSet = useMemo(() => new Set(selectedExportIds), [selectedExportIds]);
-  const removedExportIdSet = useMemo(() => new Set(removedExportIds), [removedExportIds]);
-  const selectedImportIdSet = useMemo(() => new Set(selectedImportIds), [selectedImportIds]);
+
   const loadingTokenGroupSet = useMemo(() => new Set(loadingTokenGroupCwds), [loadingTokenGroupCwds]);
   const loadedTokenGroupSet = useMemo(() => new Set(loadedTokenGroupCwds), [loadedTokenGroupCwds]);
   const trashTotalSizeBytes = useMemo(
@@ -430,16 +204,6 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
     ],
     [orderedInstances, t],
   );
-  const importTargetOptions = useMemo<SingleSelectOption[]>(
-    () =>
-      orderedInstances.map((instance) => ({
-        value: instance.id,
-        label: instance.isDefault
-          ? t('instances.defaultName', '默认实例')
-          : instance.name || t('instances.defaultName', '默认实例'),
-      })),
-    [orderedInstances, t],
-  );
   const sessionKindOptions = useMemo<SingleSelectOption[]>(
     () => [
       {
@@ -461,91 +225,6 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
     ],
     [t],
   );
-  const importReadyItems = useMemo(
-    () => importPreview?.items.filter((item) => item.status === 'ready') ?? [],
-    [importPreview],
-  );
-  const importSourceCwds = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          importReadyItems
-            .map((item) => item.cwd.trim())
-            .filter((cwd) => cwd.length > 0),
-        ),
-      ).sort((left, right) => left.localeCompare(right)),
-    [importReadyItems],
-  );
-  const exportPreviewItems = useMemo(
-    () => exportPreview?.items ?? [],
-    [exportPreview],
-  );
-  const exportAvailableItems = useMemo(
-    () => exportPreviewItems.filter((item) => !removedExportIdSet.has(item.sessionId)),
-    [exportPreviewItems, removedExportIdSet],
-  );
-  const exportSelectedItems = useMemo(
-    () => exportAvailableItems.filter((item) => selectedExportIdSet.has(item.sessionId)),
-    [exportAvailableItems, selectedExportIdSet],
-  );
-  const exportableSessionIds = useMemo(
-    () => exportSelectedItems.map((item) => item.sessionId),
-    [exportSelectedItems],
-  );
-  const exportSelectedSizeBytes = useMemo(
-    () => exportSelectedItems.reduce((sum, item) => sum + item.sizeBytes, 0),
-    [exportSelectedItems],
-  );
-  const exportAvailableSizeBytes = useMemo(
-    () => exportAvailableItems.reduce((sum, item) => sum + item.sizeBytes, 0),
-    [exportAvailableItems],
-  );
-  const exportSourceOptions = useMemo<SingleSelectOption[]>(() => {
-    const sourceMap = new Map<string, { label: string; count: number }>();
-    exportAvailableItems.forEach((item) => {
-      const current = sourceMap.get(item.sourceInstanceId);
-      sourceMap.set(item.sourceInstanceId, {
-        label: item.sourceInstanceName,
-        count: (current?.count ?? 0) + 1,
-      });
-    });
-    return [
-      {
-        value: 'all',
-        label: t('codex.sessionManager.exportModal.allSources', '全部来源'),
-      },
-      ...Array.from(sourceMap.entries()).map(([value, option]) => ({
-        value,
-        label: `${option.label} (${option.count})`,
-      })),
-    ];
-  }, [exportAvailableItems, t]);
-  const exportSelectionFilterOptions = useMemo<SingleSelectOption[]>(
-    () => [
-      { value: 'all', label: t('codex.sessionManager.exportModal.filterAll', '全部') },
-      { value: 'selected', label: t('codex.sessionManager.exportModal.filterSelected', '已选') },
-      { value: 'unselected', label: t('codex.sessionManager.exportModal.filterUnselected', '未选') },
-    ],
-    [t],
-  );
-  const exportFilteredItems = useMemo(() => {
-    return exportAvailableItems.filter((item) => {
-      if (exportSourceFilter !== 'all' && item.sourceInstanceId !== exportSourceFilter) {
-        return false;
-      }
-      const selected = selectedExportIdSet.has(item.sessionId);
-      if (exportSelectionFilter === 'selected' && !selected) return false;
-      if (exportSelectionFilter === 'unselected' && selected) return false;
-      return true;
-    });
-  }, [
-    exportAvailableItems,
-    exportSelectionFilter,
-    exportSourceFilter,
-    selectedExportIdSet,
-  ]);
-  const allImportReadySelected = importReadyItems.length > 0
-    && importReadyItems.every((item) => selectedImportIdSet.has(item.sessionId));
   const syncTargetInstance = useMemo(
     () => orderedInstances.find((instance) => instance.id === syncTargetInstanceId) ?? null,
     [orderedInstances, syncTargetInstanceId],
@@ -563,37 +242,6 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
   const trashBusy = restoring || purgingTrash || loadingTrash;
   const hasAppliedSearch = Boolean(appliedTitleSearch);
   const hasSearchInput = Boolean(titleSearchInput.trim());
-  const transferProgress = transferTask?.progress ?? null;
-  const transferPercent = clampPercent(transferProgress?.percent);
-  const transferRunning = transferTask?.status === 'running';
-
-  const getTransferTitle = useCallback(
-    (operation: CodexSessionTransferOperation) =>
-      operation === 'export'
-        ? t('codex.sessionManager.transferModal.exportTitle', '导出会话')
-        : t('codex.sessionManager.transferModal.importTitle', '导入会话'),
-    [t],
-  );
-
-  const getTransferPhaseText = useCallback(
-    (progress: CodexSessionTransferProgress | null) => {
-      const operation = progress?.operation ?? transferTask?.operation ?? 'export';
-      const phase = progress?.phase ?? 'prepare';
-      if (operation === 'export') {
-        if (phase === 'collect') return t('codex.sessionManager.transferModal.phase.exportCollect', '正在收集会话...');
-        if (phase === 'hash') return t('codex.sessionManager.transferModal.phase.exportHash', '正在校验会话文件...');
-        if (phase === 'write') return t('codex.sessionManager.transferModal.phase.exportWrite', '正在写入会话包...');
-        if (phase === 'done') return t('codex.sessionManager.transferModal.phase.done', '任务已完成');
-        return t('codex.sessionManager.transferModal.phase.exportPrepare', '正在准备导出...');
-      }
-      if (phase === 'read') return t('codex.sessionManager.transferModal.phase.importRead', '正在读取会话包...');
-      if (phase === 'write') return t('codex.sessionManager.transferModal.phase.importWrite', '正在写入目标实例...');
-      if (phase === 'rebuild') return t('codex.sessionManager.transferModal.phase.importRebuild', '正在刷新官方会话索引...');
-      if (phase === 'done') return t('codex.sessionManager.transferModal.phase.done', '任务已完成');
-      return t('codex.sessionManager.transferModal.phase.importPrepare', '正在准备导入...');
-    },
-    [t, transferTask?.operation],
-  );
 
   const loadSessions = useCallback(async () => {
     if (loadSessionsPromiseRef.current) {
@@ -708,12 +356,6 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
   }, [loadSessions]);
 
   useEffect(() => {
-    if (exportSourceFilter === 'all') return;
-    if (exportSourceOptions.some((option) => option.value === exportSourceFilter)) return;
-    setExportSourceFilter('all');
-  }, [exportSourceFilter, exportSourceOptions]);
-
-  useEffect(() => {
     const nextTitleQuery = titleSearchInput.trim();
     const timer = window.setTimeout(() => {
       setMessage(null);
@@ -744,37 +386,6 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
       if (copyResetTimerRef.current !== null) {
         window.clearTimeout(copyResetTimerRef.current);
       }
-    };
-  }, []);
-
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: UnlistenFn | null = null;
-    void listen<CodexSessionTransferProgress>(
-      'codex:session-transfer-progress',
-      (event) => {
-        const payload = event.payload;
-        if (!payload || payload.transferId !== transferTaskIdRef.current) return;
-        setTransferTask((current) => {
-          if (!current || current.id !== payload.transferId) return current;
-          return {
-            ...current,
-            progress: payload,
-            status: payload.running ? 'running' : current.status,
-          };
-        });
-      },
-    ).then((nextUnlisten) => {
-      if (disposed) {
-        nextUnlisten();
-      } else {
-        unlisten = nextUnlisten;
-      }
-    });
-
-    return () => {
-      disposed = true;
-      unlisten?.();
     };
   }, []);
 
@@ -873,22 +484,6 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
   };
 
   const restoreDialog = useDialogControls(showRestoreModal, handleCloseRestoreModal);
-
-  const handleMinimizeTransferModal = () => {
-    setShowTransferModal(false);
-  };
-
-  const handleClearTransferTask = () => {
-    if (transferTask?.status === 'running') {
-      setShowTransferModal(false);
-      return;
-    }
-    transferTaskIdRef.current = null;
-    setTransferTask(null);
-    setShowTransferModal(false);
-  };
-
-  const transferDialog = useDialogControls(Boolean(transferTask && showTransferModal), handleClearTransferTask, !transferRunning);
 
   const handleSyncSessions = async () => {
     setMessage(null);
@@ -1180,77 +775,6 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
     }
   };
 
-  const previewImportPackage = useCallback(
-    async (filePath: string, targetInstanceId: string) => {
-      const preview = await previewSessionImport(filePath, targetInstanceId);
-      if (!importPreviewActive.current) return;
-      setImportPreview(preview);
-      setImportTargetInstanceId(preview.targetInstanceId);
-      setSelectedImportIds(
-        preview.items
-          .filter((item) => item.status === 'ready')
-          .map((item) => item.sessionId),
-      );
-    },
-    [previewSessionImport],
-  );
-
-  const resetExportModalSelection = useCallback(() => {
-    setSelectedExportIds([]);
-    setRemovedExportIds([]);
-    setExportSourceFilter('all');
-    setExportSelectionFilter('all');
-  }, []);
-
-  const addExportSelection = useCallback((items: CodexSessionExportPreviewItem[]) => {
-    const ids = items.map((item) => item.sessionId);
-    if (ids.length === 0) return;
-    setSelectedExportIds((prev) => Array.from(new Set([...prev, ...ids])));
-  }, []);
-
-  const removeExportSelection = useCallback((items: CodexSessionExportPreviewItem[]) => {
-    const ids = new Set(items.map((item) => item.sessionId));
-    if (ids.size === 0) return;
-    setSelectedExportIds((prev) => prev.filter((id) => !ids.has(id)));
-  }, []);
-
-  const removeExportItems = useCallback((items: CodexSessionExportPreviewItem[]) => {
-    const ids = items.map((item) => item.sessionId);
-    if (ids.length === 0) return;
-    const idSet = new Set(ids);
-    setRemovedExportIds((prev) => Array.from(new Set([...prev, ...ids])));
-    setSelectedExportIds((prev) => prev.filter((id) => !idSet.has(id)));
-  }, []);
-
-  const toggleExportSession = useCallback((sessionId: string) => {
-    setSelectedExportIds((prev) =>
-      prev.includes(sessionId)
-        ? prev.filter((id) => id !== sessionId)
-        : [...prev, sessionId],
-    );
-  }, []);
-
-  const keepFilteredExportItems = useCallback(() => {
-    const visibleIds = new Set(exportFilteredItems.map((item) => item.sessionId));
-    setRemovedExportIds((prev) =>
-      Array.from(new Set([
-        ...prev,
-        ...exportAvailableItems
-          .filter((item) => !visibleIds.has(item.sessionId))
-          .map((item) => item.sessionId),
-      ])),
-    );
-    setSelectedExportIds(exportFilteredItems.map((item) => item.sessionId));
-  }, [exportAvailableItems, exportFilteredItems]);
-
-  const removeUncheckedExportItems = useCallback(() => {
-    removeExportItems(exportAvailableItems.filter((item) => !selectedExportIdSet.has(item.sessionId)));
-  }, [exportAvailableItems, removeExportItems, selectedExportIdSet]);
-
-  const restoreRemovedExportItems = useCallback(() => {
-    setRemovedExportIds([]);
-  }, []);
-
   const handleExportSessions = async () => {
     if (selectedIds.length === 0) {
       setMessage({ text: t('codex.sessionManager.messages.pickOne', '请至少选择一条会话'), tone: 'error' });
@@ -1258,113 +782,20 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
     }
 
     setMessage(null);
-    exportPreviewActive.current = true;
-    setShowExportModal(true);
-    setExportPreview(null);
-    setExportPath('');
-    resetExportModalSelection();
-    setExportModalError(null);
-    setLoadingExportPreview(true);
-    try {
-      const preview = await previewSessionExport(selectedIds);
-      if (!exportPreviewActive.current) return;
-      setExportPreview(preview);
-      setSelectedExportIds(preview.items.map((item) => item.sessionId));
-    } catch (error) {
-      if (exportPreviewActive.current) setExportModalError(displayError(error));
-    } finally {
-      setLoadingExportPreview(false);
-    }
+    await exportPreview.open(selectedIds);
   };
 
-  const handleCloseExportModal = () => {
-    if (exporting) return;
-    exportPreviewActive.current = false;
-    setShowExportModal(false);
-    setExportPreview(null);
-    setExportPath('');
-    resetExportModalSelection();
-    setExportModalError(null);
-  };
-
-  const exportDialog = useDialogControls(showExportModal, handleCloseExportModal);
-
-  const handleChooseExportPath = async () => {
-    setExportModalError(null);
-    const selected = await saveFileDialog({
-      defaultPath: buildDefaultSessionExportName(),
-      filters: [{ name: 'ZIP', extensions: ['zip'] }],
-    });
-    if (selected) {
-      setExportPath(selected);
-    }
-  };
-
-  const handleConfirmExportSessions = async () => {
-    if (!exportPreview) {
-      setExportModalError(t('codex.sessionManager.exportModal.noPreview', '请先完成导出预览'));
-      return;
-    }
-    if (exportableSessionIds.length === 0) {
-      setExportModalError(t('codex.sessionManager.exportModal.noExportable', '没有可导出的会话'));
-      return;
-    }
-    if (!exportPath) {
-      setExportModalError(t('codex.sessionManager.exportModal.pickPath', '请选择导出位置'));
-      return;
-    }
-
+  const handleConfirmExportSessions = async (sessionIdsToExport: string[], targetExportPath: string) => {
     setExporting(true);
-    setExportModalError(null);
     setMessage(null);
-    const transferId = createSessionTransferId();
-    const sessionIdsToExport = [...exportableSessionIds];
-    const targetExportPath = exportPath;
-    transferTaskIdRef.current = transferId;
-    setTransferTask({
-      id: transferId,
-      operation: 'export',
-      status: 'running',
-      progress: buildInitialTransferProgress(transferId, 'export', sessionIdsToExport.length),
-    });
-    setShowTransferModal(true);
-    setShowExportModal(false);
+    const transferId = transfer.start('export', sessionIdsToExport.length);
+    exportPreview.close();
     try {
       const summary = await exportSessions(sessionIdsToExport, targetExportPath, transferId);
-      setTransferTask((current) =>
-        current?.id === transferId
-          ? {
-              ...current,
-              status: 'success',
-              message: summary.message,
-              progress: {
-                ...current.progress,
-                phase: 'done',
-                current: current.progress.total,
-                percent: 100,
-                running: false,
-              },
-            }
-          : current,
-      );
+      transfer.succeed(transferId, summary.message);
       setMessage({ text: summary.message });
-      setExportPreview(null);
-      setExportPath('');
     } catch (error) {
-      const errorText = String(error);
-      setTransferTask((current) =>
-        current?.id === transferId
-          ? {
-              ...current,
-              status: 'error',
-              error: errorText,
-              progress: {
-                ...current.progress,
-                running: false,
-              },
-            }
-          : current,
-      );
+      transfer.fail(transferId, String(error));
       setMessage({ text: displayError(error), tone: 'error' });
     } finally {
       setExporting(false);
@@ -1380,176 +811,41 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
     if (!filePath) return;
 
     setMessage(null);
-    importPreviewActive.current = true;
-    setLoadingImportPreview(true);
-    setShowImportModal(true);
-    setImportPreview(null);
-    setImportCwdMappings({});
-    setImportPathErrors({});
-    setSelectedImportIds([]);
-    setImportModalError(null);
-    try {
+    await importFlow.open(filePath, async (lastTarget) => {
       const latestInstances = await refreshInstances({ throwOnError: true });
-      if (!importPreviewActive.current) return;
-      const targetCandidates = sortInstancesForDisplay(
-        latestInstances,
-        instanceSortField,
-        instanceSortDirection,
-      );
-      const defaultTarget = targetCandidates.find((instance) => instance.isDefault) ?? targetCandidates[0];
-      const targetInstanceId = importTargetInstanceId || defaultTarget?.id || '';
-      if (!targetInstanceId) {
-        setImportModalError(t('codex.sessionManager.importModal.noTarget', '未发现可导入的 Codex 实例'));
-        return;
+      const candidates = sortInstancesForDisplay(latestInstances, instanceSortField, instanceSortDirection);
+      const target = candidates.find((instance) => instance.id === lastTarget)
+        ?? candidates.find((instance) => instance.isDefault)
+        ?? candidates[0];
+      if (!target) {
+        throw new Error(t('codex.sessionManager.importModal.noTarget', '未发现可导入的 Codex 实例'));
       }
-      await previewImportPackage(filePath, targetInstanceId);
-    } catch (error) {
-      if (importPreviewActive.current) setImportModalError(displayError(error));
-    } finally {
-      setLoadingImportPreview(false);
-    }
-  };
-
-  const handleCloseImportModal = () => {
-    if (importing) return;
-    importPreviewActive.current = false;
-    setShowImportModal(false);
-    setImportPreview(null);
-    setImportCwdMappings({});
-    setImportPathErrors({});
-    setSelectedImportIds([]);
-    setImportModalError(null);
-  };
-
-  const importDialog = useDialogControls(showImportModal, handleCloseImportModal);
-
-  const handleChangeImportTarget = async (targetInstanceId: string) => {
-    setImportTargetInstanceId(targetInstanceId);
-    setImportPathErrors({});
-    setImportModalError(null);
-    const filePath = importPreview?.importFilePath;
-    if (!filePath || !targetInstanceId) return;
-    setLoadingImportPreview(true);
-    try {
-      await previewImportPackage(filePath, targetInstanceId);
-    } catch (error) {
-      if (importPreviewActive.current) setImportModalError(displayError(error));
-    } finally {
-      setLoadingImportPreview(false);
-    }
-  };
-
-  const toggleImportSession = (item: CodexSessionImportPreviewItem) => {
-    if (item.status !== 'ready') return;
-    setSelectedImportIds((prev) =>
-      prev.includes(item.sessionId)
-        ? prev.filter((id) => id !== item.sessionId)
-        : [...prev, item.sessionId],
-    );
-  };
-
-  const toggleAllImportReady = () => {
-    if (importReadyItems.length === 0) return;
-    setSelectedImportIds((prev) => {
-      const next = new Set(prev);
-      if (importReadyItems.every((item) => next.has(item.sessionId))) {
-        importReadyItems.forEach((item) => next.delete(item.sessionId));
-      } else {
-        importReadyItems.forEach((item) => next.add(item.sessionId));
-      }
-      return Array.from(next);
+      return target.id;
     });
   };
 
-  const handleImportSelectedSessions = async () => {
-    if (!importPreview) {
-      setImportModalError(t('codex.sessionManager.importModal.noPackage', '请先选择会话包'));
-      return;
-    }
-    if (!importTargetInstanceId) {
-      setImportModalError(t('codex.sessionManager.targetModal.pickTarget', '请选择目标实例'));
-      return;
-    }
-    if (selectedImportIds.length === 0) {
-      setImportModalError(t('codex.sessionManager.importModal.pickOne', '请至少选择一条可导入会话'));
-      return;
-    }
-
+  const handleImportSelectedSessions = async (
+    filePath: string,
+    importTargetInstanceId: string,
+    selectedImportIds: string[],
+    cwdMappings: Record<string, string>,
+  ) => {
     setImporting(true);
-    setImportModalError(null);
-    setImportPathErrors({});
-    const selectedSources = new Set(importReadyItems
-      .filter((item) => selectedImportIds.includes(item.sessionId)).map((item) => item.cwd.trim()));
-    const cwdMappings = Object.fromEntries(Object.entries(importCwdMappings)
-      .map(([source, target]) => [source.trim(), target.trim()] as const)
-      .filter(([source, target]) => selectedSources.has(source) && target.length > 0 && source !== target));
-    try {
-      if (Object.keys(cwdMappings).length > 0) {
-        const errors = await validateSessionImportPaths(cwdMappings);
-        if (Object.keys(errors).length > 0) {
-          setImportPathErrors(errors);
-          setImporting(false);
-          return;
-        }
-      }
-    } catch (error) {
-      setImportModalError(displayError(error));
-      setImporting(false);
-      return;
-    }
-    const transferId = createSessionTransferId();
-    transferTaskIdRef.current = transferId;
-    setTransferTask({
-      id: transferId,
-      operation: 'import',
-      status: 'running',
-      progress: buildInitialTransferProgress(transferId, 'import', selectedImportIds.length),
-    });
-    setShowTransferModal(true);
-    setShowImportModal(false);
+    const transferId = transfer.start('import', selectedImportIds.length);
+    importFlow.close();
     try {
       const summary = await importSessions(
-        importPreview.importFilePath,
+        filePath,
         importTargetInstanceId,
         selectedImportIds,
         cwdMappings,
         transferId,
       );
-      setTransferTask((current) =>
-        current?.id === transferId
-          ? {
-              ...current,
-              status: 'success',
-              message: summary.message,
-              progress: {
-                ...current.progress,
-                phase: 'done',
-                current: current.progress.total,
-                percent: 100,
-                running: false,
-              },
-            }
-          : current,
-      );
+      transfer.succeed(transferId, summary.message);
       setMessage({ text: summary.message });
-      setImportPreview(null);
-      setSelectedImportIds([]);
       await loadSessions();
     } catch (error) {
-      const errorText = String(error);
-      setTransferTask((current) =>
-        current?.id === transferId
-          ? {
-              ...current,
-              status: 'error',
-              error: errorText,
-              progress: {
-                ...current.progress,
-                running: false,
-              },
-            }
-          : current,
-      );
+      transfer.fail(transferId, String(error));
     } finally {
       setImporting(false);
     }
@@ -1638,19 +934,6 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
   };
 
   const locationDialog = useDialogControls(Boolean(sessionLocationTarget), handleCloseSessionLocationPicker, !openingSessionLocation);
-
-  const getImportStatusLabel = (item: CodexSessionImportPreviewItem): string => {
-    if (item.status === 'ready') {
-      return t('codex.sessionManager.importModal.statusReady', '可导入');
-    }
-    if (item.status === 'duplicate') {
-      return t('codex.sessionManager.importModal.statusDuplicate', '已存在');
-    }
-    if (item.status === 'conflict') {
-      return t('codex.sessionManager.importModal.statusConflict', '冲突');
-    }
-    return t('codex.sessionManager.importModal.statusInvalid', '无效');
-  };
 
   const handleCopySessionId = async (event: MouseEvent<HTMLButtonElement>, sessionId: string) => {
     event.preventDefault();
@@ -1863,39 +1146,9 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
         <div className={`message-bar ${message.tone === 'error' ? 'error' : 'success'}`}>{message.text}</div>
       ) : null}
 
-      {transferTask && !showTransferModal ? (
-        <div className={`codex-session-transfer-task is-${transferTask.status}`}>
-          <div className="codex-session-transfer-task__copy">
-            <strong>{getTransferTitle(transferTask.operation)}</strong>
-            <span>
-              {transferTask.status === 'running'
-                ? t('codex.sessionManager.transferModal.runningSummary', {
-                    defaultValue: '正在处理 {{current}}/{{total}}',
-                    current: transferProgress?.current ?? 0,
-                    total: transferProgress?.total ?? 0,
-                  })
-                : transferTask.status === 'success'
-                  ? t('codex.sessionManager.transferModal.completedSummary', '任务已完成')
-                  : t('codex.sessionManager.transferModal.failedSummary', '任务失败')}
-            </span>
-            <div className="codex-session-transfer-task__progress" aria-hidden="true">
-              <span style={{ width: `${transferPercent}%` }} />
-            </div>
-          </div>
-          <div className="codex-session-transfer-task__actions">
-            <button className="btn btn-secondary" type="button" onClick={() => setShowTransferModal(true)}>
-              <Eye size={14} />
-              {t('codex.sessionManager.transferModal.reopen', '查看进度')}
-            </button>
-            {transferTask.status !== 'running' ? (
-              <button className="btn btn-secondary" type="button" onClick={handleClearTransferTask}>
-                <X size={14} />
-                {t('codex.sessionManager.transferModal.clear', '清除')}
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
+      {transfer.task && !transfer.open && (
+        <SessionTransferSummary task={transfer.task} onClose={transfer.close} onReopen={transfer.reopen} />
+      )}
 
       {loading && sessions.length === 0 ? (
         <div className="empty-state">
@@ -2130,535 +1383,29 @@ export function CodexSessionManager({ initialView = 'list' }: { initialView?: Se
         </div>
       ) : null}
 
-      {showExportModal ? (
-        <div className="modal-overlay">
-          <div {...exportDialog} aria-labelledby="codex-session-export-title" className="modal codex-session-export-modal" onClick={(event) => event.stopPropagation()}>
-            <div className="modal-header">
-              <h2 id="codex-session-export-title">{t('codex.sessionManager.exportModal.title', '导出会话')}</h2>
-              <button
-                className="modal-close"
-                type="button"
-                onClick={handleCloseExportModal}
-                disabled={exporting}
-                aria-label={t('common.close', '关闭')}
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <div className="modal-body">
-              <ModalErrorMessage message={exportModalError} scrollKey={exportModalErrorScrollKey} />
-              <p className="codex-session-export-modal__hint">
-                {t(
-                  'codex.sessionManager.exportModal.hint',
-                  '导出前可先确认会话列表、来源实例和文件大小；会话包只包含 rollout 文件和 session_index 条目，不包含账号、Token、API Key 或应用配置。',
-                )}
-              </p>
-              {loadingExportPreview ? (
-                <div className="codex-session-restore-modal__empty">
-                  <RefreshCw size={28} className="icon-spin empty-icon" />
-                  <h3>{t('codex.sessionManager.exportModal.previewing', '正在预览会话...')}</h3>
-                </div>
-              ) : null}
-              {!loadingExportPreview && exportPreview ? (
-                <>
-                  <div className="codex-session-export-modal__summary">
-                    <span>
-                      {t('codex.sessionManager.exportModal.selectedExportCount', {
-                        defaultValue: '已选 {{selected}} / 可导出 {{total}}',
-                        selected: exportableSessionIds.length,
-                        total: exportAvailableItems.length,
-                      })}
-                    </span>
-                    <span>
-                      {t('codex.sessionManager.exportModal.selectedSize', {
-                        defaultValue: '已选大小 {{selected}} / 总计 {{total}}',
-                        selected: formatBytes(exportSelectedSizeBytes),
-                        total: formatBytes(exportAvailableSizeBytes),
-                      })}
-                    </span>
-                    <span>
-                      {t('codex.sessionManager.exportModal.missingCount', {
-                        defaultValue: '缺失 {{count}} 条',
-                        count: exportPreview.missingSessionCount,
-                      })}
-                    </span>
-                  </div>
-                  {removedExportIds.length > 0 ? (
-                    <div className="codex-session-export-modal__notice is-neutral">
-                      <span>
-                        {t('codex.sessionManager.exportModal.removedNotice', {
-                          defaultValue: '已从本次导出列表移出 {{count}} 条',
-                          count: removedExportIds.length,
-                        })}
-                      </span>
-                      <button
-                        className="btn btn-secondary codex-session-export-modal__notice-action"
-                        type="button"
-                        onClick={restoreRemovedExportItems}
-                        disabled={exporting}
-                      >
-                        <RotateCcw size={13} />
-                        {t('codex.sessionManager.exportModal.restoreRemoved', '恢复列表')}
-                      </button>
-                    </div>
-                  ) : null}
-                  <div className="codex-session-export-modal__path">
-                    <div className="codex-session-export-modal__path-copy">
-                      <strong>{t('codex.sessionManager.exportModal.exportPath', '导出位置')}</strong>
-                      <span title={exportPath}>
-                        {exportPath || t('codex.sessionManager.exportModal.pathUnset', '尚未选择导出位置')}
-                      </span>
-                    </div>
-                    <button
-                      className="btn btn-secondary"
-                      type="button"
-                      onClick={() => void handleChooseExportPath()}
-                      disabled={exporting}
-                    >
-                      <FolderOpen size={14} />
-                      {t('codex.sessionManager.exportModal.choosePath', '选择位置')}
-                    </button>
-                  </div>
-                  {exportPreview.missingSessionCount > 0 ? (
-                    <div className="codex-session-export-modal__notice">
-                      {t('codex.sessionManager.exportModal.missingNotice', {
-                        defaultValue: '{{count}} 条会话已不在当前实例集合中，导出时会跳过。',
-                        count: exportPreview.missingSessionCount,
-                      })}
-                    </div>
-                  ) : null}
-                  {exportPreview.unavailable?.map((item) => (
-                    <div key={item.sessionId} className="codex-session-export-modal__notice">
-                      <strong>{item.title}</strong>
-                      <div>{item.reason}</div>
-                    </div>
-                  ))}
-                  {exportAvailableItems.length > 0 ? (
-                    <>
-                      <div className="codex-session-export-filter">
-                        <label className="codex-session-export-filter__field">
-                          <span>{t('codex.sessionManager.exportModal.sourceLabel', '来源')}</span>
-                          <SingleSelectDropdown
-                            className="codex-session-export-filter__select"
-                            value={exportSourceFilter}
-                            options={exportSourceOptions}
-                            onChange={setExportSourceFilter}
-                            disabled={exporting}
-                            ariaLabel={t('codex.sessionManager.exportModal.sourceLabel', '来源')}
-                            menuMaxHeight={240}
-                          />
-                        </label>
-                        <label className="codex-session-export-filter__field">
-                          <span>{t('codex.sessionManager.exportModal.selectionLabel', '选择')}</span>
-                          <SingleSelectDropdown
-                            className="codex-session-export-filter__select"
-                            value={exportSelectionFilter}
-                            options={exportSelectionFilterOptions}
-                            onChange={(value) => setExportSelectionFilter(value as ExportSelectionFilter)}
-                            disabled={exporting}
-                            ariaLabel={t('codex.sessionManager.exportModal.selectionLabel', '选择')}
-                            menuMaxHeight={220}
-                          />
-                        </label>
-                      </div>
-                      <div className="codex-session-export-actions">
-                        <span>
-                          {t('codex.sessionManager.exportModal.visibleCount', {
-                            defaultValue: '当前显示 {{visible}} / {{total}}',
-                            visible: exportFilteredItems.length,
-                            total: exportAvailableItems.length,
-                          })}
-                        </span>
-                        <button
-                          className="btn btn-secondary"
-                          type="button"
-                          onClick={() => addExportSelection(exportFilteredItems)}
-                          disabled={exporting || exportFilteredItems.length === 0}
-                        >
-                          <Check size={13} />
-                          {t('codex.sessionManager.exportModal.selectVisible', '选中筛选')}
-                        </button>
-                        <button
-                          className="btn btn-secondary"
-                          type="button"
-                          onClick={() => removeExportSelection(exportFilteredItems)}
-                          disabled={exporting || exportFilteredItems.length === 0}
-                        >
-                          <X size={13} />
-                          {t('codex.sessionManager.exportModal.clearVisible', '取消筛选')}
-                        </button>
-                        <button
-                          className="btn btn-secondary"
-                          type="button"
-                          onClick={keepFilteredExportItems}
-                          disabled={exporting || exportFilteredItems.length === 0}
-                        >
-                          {t('codex.sessionManager.exportModal.keepVisibleOnly', '仅保留筛选')}
-                        </button>
-                        <button
-                          className="btn btn-secondary"
-                          type="button"
-                          onClick={() => removeExportItems(exportFilteredItems)}
-                          disabled={exporting || exportFilteredItems.length === 0}
-                        >
-                          <Trash2 size={13} />
-                          {t('codex.sessionManager.exportModal.removeVisible', '移出筛选')}
-                        </button>
-                        <button
-                          className="btn btn-secondary"
-                          type="button"
-                          onClick={removeUncheckedExportItems}
-                          disabled={exporting || exportAvailableItems.length === exportableSessionIds.length}
-                        >
-                          {t('codex.sessionManager.exportModal.removeUnchecked', '移出未选')}
-                        </button>
-                      </div>
-                      {exportFilteredItems.length > 0 ? (
-                        <div className="codex-session-export-list">
-                          {exportFilteredItems.map((item: CodexSessionExportPreviewItem) => {
-                            const selected = selectedExportIdSet.has(item.sessionId);
-                            return (
-                              <div
-                                className={`codex-session-export-row${selected ? ' is-selected' : ''}`}
-                                key={item.sessionId}
-                              >
-                                <label className="codex-session-export-row__check">
-                                  <input
-                                    className="codex-session-row__checkbox"
-                                    type="checkbox"
-                                    checked={selected}
-                                    disabled={exporting}
-                                    onChange={() => toggleExportSession(item.sessionId)}
-                                  />
-                                  <span className="sr-only">
-                                    {t('codex.sessionManager.exportModal.selectItem', '选择导出会话')}
-                                  </span>
-                                </label>
-                                <div className="codex-session-export-row__content">
-                                  <span className="codex-session-export-row__title" title={item.title}>
-                                    {item.title || t('codex.sessionManager.untitled', '未命名会话')}
-                                  </span>
-                                  <span className="codex-session-export-row__meta" title={item.cwd}>
-                                    {item.cwd}
-                                  </span>
-                                  <span className="codex-session-export-row__meta" title={item.sourceInstanceName}>
-                                    {t('codex.sessionManager.exportModal.sourceInstance', {
-                                      defaultValue: '来源：{{name}}',
-                                      name: item.sourceInstanceName,
-                                    })}
-                                  </span>
-                                </div>
-                                <div className="codex-session-export-row__right">
-                                  <span className="codex-session-import-row__size">{formatBytes(item.sizeBytes)}</span>
-                                  <span className="codex-session-row__time">
-                                    {formatRelativeTime(item.updatedAt, isZh)}
-                                  </span>
-                                  <button
-                                    className="btn btn-secondary codex-session-export-row__remove"
-                                    type="button"
-                                    onClick={() => removeExportItems([item])}
-                                    disabled={exporting}
-                                  >
-                                    <Trash2 size={13} />
-                                    {t('codex.sessionManager.exportModal.removeItem', '移出')}
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <div className="codex-session-restore-modal__empty">
-                          <Search size={32} className="empty-icon" />
-                          <h3>{t('codex.sessionManager.exportModal.emptyFilteredTitle', '当前筛选无会话')}</h3>
-                          <p>{t('codex.sessionManager.exportModal.emptyFilteredDesc', '调整搜索、来源或选择状态后再试。')}</p>
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <div className="codex-session-restore-modal__empty">
-                      <Folder size={32} className="empty-icon" />
-                      <h3>{t('codex.sessionManager.exportModal.emptyTitle', '没有可导出的会话')}</h3>
-                    </div>
-                  )}
-                </>
-              ) : null}
-            </div>
-            <div className="modal-footer">
-              <button
-                className="btn btn-secondary"
-                type="button"
-                onClick={handleCloseExportModal}
-                disabled={exporting}
-              >
-                {t('common.cancel', '取消')}
-              </button>
-              <button
-                className="btn btn-primary"
-                type="button"
-                onClick={() => void handleConfirmExportSessions()}
-                disabled={loadingExportPreview || exporting || !exportPath || exportableSessionIds.length === 0}
-              >
-                <Download size={14} className={exporting ? 'icon-spin' : undefined} />
-                {t('codex.sessionManager.exportModal.confirm', '确认导出')} ({exportableSessionIds.length})
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {exportPreview.dialog && (
+        <CodexSessionExportDialog
+          {...exportPreview.dialog}
+          isZh={isZh}
+          exporting={exporting}
+          onClose={exportPreview.close}
+          onConfirm={handleConfirmExportSessions}
+        />
+      )}
 
-      {showImportModal ? (
-        <div className="modal-overlay">
-          <div {...importDialog} aria-labelledby="codex-session-import-title" className="modal codex-session-import-modal" onClick={(event) => event.stopPropagation()}>
-            <div className="modal-header">
-              <h2 id="codex-session-import-title">{t('codex.sessionManager.importModal.title', '导入会话')}</h2>
-              <button
-                className="modal-close"
-                type="button"
-                onClick={handleCloseImportModal}
-                disabled={importing}
-                aria-label={t('common.close', '关闭')}
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <div className="modal-body">
-              <ModalErrorMessage message={importModalError} scrollKey={importModalErrorScrollKey} />
-              <p className="codex-session-import-modal__hint">
-                {t(
-                  'codex.sessionManager.importModal.hint',
-                  '会话包只导入 rollout 文件和 session_index 条目，不包含账号、Token、API Key 或应用配置；目标实例已有同 ID 会话时会跳过。',
-                )}
-              </p>
-              <label className="codex-session-target-modal__field">
-                <span>{t('codex.sessionManager.targetModal.targetInstance', '目标实例')}</span>
-                <SingleSelectDropdown
-                  className="codex-session-target-modal__select"
-                  value={importTargetInstanceId}
-                  options={importTargetOptions}
-                  onChange={(value) => void handleChangeImportTarget(value)}
-                  disabled={importing || loadingImportPreview}
-                  ariaLabel={t('codex.sessionManager.targetModal.targetInstance', '目标实例')}
-                  menuMaxHeight={240}
-                />
-              </label>
-              {importPreview ? (
-                <div className="codex-session-import-modal__summary">
-                  <span>
-                    {t('codex.sessionManager.importModal.totalCount', {
-                      defaultValue: '会话包 {{count}} 条',
-                      count: importPreview.totalSessionCount,
-                    })}
-                  </span>
-                  <span>
-                    {t('codex.sessionManager.importModal.readyCount', {
-                      defaultValue: '可导入 {{count}} 条',
-                      count: importPreview.importableSessionCount,
-                    })}
-                  </span>
-                  <button
-                    className="btn btn-secondary codex-session-import-modal__select-all"
-                    type="button"
-                    onClick={toggleAllImportReady}
-                    disabled={importing || loadingImportPreview || importReadyItems.length === 0}
-                  >
-                    {allImportReadySelected
-                      ? t('codex.sessionManager.actions.clearSelectedSessions', '取消全选')
-                      : t('codex.sessionManager.importModal.selectReady', '选择可导入')}
-                  </button>
-                </div>
-              ) : null}
-              {!loadingImportPreview && importSourceCwds.length > 0 ? (
-                <details className="codex-session-import-mappings">
-                  <summary>
-                    <ChevronRight size={15} aria-hidden="true" />
-                    <strong>{t('codex.sessionManager.importModal.cwdMappingTitle')}</strong>
-                    <span>{importSourceCwds.length}</span>
-                  </summary>
-                  <div className="codex-session-import-mappings__intro">
-                    <p>
-                      {t(
-                        'codex.sessionManager.importModal.cwdMappingHint',
-                        '将源工作目录映射到此电脑上已添加到 Codex 的项目路径；留空则保留源路径。',
-                      )}
-                    </p>
-                  </div>
-                  <div className="codex-session-import-mappings__list">
-                    {importSourceCwds.map((sourceCwd) => (
-                      <label className="codex-session-import-mappings__row" key={sourceCwd}>
-                        <code className="codex-session-import-mappings__source" title={sourceCwd}>
-                          {sourceCwd}
-                        </code>
-                        <input
-                          className="codex-session-import-mappings__target"
-                          ref={(input) => { importPathInputs.current[sourceCwd.trim()] = input; }}
-                          aria-invalid={Boolean(importPathErrors[sourceCwd.trim()])}
-                          type="text"
-                          value={importCwdMappings[sourceCwd] ?? ''}
-                          placeholder={t(
-                            'codex.sessionManager.importModal.cwdTargetPlaceholder',
-                            '输入此电脑上的项目绝对路径',
-                          )}
-                          aria-label={`${t('codex.sessionManager.importModal.cwdMappingTitle', '项目路径映射')}: ${sourceCwd}`}
-                          disabled={importing}
-                          onChange={(event) => {
-                            setImportPathErrors({});
-                            setImportModalError(null);
-                            setImportCwdMappings((previous) => ({
-                              ...previous,
-                              [sourceCwd]: event.target.value,
-                            }));
-                          }}
-                        />
-                        {importPathErrors[sourceCwd.trim()] ? (
-                          <span className="codex-session-import-mappings__error" role="alert">
-                            {t(`codex.sessionManager.importModal.${importPathErrors[sourceCwd.trim()]}`)}
-                          </span>
-                        ) : null}
-                      </label>
-                    ))}
-                  </div>
-                </details>
-              ) : null}
-              {loadingImportPreview ? (
-                <div className="codex-session-restore-modal__empty">
-                  <RefreshCw size={28} className="icon-spin empty-icon" />
-                  <h3>{t('codex.sessionManager.importModal.previewing', '正在预览会话包...')}</h3>
-                </div>
-              ) : null}
-              {!loadingImportPreview && importPreview ? (
-                <div className="codex-session-import-list">
-                  {importPreview.items.map((item) => (
-                    <label
-                      className={`codex-session-import-row is-${item.status}`}
-                      key={item.sessionId}
-                    >
-                      <div className="codex-session-import-row__left">
-                        <input
-                          className="codex-session-row__checkbox"
-                          type="checkbox"
-                          checked={selectedImportIdSet.has(item.sessionId)}
-                          disabled={item.status !== 'ready' || importing}
-                          onChange={() => toggleImportSession(item)}
-                        />
-                        <div className="codex-session-import-row__content">
-                          <span className="codex-session-import-row__title" title={item.title}>
-                            {item.title || t('codex.sessionManager.untitled', '未命名会话')}
-                          </span>
-                          <span className="codex-session-import-row__meta" title={item.cwd}>
-                            {item.cwd}
-                          </span>
-                          {item.existingInstanceNames.length > 0 ? (
-                            <span className="codex-session-import-row__meta">
-                              {t('codex.sessionManager.importModal.existsIn', {
-                                defaultValue: '已存在于：{{names}}',
-                                names: item.existingInstanceNames.join(' / '),
-                              })}
-                            </span>
-                          ) : null}
-                          {item.reason ? (
-                            <span className="codex-session-import-row__reason">{item.reason}</span>
-                          ) : null}
-                        </div>
-                      </div>
-                      <div className="codex-session-import-row__right">
-                        <span className={`codex-session-import-row__status is-${item.status}`}>
-                          {getImportStatusLabel(item)}
-                        </span>
-                        <span className="codex-session-import-row__size">{formatBytes(item.sizeBytes)}</span>
-                      </div>
-                    </label>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-            <div className="modal-footer">
-              <button
-                className="btn btn-secondary"
-                type="button"
-                onClick={handleCloseImportModal}
-                disabled={importing}
-              >
-                {t('common.cancel', '取消')}
-              </button>
-              <button
-                className="btn btn-primary"
-                type="button"
-                onClick={() => void handleImportSelectedSessions()}
-                disabled={importing || loadingImportPreview || selectedImportIds.length === 0}
-              >
-                <Upload size={14} className={importing ? 'icon-spin' : undefined} />
-                {t('codex.sessionManager.importModal.confirm', '导入选中会话')} ({selectedImportIds.length})
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {importFlow.dialog && (
+        <CodexSessionImportDialog
+          state={importFlow.dialog}
+          orderedInstances={orderedInstances}
+          onClose={importFlow.close}
+          onTarget={importFlow.changeTarget}
+          onImport={handleImportSelectedSessions}
+        />
+      )}
 
-      {transferTask && showTransferModal ? (
-        <div className="modal-overlay">
-          <div
-            {...transferDialog} aria-labelledby="codex-session-transfer-title" className={`modal codex-session-transfer-modal is-${transferTask.status}`}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="modal-header">
-              <h2 id="codex-session-transfer-title">{getTransferTitle(transferTask.operation)}</h2>
-              <button
-                className="modal-close"
-                type="button"
-                onClick={transferRunning ? handleMinimizeTransferModal : handleClearTransferTask}
-                aria-label={
-                  transferRunning
-                    ? t('codex.sessionManager.transferModal.minimize', '最小化')
-                    : t('common.close', '关闭')
-                }
-              >
-                {transferRunning ? <Minimize2 size={18} /> : <X size={18} />}
-              </button>
-            </div>
-            <div className="modal-body">
-              <div className="codex-session-transfer-progress" role="status">
-                <div className="codex-session-transfer-progress__head">
-                  <strong>{getTransferPhaseText(transferProgress)}</strong>
-                  <span>{transferPercent}%</span>
-                </div>
-                <div className="codex-session-transfer-progress__bar">
-                  <span style={{ width: `${transferPercent}%` }} />
-                </div>
-                <div className="codex-session-transfer-current">
-                  <span>
-                    {t('codex.sessionManager.transferModal.current', {
-                      defaultValue: '{{current}} / {{total}}',
-                      current: transferProgress?.current ?? 0,
-                      total: transferProgress?.total ?? 0,
-                    })}
-                  </span>
-                  {transferProgress?.currentLabel ? <span>{transferProgress.currentLabel}</span> : null}
-                </div>
-              </div>
-              {transferTask.message ? (
-                <div className="codex-session-transfer-result is-success">{transferTask.message}</div>
-              ) : null}
-              {transferTask.error ? (
-                <div className="codex-session-transfer-result is-error">{transferTask.error}</div>
-              ) : null}
-            </div>
-            <div className="modal-footer">
-              {transferRunning ? (
-                <button className="btn btn-secondary" type="button" onClick={handleMinimizeTransferModal}>
-                  <Minimize2 size={14} />
-                  {t('codex.sessionManager.transferModal.minimize', '最小化')}
-                </button>
-              ) : (
-                <button className="btn btn-primary" type="button" onClick={handleClearTransferTask}>
-                  <X size={14} />
-                  {t('common.close', '关闭')}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {transfer.task && transfer.open && (
+        <SessionTransferDialog task={transfer.task} onClose={transfer.close} />
+      )}
 
       <CodexSessionVisibilityRepairModal
         open={repairDialogKind !== null}

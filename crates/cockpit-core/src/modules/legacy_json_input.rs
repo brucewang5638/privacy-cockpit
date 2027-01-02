@@ -6,7 +6,7 @@ use std::{
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub(crate) enum ReadError {
+pub enum ReadError {
     Budget,
     Format,
     Io(std::io::Error),
@@ -18,14 +18,14 @@ impl From<std::io::Error> for ReadError {
     }
 }
 
-pub(crate) struct Input {
+pub struct Input {
     reader: BufReader<File>,
-    pub(super) offset: u64,
-    pub(super) budget: u64,
+    pub offset: u64,
+    pub budget: u64,
 }
 
 impl Input {
-    pub(super) fn new(file: File, offset: u64, budget: u64) -> Result<Self, std::io::Error> {
+    pub fn new(file: File, offset: u64, budget: u64) -> Result<Self, std::io::Error> {
         let mut reader = BufReader::new(file);
         reader.seek(SeekFrom::Start(offset))?;
         Ok(Self {
@@ -39,7 +39,7 @@ impl Input {
         Ok(self.reader.fill_buf()?.first().copied())
     }
 
-    pub(super) fn take(&mut self) -> Result<Option<u8>, ReadError> {
+    pub fn take(&mut self) -> Result<Option<u8>, ReadError> {
         let byte = self.raw()?;
         if byte.is_some() {
             if self.budget == 0 {
@@ -52,14 +52,14 @@ impl Input {
         Ok(byte)
     }
 
-    pub(super) fn peek(&mut self) -> Result<Option<u8>, ReadError> {
+    pub fn peek(&mut self) -> Result<Option<u8>, ReadError> {
         while self.raw()?.is_some_and(|byte| byte.is_ascii_whitespace()) {
             self.take()?;
         }
         self.raw()
     }
 
-    pub(super) fn expect(&mut self, expected: u8) -> Result<(), ReadError> {
+    pub fn expect(&mut self, expected: u8) -> Result<(), ReadError> {
         if self.peek()? != Some(expected) {
             return Err(ReadError::Format);
         }
@@ -67,7 +67,7 @@ impl Input {
         Ok(())
     }
 
-    pub(super) fn value<T: DeserializeOwned>(&mut self) -> Result<T, ReadError> {
+    pub fn value<T: DeserializeOwned>(&mut self) -> Result<T, ReadError> {
         let first = self.peek()?.ok_or(ReadError::Format)?;
         let mut bytes = vec![self.take()?.ok_or(ReadError::Format)?];
         let mut depth: usize = usize::from(matches!(first, b'{' | b'['));
@@ -112,14 +112,14 @@ impl Input {
 
 /// Resume traversal of an array inside a legacy JSON object by byte offset.
 #[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
-pub(super) struct ArrayCursor {
-    pub(super) offset: u64,
+pub struct ArrayCursor {
+    pub offset: u64,
     #[serde(alias = "in_tasks")]
     in_array: bool,
     next_item: bool,
 }
 
-pub(super) fn read_array_batch<T: DeserializeOwned>(
+pub fn read_array_batch<T: DeserializeOwned>(
     input: &mut Input,
     cursor: &mut ArrayCursor,
     field: &str,

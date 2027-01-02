@@ -1,5 +1,6 @@
-import { normalizeFingerprintPlatform } from './vault/vaultAccountPrivacySummary';
-import { evaluateFlagshipSwitchConfirmation } from './vault/switchUiFeedback';
+import { updateAccountTags as updateWorkbuddyAiTags } from './workbuddyAiService';
+import { executeAccountSwitch, type AccountSwitchResult } from './vault/executeAccountSwitch';
+import { syncSwitchDevice } from './vault/syncSwitchDevice';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   applyRefreshOverlayToAccount,
@@ -10,64 +11,42 @@ import {
   type QuotaRefreshMethods,
 } from './vault/vaultQuotaRefresh';
 import type { PlatformId } from '../types/platform';
-import {
-  applyAccountFingerprint,
-  generateAccountFingerprint,
-  isTauriRuntime,
-  listAccountFingerprints,
-  type FingerprintApplyOutcome,
-  type LocalConfigStatus,
-} from './privacyShieldService';
-
-export interface AccountSwitchResult {
-  accountStatus: 'confirmed' | 'unconfirmed' | 'failed';
-  deviceOutcome: FingerprintApplyOutcome | 'disabled' | 'unsupported';
-  localConfigStatus: LocalConfigStatus;
-  restartRequired: boolean;
-  message: string;
-  isWarning: boolean;
-  errorCode?: string;
-}
-import { useSelfPrivacyStore } from '../stores/useSelfPrivacyStore';
-import { useAccountStore } from '../stores/useAccountStore';
-import { useCodexAccountStore } from '../stores/useCodexAccountStore';
-import { useClaudeAccountStore } from '../stores/useClaudeAccountStore';
-import { useCursorAccountStore } from '../stores/useCursorAccountStore';
-import { useGitHubCopilotAccountStore } from '../stores/useGitHubCopilotAccountStore';
-import { useWindsurfAccountStore } from '../stores/useWindsurfAccountStore';
-import { useKiroAccountStore } from '../stores/useKiroAccountStore';
-import { useGrokAccountStore } from '../stores/useGrokAccountStore';
-import { useZedAccountStore } from '../stores/useZedAccountStore';
-import { useTraeAccountStore } from '../stores/useTraeAccountStore';
-import { useCodebuddyAccountStore } from '../stores/useCodebuddyAccountStore';
-import { useCodebuddyCnAccountStore } from '../stores/useCodebuddyCnAccountStore';
-import { useQoderAccountStore } from '../stores/useQoderAccountStore';
-import { useQoderCnAccountStore } from '../stores/useQoderCnAccountStore';
-import { useWorkbuddyAccountStore } from '../stores/useWorkbuddyAccountStore';
-import { useWorkbuddyAiAccountStore } from '../stores/useWorkbuddyAiAccountStore';
-import { useMinimaxCodeAccountStore } from '../stores/useMinimaxCodeAccountStore';
-import { useZcodeAccountStore } from '../stores/useZcodeAccountStore';
-import { useT3codeAccountStore } from '../stores/useT3codeAccountStore';
-import { useGeminiAccountStore } from '../stores/useGeminiAccountStore';
+import { isTauriRuntime } from './privacyShieldService';
+import { useAccountStore } from '../stores/accounts/useAccountStore';
+import { useCodexAccountStore } from '../stores/accounts/useCodexAccountStore';
+import { useClaudeAccountStore } from '../stores/accounts/useClaudeAccountStore';
+import { useCursorAccountStore } from '../stores/accounts/useCursorAccountStore';
+import { useGitHubCopilotAccountStore } from '../stores/accounts/useGitHubCopilotAccountStore';
+import { useWindsurfAccountStore } from '../stores/accounts/useWindsurfAccountStore';
+import { useKiroAccountStore } from '../stores/accounts/useKiroAccountStore';
+import { useGrokAccountStore } from '../stores/accounts/useGrokAccountStore';
+import { useZedAccountStore } from '../stores/accounts/useZedAccountStore';
+import { useTraeAccountStore } from '../stores/accounts/useTraeAccountStore';
+import { useCodebuddyAccountStore } from '../stores/accounts/useCodebuddyAccountStore';
+import { useCodebuddyCnAccountStore } from '../stores/accounts/useCodebuddyCnAccountStore';
+import { useQoderAccountStore } from '../stores/accounts/useQoderAccountStore';
+import { useQoderCnAccountStore } from '../stores/accounts/useQoderCnAccountStore';
+import { useWorkbuddyAccountStore } from '../stores/accounts/useWorkbuddyAccountStore';
+import { useWorkbuddyAiAccountStore } from '../stores/accounts/useWorkbuddyAiAccountStore';
+import { useMinimaxCodeAccountStore } from '../stores/accounts/useMinimaxCodeAccountStore';
+import { useZcodeAccountStore } from '../stores/accounts/useZcodeAccountStore';
+import { useT3codeAccountStore } from '../stores/accounts/useT3codeAccountStore';
+import { useGeminiAccountStore } from '../stores/accounts/useGeminiAccountStore';
 import {
   refreshCodexSubscriptionInfo,
-  addCodexAccountWithApiKey,
   importCodexFromJson,
   importCodexFromLocal,
   updateCodexAccountNote,
   updateCodexAccountTags,
 } from './codexService';
-import { startVaultOAuthSession } from './vault/vaultOAuthService';
 import {
   importFromJson as importAgFromJson,
   importFromLocal as importAgFromLocal,
-  importFromOldTools,
   syncFromExtension,
   updateAccountNotes as updateAgNotes,
   updateAccountTags as updateAgTags,
 } from './accountService';
 import {
-  importClaudeApiKey,
   importClaudeCliFromLocal,
   importClaudeFromJson,
   updateClaudeAccountTags,
@@ -120,7 +99,6 @@ import { emitMascotBusy, emitMascotFeedback, emitMascotIdle } from '../component
 import { maskAccountLabel } from '../utils/privacy';
 import {
   adaptGenericAccount,
-  buildSafeAccountExportJson,
   getPlatformCapabilities,
 } from './vault/platformAdapters';
 import {
@@ -133,7 +111,9 @@ import {
   saveDpapiCustomProvider,
   setActiveDpapiCustomProvider,
 } from './vault/vaultMigrationService';
+import { accountIdentity, accountKeyForClient, type ActiveStates } from './vault/accountIdentity';
 import {
+  refreshAccountScope,
   activeAccountStore,
   isFlagshipActivePlatform,
   refreshFlagshipActiveAccounts,
@@ -141,7 +121,6 @@ import {
 } from './vault/activeAccountStore';
 import type {
   CustomProviderItem,
-  PlatformActiveAccountState,
   QuotaTone,
   UnifiedVaultAccount,
   VaultQuotaGroup,
@@ -403,7 +382,7 @@ async function importJsonReal(pid: PlatformId, jsonContent: string): Promise<num
   }
 }
 
-async function updateTagsReal(pid: PlatformId, id: string, tags: string[]): Promise<void> {
+export async function updateTagsReal(pid: PlatformId, id: string, tags: string[]): Promise<void> {
   switch (pid) {
     case 'codex': await updateCodexAccountTags(id, tags); return;
     case 'antigravity':
@@ -423,8 +402,8 @@ async function updateTagsReal(pid: PlatformId, id: string, tags: string[]): Prom
     case 'codebuddy_cn': await updateCodebuddyCnAccountTags(id, tags); return;
     case 'qoder': await updateQoderAccountTags(id, tags); return;
     case 'qoder_cn': await updateQoderCnAccountTags(id, tags); return;
-    case 'workbuddy':
-    case 'workbuddy_ai': await updateWorkbuddyAccountTags(id, tags); return;
+    case 'workbuddy': await updateWorkbuddyAccountTags(id, tags); return;
+    case 'workbuddy_ai': await updateWorkbuddyAiTags(id, tags); return;
     case 'minimaxcode': await updateMinimaxCodeAccountTags(id, tags); return;
     case 'zcode': await updateZcodeAccountTags(id, tags); return;
     case 't3code': await updateT3codeAccountTags(id, tags); return;
@@ -434,7 +413,7 @@ async function updateTagsReal(pid: PlatformId, id: string, tags: string[]): Prom
   }
 }
 
-async function updateNoteReal(pid: PlatformId, id: string, note: string): Promise<void> {
+export async function updateNoteReal(pid: PlatformId, id: string, note: string): Promise<void> {
   switch (pid) {
     case 'codex': await updateCodexAccountNote(id, note); return;
     case 'antigravity':
@@ -448,7 +427,7 @@ async function updateNoteReal(pid: PlatformId, id: string, note: string): Promis
 export function useVaultAccounts(target: PlatformId | 'all') {
   const [items, setItems] = useState<UnifiedVaultAccount[]>([]);
   const [activeStates, setActiveStates] = useState<
-    Partial<Record<PlatformId, PlatformActiveAccountState>>
+    ActiveStates
   >(() => activeAccountStore.getState().states);
   const [loading, setLoading] = useState(false);
   const [refreshSummary, setRefreshSummary] = useState<RefreshScheduleSummary | null>(null);
@@ -467,31 +446,18 @@ export function useVaultAccounts(target: PlatformId | 'all') {
       if (!handle) return [];
       const state = handle.getState();
       const storeSelected = state.currentAccountId ?? state.currentAccount?.id ?? null;
-      const unifiedState = activeStateMap[pid];
-      const isFlagship = isFlagshipActivePlatform(pid);
-
-      // Strictly separate user selection from verified local config identity.
-      const selectedId = unifiedState?.selectedAccountId ?? storeSelected;
-      const localStatus = unifiedState?.localConfig.status ?? (isFlagship ? 'not_checked' : 'unsupported');
-      const confirmedActiveId = isFlagship
-        ? localStatus === 'confirmed'
-          ? unifiedState?.localConfig.accountId ?? null
-          : null
-        : storeSelected;
-
       const rawList = Array.isArray(state.accounts) ? state.accounts : [];
       const list = filterTraeVariant(pid, rawList);
       const refreshState = quotaRefreshState.getState();
       return list
-        .map((r) => adaptGenericAccount(pid, r, confirmedActiveId))
+        .map((r) => adaptGenericAccount(pid, r, null))
         .filter((x): x is UnifiedVaultAccount => x !== null)
         .map((row) => {
           const runtime = refreshState[`${pid}:${row.id}`];
           const overlaid = applyRefreshOverlayToAccount(row, runtime, state.error);
           return {
             ...overlaid,
-            localIdentityStatus: localStatus,
-            selectedInApp: Boolean(selectedId && selectedId === row.id),
+            ...accountIdentity(row, activeStateMap, storeSelected),
           };
         });
     };
@@ -534,7 +500,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
     if (target === 'all') {
       void refreshFlagshipActiveAccounts();
     } else if (isFlagshipActivePlatform(target)) {
-      void refreshPlatformActiveAccount(target);
+      void refreshAccountScope(target);
     }
     return () => {
       unsubs.forEach((fn) => fn());
@@ -570,12 +536,10 @@ export function useVaultAccounts(target: PlatformId | 'all') {
                 useAccountStore.getState().fetchCurrentAccount(pid, { fresh: true, allowEmpty: true }),
                 refreshPlatformActiveAccount(pid),
               ]);
-            } else if (pid === 'claude_manager') {
-              await Promise.all([
-                h.getState().fetchCurrentAccountId?.(),
-                refreshPlatformActiveAccount('claude_manager'),
-              ]);
-            } else await h.getState().fetchCurrentAccountId?.();
+            } else if (pid !== 'claude_manager') {
+              // Claude 在 fetchAccounts 内已分别核对两端，避免重复探测及覆盖新回执。
+              await h.getState().fetchCurrentAccountId?.();
+            }
           },
           {
             maxConcurrency: 3,
@@ -636,128 +600,30 @@ export function useVaultAccounts(target: PlatformId | 'all') {
 
   const switchTo = useCallback(
     async (item: UnifiedVaultAccount): Promise<AccountSwitchResult> => {
-      if (!isTauriRuntime()) {
-        throw new Error('当前为浏览器预览环境，请在桌面端执行账号切换。');
-      }
+      if (!isTauriRuntime()) throw new Error('当前为浏览器预览环境，请在桌面端执行账号切换。');
       const maskedLabel = maskAccountLabel(item.label);
       emitMascotBusy(`正在切换到「${maskedLabel}」…`);
       try {
-        const switchAccount = STORE_MAP[item.platformId]?.getState().switchAccount;
-        if (!switchAccount) throw new Error('此工具暂不支持切换账号。');
-        if (item.platformId === 'antigravity' || item.platformId === 'antigravity_ide') {
-          await useAccountStore.getState().switchAccount(item.id, item.platformId);
-        } else await switchAccount(item.id);
-        notifyActiveAccountChanged(item.platformId, item.id);
-        if (isFlagshipActivePlatform(item.platformId)) {
-          const refreshed = await refreshPlatformActiveAccount(item.platformId);
-          const check = evaluateFlagshipSwitchConfirmation(refreshed, item.id);
-          if (item.platformId === 'codex' && !check.confirmed) {
-            throw new Error(check.message);
-          }
-          if (!check.confirmed) {
-            setItems(readSnapshot());
-            emitMascotFeedback('attention', check.message);
-            return {
-              accountStatus: 'unconfirmed',
-              deviceOutcome: 'skipped',
-              localConfigStatus: 'not_checked',
-              restartRequired: true,
-              message: check.message,
-              isWarning: true,
-              errorCode: check.errorCode ?? 'SWITCH_UNCONFIRMED',
-            };
-          }
-        }
+        const result = await executeAccountSwitch(item, {
+          switchClient: async () => {
+            const switchAccount = STORE_MAP[item.platformId]?.getState().switchAccount;
+            if (!switchAccount) throw new Error('此工具暂不支持切换账号。');
+            // 两个客户端共用账号源，但必须把实际切换目标传给底层。
+            if (item.platformId === 'antigravity' || item.platformId === 'antigravity_ide') {
+              await useAccountStore.getState().switchAccount(item.id, item.platformId);
+            } else if (item.platformId === 'claude_manager') {
+              if (!item.claudeClient) throw new Error('请重新核对 Claude 客户端。');
+              await useClaudeAccountStore.getState().switchAccount(item.id, item.claudeClient);
+            } else await switchAccount(item.id);
+            notifyActiveAccountChanged(item.platformId, item.id);
+          },
+          verify: isFlagshipActivePlatform(item.platformId)
+            ? () => refreshPlatformActiveAccount(accountKeyForClient(item)) : undefined,
+          syncDevice: () => syncSwitchDevice(item),
+        });
         setItems(readSnapshot());
-
-        // Optional per-account fixed software fingerprint sync (default OFF; never fails account switch).
-        const syncEnabled = useSelfPrivacyStore.getState().syncFingerprintOnAccountSwitch;
-        const targetId = normalizeFingerprintPlatform(item.platformId);
-        if (!syncEnabled) {
-          emitMascotFeedback('success', `已切换到「${maskedLabel}」`);
-          return {
-            accountStatus: 'confirmed',
-            deviceOutcome: 'disabled',
-            localConfigStatus: 'not_checked',
-            restartRequired: false,
-            message: '',
-            isWarning: false,
-          };
-        }
-        if (!targetId) {
-          emitMascotFeedback('success', `已切换到「${maskedLabel}」`);
-          return {
-            accountStatus: 'confirmed',
-            deviceOutcome: 'unsupported',
-            localConfigStatus: 'unsupported',
-            restartRequired: false,
-            message: '',
-            isWarning: false,
-          };
-        }
-        try {
-          // 后端按规范化的客户端和账号编号找配置，切回同一账号时复用原编号。
-          const profiles = await listAccountFingerprints();
-          if (!profiles.some((p) => p.accountKey === targetId + ':' + item.id)) {
-            await generateAccountFingerprint(targetId, item.id, item.label);
-          }
-          const res = await applyAccountFingerprint(targetId, item.id, [targetId]);
-          const outcome: FingerprintApplyOutcome = res.outcome ?? (
-            res.updatedFiles.length > 0 && res.skippedTargets.length === 0 ? 'written' : 'skipped'
-          );
-          const localStatus: LocalConfigStatus = res.localConfigStatus ?? 'not_checked';
-          if (outcome === 'written') {
-            const msg = '已切换账号，并写入本机设备编号。如果客户端正在运行，请重启后继续使用。';
-            emitMascotFeedback('success', msg);
-            return {
-              accountStatus: 'confirmed',
-              deviceOutcome: outcome,
-              localConfigStatus: localStatus,
-              restartRequired: true,
-              message: msg,
-              isWarning: false,
-            };
-          }
-          if (outcome === 'already_matched') {
-            const msg = '已切换账号，本机设备编号配置已一致，无需重复写入。';
-            emitMascotFeedback('success', msg);
-            return {
-              accountStatus: 'confirmed',
-              deviceOutcome: outcome,
-              localConfigStatus: localStatus,
-              restartRequired: true,
-              message: msg,
-              isWarning: false,
-            };
-          }
-          const warning =
-            outcome === 'conflict'
-              ? '账号已切换，但本机设备编号复核发现冲突或外部修改，请重新检查。'
-              : '账号已切换，但本次未确认写入设备编号，请关闭对应软件后再切换或在设备编号页查看。';
-          emitMascotFeedback('attention', warning);
-          return {
-            accountStatus: 'confirmed',
-            deviceOutcome: outcome,
-            localConfigStatus: localStatus,
-            restartRequired: false,
-            message: warning,
-            isWarning: true,
-            errorCode: outcome === 'conflict' ? 'FINGERPRINT_CONFLICT' : 'FINGERPRINT_NOT_WRITTEN',
-          };
-        } catch (fpErr) {
-          const reason = fpErr instanceof Error ? fpErr.message : String(fpErr || '未知错误');
-          const warning = `账号已切换，但设备编号未能完成核对或写入（${reason}）。请关闭对应软件后再切换或在设备编号页查看。`;
-          emitMascotFeedback('attention', warning);
-          return {
-            accountStatus: 'confirmed',
-            deviceOutcome: 'failed',
-            localConfigStatus: 'unreadable',
-            restartRequired: false,
-            message: warning,
-            isWarning: true,
-            errorCode: 'FINGERPRINT_SYNC_FAILED',
-          };
-        }
+        emitMascotFeedback(result.isWarning ? 'attention' : 'success', result.message || `已切换到「${maskedLabel}」`);
+        return result;
       } catch (err) {
         emitMascotFeedback('attention', '未确认切换结果，请检查当前账号。');
         throw err;
@@ -766,20 +632,10 @@ export function useVaultAccounts(target: PlatformId | 'all') {
     [readSnapshot],
   );
 
-  const remove = useCallback(
-    async (item: UnifiedVaultAccount) => {
-      if (!isTauriRuntime()) {
-        throw new Error('当前为浏览器预览环境，无真实账号可移除。');
-      }
-      const st = STORE_MAP[item.platformId]?.getState();
-      if (st?.deleteAccounts) await st.deleteAccounts([item.id]);
-      else if (st?.deleteAccount) await st.deleteAccount(item.id);
-      else throw new Error('这个平台暂不支持移除账号。');
-      setItems(readSnapshot());
-      emitMascotFeedback('nod', `已移除「${maskAccountLabel(item.label)}」`);
-    },
-    [readSnapshot],
-  );
+  const canRemove = useCallback((pid: PlatformId) => {
+    const state = STORE_MAP[pid]?.getState();
+    return Boolean(state?.deleteAccounts || state?.deleteAccount);
+  }, []);
 
   const removeMany = useCallback(
     async (list: UnifiedVaultAccount[]) => {
@@ -792,8 +648,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
       });
       // 混合平台先统一检查支持范围，不能跳过某个平台后显示全部成功。
       for (const pid of byPlatform.keys()) {
-        const state = STORE_MAP[pid]?.getState();
-        if (!state?.deleteAccounts && !state?.deleteAccount) throw new Error('所选平台中有账号暂不支持移除。请按平台分别操作。');
+        if (!canRemove(pid)) throw new Error('所选平台中有账号暂不支持移除。请按平台分别操作。');
       }
       for (const [pid, ids] of byPlatform.entries()) {
         const st = STORE_MAP[pid]?.getState();
@@ -804,7 +659,7 @@ export function useVaultAccounts(target: PlatformId | 'all') {
       }
       setItems(readSnapshot());
     },
-    [readSnapshot],
+    [readSnapshot, canRemove],
   );
 
   const updateTags = useCallback(
@@ -868,55 +723,6 @@ export function useVaultAccounts(target: PlatformId | 'all') {
     return count;
   }, [readSnapshot]);
 
-  const importOldAgyTools = useCallback(async (): Promise<number> => {
-    if (!isTauriRuntime()) throw new Error('请在桌面端执行 agy-tools 导入。');
-    const imported = await importFromOldTools();
-    await STORE_MAP.antigravity?.getState().fetchAccounts?.();
-    setItems(readSnapshot());
-    return imported.length;
-  }, [readSnapshot]);
-
-  const startOAuth = useCallback(async (pid: PlatformId) => {
-    return await startVaultOAuthSession(pid);
-  }, []);
-
-  const addApiKeyAccount = useCallback(
-    async (pid: PlatformId, input: { label: string; apiKey: string; baseUrl?: string }) => {
-      if (!isTauriRuntime()) {
-        throw new Error('当前为浏览器预览环境，已禁止将 API Key 写入浏览器存储。');
-      }
-      const label = input.label.trim() || `${getPlatformCapabilities(pid).label} API Key`;
-      const apiKey = input.apiKey.trim();
-      if (!apiKey) throw new Error('请填写 API Key。');
-      if (pid === 'codex') {
-        await addCodexAccountWithApiKey(
-          apiKey,
-          input.baseUrl?.trim() || 'https://api.openai.com/v1',
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          label,
-        );
-      } else if (pid === 'claude_manager') {
-        await importClaudeApiKey(apiKey, label);
-      } else {
-        throw new Error(`${getPlatformCapabilities(pid).label} 暂不支持直接录入 API Key 账号。`);
-      }
-      await STORE_MAP[pid]?.getState().fetchAccounts?.();
-      setItems(readSnapshot());
-      emitMascotFeedback('success', `已添加「${maskAccountLabel(label)}」`);
-    },
-    [readSnapshot],
-  );
-
-  const exportSafeJson = useCallback((list: UnifiedVaultAccount[]): string => {
-    return buildSafeAccountExportJson(list);
-  }, []);
-
   return {
     items,
     activeStates,
@@ -927,17 +733,13 @@ export function useVaultAccounts(target: PlatformId | 'all') {
     refreshAccount,
     refreshSubscription,
     switchTo,
-    remove,
+    canRemove,
     removeMany,
     updateTags,
     updateNote,
     importFromLocal,
     importFromJson,
     importAntigravityExtension,
-    importOldAgyTools,
-    startOAuth,
-    addApiKeyAccount,
-    exportSafeJson,
   };
 }
 

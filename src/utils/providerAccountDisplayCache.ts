@@ -1,4 +1,3 @@
-import { isClaudeDesktopOAuthAccount, type ClaudeAccount } from '../types/claude';
 import { getTraeAccountDisplayName, getTraeAccountPlatformId, type TraeAccount } from '../types/trae';
 import type { PlatformId } from '../types/platform';
 
@@ -40,8 +39,6 @@ export function toProviderAccountDisplayCache<T extends { id: string }>(account:
     ]);
   } else if (platform === 'windsurf') {
     cached.windsurf_auth_status_raw = selectScalars(cached.windsurf_auth_status_raw, ['email']);
-  } else if (platform === 'claude_manager' && isClaudeDesktopOAuthAccount(account as T & ClaudeAccount)) {
-    cached.auth_mode = 'desktop_oauth';
   } else if (platform === 't3code') {
     delete cached.clerk_jwt;
     delete cached.clerk_tokens_raw;

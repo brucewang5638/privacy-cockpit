@@ -2446,15 +2446,6 @@ fn write_antigravity_account_to_t3_profile(
     )
 }
 
-pub(crate) fn write_antigravity_acp_oauth_profile(
-    profile_dir: &Path,
-    account: &crate::models::Account,
-) -> Result<(), String> {
-    write_antigravity_acp_profile(
-        profile_dir, account, ANTIGRAVITY_OAUTH_CLIENT_ID, ANTIGRAVITY_OAUTH_CLIENT_SECRET,
-    )
-}
-
 pub async fn sync_antigravity_account_for_switch(
     account_id: &str,
 ) -> Result<T3CodeProviderSwitchView, String> {
@@ -2665,8 +2656,6 @@ fn expand_tilde_path(raw: &str) -> PathBuf {
     }
     PathBuf::from(trimmed)
 }
-
-
 
 fn build_thinking_option_descriptors(
     config_options: &[Value],
@@ -3442,13 +3431,17 @@ pub async fn refresh_provider_account_quota(
 
 #[derive(Debug, Clone)]
 pub(crate) struct T3CodeTrayProviderSummary {
+    #[cfg(target_os = "macos")]
     pub instance_id: String,
     pub driver: String,
     pub display_name: String,
+    #[cfg(target_os = "macos")]
     pub bound_account_id: Option<String>,
     pub bound_account_email: Option<String>,
+    #[cfg(target_os = "macos")]
     pub bound_account_plan: Option<String>,
     pub bound_is_api_service: bool,
+    #[cfg(target_os = "macos")]
     pub bound_updated_at: Option<i64>,
     pub windows: Vec<T3CodeQuotaWindowView>,
     pub quota_summary_groups: Option<Vec<crate::models::quota::QuotaSummaryGroup>>,
@@ -3530,13 +3523,17 @@ pub(crate) fn list_default_tray_provider_summaries() -> Vec<T3CodeTrayProviderSu
                     windows = build_t3_api_service_fallback_windows();
                 }
                 summaries.push(T3CodeTrayProviderSummary {
+                    #[cfg(target_os = "macos")]
                     instance_id: previous.instance_id.clone(),
                     driver: previous.driver.clone(),
                     display_name: previous.display_name.clone(),
+                    #[cfg(target_os = "macos")]
                     bound_account_id: previous.bound_account_id.clone(),
                     bound_account_email: previous.bound_account_email.clone(),
+                    #[cfg(target_os = "macos")]
                     bound_account_plan: previous.bound_account_plan.clone(),
                     bound_is_api_service: previous.bound_is_api_service,
+                    #[cfg(target_os = "macos")]
                     bound_updated_at: previous.bound_updated_at,
                     windows,
                     quota_summary_groups: previous.quota_summary_groups.clone(),
@@ -3629,6 +3626,7 @@ pub(crate) fn list_default_tray_provider_summaries() -> Vec<T3CodeTrayProviderSu
             continue;
         }
 
+        #[cfg(target_os = "macos")]
         let bound_updated_at = persisted
             .get(&instance_id)
             .filter(|item| {
@@ -3648,13 +3646,17 @@ pub(crate) fn list_default_tray_provider_summaries() -> Vec<T3CodeTrayProviderSu
         }
 
         summaries.push(T3CodeTrayProviderSummary {
+            #[cfg(target_os = "macos")]
             instance_id,
             driver,
             display_name,
+            #[cfg(target_os = "macos")]
             bound_account_id: bound.as_ref().map(|b| b.id.clone()),
             bound_account_email: bound_email_final,
+            #[cfg(target_os = "macos")]
             bound_account_plan: bound.as_ref().map(|b| b.plan_badge.clone()),
             bound_is_api_service,
+            #[cfg(target_os = "macos")]
             bound_updated_at,
             windows,
             quota_summary_groups: bound.as_ref().and_then(|b| b.quota_summary_groups.clone()),

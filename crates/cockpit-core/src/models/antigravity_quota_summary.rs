@@ -46,7 +46,7 @@ fn normalized_period<'a>(id: &str, raw: &'a str) -> &'a str {
 }
 
 impl QuotaSummaryGroup {
-    pub(crate) fn parse(summary: &Value) -> Option<Vec<Self>> {
+    pub fn parse(summary: &Value) -> Option<Vec<Self>> {
         let mut groups = Vec::new();
         for group in summary.get("groups")?.as_array()? {
             let mut windows = Vec::new();

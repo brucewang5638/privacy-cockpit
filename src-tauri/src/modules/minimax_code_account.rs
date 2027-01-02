@@ -4,7 +4,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
-use tauri::Emitter;
 
 use crate::models::minimax_code::{
     MinimaxCodeAccount, MinimaxCodeAccountIndex, MinimaxCodeOAuthCompletePayload,
@@ -13,7 +12,6 @@ use crate::modules::{account, logger, minimax_code_instance, minimax_code_oauth,
 
 const ACCOUNTS_INDEX_FILE: &str = "minimax_code_accounts.json";
 const ACCOUNTS_DIR: &str = "minimax_code_accounts";
-const MINIMAX_CODE_QUOTA_ALERT_COOLDOWN_SECONDS: i64 = 10 * 60;
 
 lazy_static::lazy_static! {
     static ref MINIMAX_CODE_ACCOUNT_INDEX_LOCK: Mutex<()> = Mutex::new(());
@@ -100,14 +98,6 @@ pub fn load_account(account_id: &str) -> Option<MinimaxCodeAccount> {
     }
 }
 
-pub fn touch_last_used(account_id: &str) -> Result<(), String> {
-    let _guard = MINIMAX_CODE_ACCOUNT_INDEX_LOCK.lock().map_err(|error| error.to_string())?;
-    let _writer = index_store()?.lock_writes()?;
-    let mut account = load_account(account_id).ok_or_else(|| format!("账号不存在: {account_id}"))?;
-    account.last_switched_at = Some(now_ts());
-    save_account_file(&account)
-}
-
 pub fn record_client_switch(account_id: &str, auth_file: &Path) -> Result<(), String> {
     let _guard = MINIMAX_CODE_ACCOUNT_INDEX_LOCK.lock().map_err(|error| error.to_string())?;
     let _writer = index_store()?.lock_writes()?;
@@ -137,10 +127,6 @@ fn load_account_index_checked() -> Result<MinimaxCodeAccountIndex, String> {
         repair_account_index_from_details,
         |index| index.accounts.is_empty(),
     )
-}
-
-fn save_account_index(index: &MinimaxCodeAccountIndex) -> Result<(), String> {
-    crate::modules::provider_account_index::save(&get_accounts_index_path()?, index)
 }
 
 fn repair_account_index_from_details(reason: &str) -> Option<MinimaxCodeAccountIndex> {
@@ -1251,91 +1237,6 @@ pub fn export_accounts(
     })
 }
 
-fn json_amount(value: Option<&Value>) -> f64 {
-    match value {
-        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
-        Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(0.0),
-        _ => 0.0,
-    }
-}
-
-/// Lowest remaining-percentage across all credit detail groups, if computable.
-fn minimax_code_quota_remaining_percent(quota_raw: &Value) -> Option<f64> {
-    let details = quota_raw
-        .get("data")
-        .and_then(|data| data.get("details"))
-        .and_then(Value::as_array)?;
-    let mut lowest: Option<f64> = None;
-    for detail in details {
-        let granted = json_amount(
-            detail
-                .get("granted_amount")
-                .or_else(|| detail.get("grantedAmount")),
-        );
-        let remaining = json_amount(
-            detail
-                .get("remaining_amount")
-                .or_else(|| detail.get("remainingAmount")),
-        );
-        if granted > 0.0 {
-            let percent = (remaining / granted) * 100.0;
-            lowest = Some(lowest.map_or(percent, |prev| prev.min(percent)));
-        }
-    }
-    lowest
-}
-
-pub fn run_quota_alert_if_needed() -> Result<(), String> {
-    let config = crate::modules::config::get_user_config();
-    if !config.minimax_code_quota_alert_enabled {
-        return Ok(());
-    }
-    let threshold = config.minimax_code_quota_alert_threshold;
-    if threshold <= 0 {
-        return Ok(());
-    }
-
-    let accounts = list_accounts();
-    let now = now_ts();
-    let mut last_sent = MINIMAX_CODE_QUOTA_ALERT_LAST_SENT
-        .lock()
-        .map_err(|_| "获取预警锁失败".to_string())?;
-
-    for account in &accounts {
-        let cooldown_key = account.id.clone();
-        if let Some(last) = last_sent.get(&cooldown_key) {
-            if now - last < MINIMAX_CODE_QUOTA_ALERT_COOLDOWN_SECONDS {
-                continue;
-            }
-        }
-
-        let remaining = account
-            .quota_raw
-            .as_ref()
-            .and_then(minimax_code_quota_remaining_percent);
-
-        if let Some(percent) = remaining {
-            if percent <= threshold as f64 {
-                last_sent.insert(cooldown_key, now);
-                if let Some(app) = crate::get_app_handle() {
-                    let msg = format!("MiniMax Code 配额即将耗尽（剩余 {:.1}%）", percent);
-                    let _ = app.emit(
-                        "quota:alert",
-                        serde_json::json!({
-                            "platform": "minimaxcode",
-                            "accountId": account.id,
-                            "email": account.email,
-                            "message": msg,
-                        }),
-                    );
-                }
-            }
-        }
-    }
-
-    Ok(())
-}
-
 pub fn update_checkin_info(
     account_id: &str,
     last_checkin_time: Option<i64>,
@@ -1501,18 +1402,6 @@ pub fn minimax_code_record_key_for_auth_home(
 // An unknown expiry is not a lease valid until 2100. The official parser accepts
 // zero; getAccessToken then refreshes this credential before using it.
 const MINIMAX_CODE_UNKNOWN_EXPIRES_AT_MS: i64 = 0;
-
-/// Switch the local MiniMax client to `account` by rewriting its `auth.json`.
-///
-/// The record key is recomputed from the target data root (see `minimax_code_record_key`),
-/// and a matching `auth-state.json` is written alongside so the client's
-/// `MCodeOAuthCore.getStatus()` accepts the credential instead of reporting `error`.
-/// The pre-switch login state is preserved at `<file>.json.cockpit.bak` (only the first
-/// backup is kept, never overwritten). Returns the auth file path.
-pub fn switch_minimax_code_account(account: &MinimaxCodeAccount) -> Result<PathBuf, String> {
-    let root = crate::modules::minimax_code_instance::get_default_minimax_code_data_dir()?;
-    switch_minimax_code_account_impl(account, Some(&root))
-}
 
 /// Switch a **managed instance** to `account` by rewriting the `auth.json` inside
 /// `data_dir` (the instance's own `MINIMAX_DATA_DIR`).

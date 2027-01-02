@@ -11,6 +11,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync"
 chrono = "0.4"
 uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+
+[dev-dependencies]
 tempfile = "3"
 
 [workspace]

@@ -9,7 +9,6 @@ use crate::modules::apikey_fun_links::normalize_legacy_apikey_fun_url;
 use crate::modules::{account, codex_oauth, logger};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ed25519_dalek::pkcs8::DecodePrivateKey;
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -116,7 +115,7 @@ const SHIPPED_VISIBLE_CODEX_MODEL_IDS: &[&str] = &[
 /// Official DeepSeek Codex setup writes `models.json` and points `model_catalog_json` at it.
 /// Extra instances must use their own CODEX_HOME copy, not the default `~/.codex/models.json`.
 const DEEPSEEK_OFFICIAL_MODEL_CATALOG_FILE: &str = "models.json";
-const CODEX_IMAGE_MODEL_ID: &str = "gpt-image-2";
+
 const CODEX_IMAGEGEN_ACTOR_HEADER: &str = "x-openai-actor-authorization";
 const CODEX_IMAGEGEN_ACTOR_HEADER_VALUE: &str = "cockpit-tools";
 const CODEX_DISABLE_HOSTED_IMAGE_GENERATION_HEADER: &str = "x-agtools-disable-image-generation";
@@ -146,7 +145,6 @@ const DEEPSEEK_CODEX_MODELS_JSON: &str = include_str!(concat!(
 ));
 const CODEX_CONTEXT_WINDOW_1M_VALUE: i64 = 1_000_000;
 const CODEX_AUTO_COMPACT_DEFAULT_LIMIT: i64 = 900_000;
-#[cfg(target_os = "macos")]
 #[cfg(target_os = "macos")]
 const CODEX_KEYCHAIN_SERVICE: &str = "Codex Auth";
 const CODEX_AUTO_SWITCH_ACCOUNT_SCOPE_ALL: &str = "all_accounts";
@@ -827,7 +825,7 @@ fn normalize_deepseek_account(account: &mut CodexAccount) -> bool {
                 client,
                 std::iter::once(mapping.upstream_model.trim()),
             ).is_some();
-            !is_retired_builtin_codex_model(client)
+            !is_retired_gpt55_model(client)
                 && (!crate::modules::codex_local_access::is_codex_provider_shell_model_id(client)
                     || (crate::modules::codex_local_access::is_legacy_deepseek_model_id(client)
                         && !generated))
@@ -947,21 +945,6 @@ fn resolve_deepseek_startup_model(account: &CodexAccount) -> String {
         .into_iter()
         .next()
         .unwrap_or_else(|| DEEPSEEK_DEFAULT_MODEL.to_string())
-}
-
-pub fn update_account_instance_access(
-    account_id: &str,
-    access_mode: Option<String>,
-    startup_model: Option<String>,
-    image_generation_account_ids: Option<Vec<String>>,
-) -> Result<CodexAccount, String> {
-    update_account_instance_access_with_image_models(
-        account_id,
-        access_mode,
-        startup_model,
-        image_generation_account_ids,
-        None,
-    )
 }
 
 pub fn update_account_instance_access_with_image_models(
@@ -1102,24 +1085,6 @@ fn replace_api_image_source_reference(
     changed
 }
 
-pub fn apply_deepseek_cdp_startup_model(
-    account_id: &str,
-    model: &str,
-    base_dir: &Path,
-) -> Result<CodexAccount, String> {
-    let account = update_account_instance_access(
-        account_id,
-        Some(DEEPSEEK_ACCESS_MODE_CDP.to_string()),
-        Some(model.to_string()),
-        None,
-    )?;
-    if !account_uses_deepseek_cdp_injection(&account) {
-        return Err("当前账号未启用 DeepSeek CDP 注入".to_string());
-    }
-    write_deepseek_cdp_responses_runtime_to_dir(base_dir, &account)?;
-    Ok(account)
-}
-
 pub(crate) fn default_deepseek_api_model_mappings() -> Vec<CodexApiModelMapping> {
     DEEPSEEK_OFFICIAL_CLIENT_MODELS
         .iter()
@@ -1162,24 +1127,6 @@ pub(crate) fn normalize_api_model_mappings(
         });
     }
     Ok(normalized)
-}
-
-pub(crate) fn resolve_account_upstream_model(
-    account: &CodexAccount,
-    requested_model: &str,
-) -> String {
-    let requested = requested_model.trim();
-    if requested.is_empty() {
-        return String::new();
-    }
-    for mapping in &account.api_model_mappings {
-        if mapping.client_model.eq_ignore_ascii_case(requested)
-            || mapping.upstream_model.eq_ignore_ascii_case(requested)
-        {
-            return mapping.upstream_model.clone();
-        }
-    }
-    requested.to_string()
 }
 
 pub fn update_account_api_model_mappings(
@@ -1711,35 +1658,6 @@ fn restore_legacy_deepseek_compaction_override(
     }
 }
 
-/// 实例网关接管 profile 后补回 DeepSeek 的联网搜索与顶层参数兼容配置。
-/// 不再写入已移除的压缩开关，也不保证改变客户端的压缩路径。
-pub(crate) fn reapply_deepseek_config_overrides_for_dir(base_dir: &Path) -> Result<bool, String> {
-    let config_path = get_config_toml_path(base_dir);
-    // 没有 config.toml 说明接管流程还没写入 profile 配置，此时单独写参数会生成
-    // 缺少 provider 的残缺配置，因此直接跳过。
-    if !config_path.exists() {
-        return Ok(false);
-    }
-    let existing = fs::read_to_string(&config_path).unwrap_or_default();
-    let mut doc = if existing.trim().is_empty() {
-        Document::new()
-    } else {
-        crate::modules::codex_config_format::read_codex_config_doc_from_str(&existing)
-            .map_err(|e| format!("解析 config.toml 失败: {}", e))?
-    };
-    let mut before_doc = doc.clone();
-    let before = crate::modules::codex_config_format::codex_config_doc_to_string(&mut before_doc);
-    apply_deepseek_reasoning_effort(&mut doc);
-    apply_deepseek_config_overrides(&mut doc, base_dir);
-    let content = crate::modules::codex_config_format::codex_config_doc_to_string(&mut doc);
-    if content == before {
-        return Ok(false);
-    }
-    crate::modules::codex_config_format::write_codex_config_toml_atomic(&config_path, &content)
-        .map_err(|e| format!("写入 config.toml 失败: {}", e))?;
-    Ok(true)
-}
-
 /// 清除旧版本在受管 profile 写入的失效值；保留用户其它 features。
 pub(crate) fn remove_legacy_remote_compaction_override(doc: &mut Document) -> bool {
     let Some(features) = doc.get_mut("features").and_then(|item| item.as_table_mut()) else {
@@ -1828,12 +1746,6 @@ fn official_deepseek_display_name(upstream_model: &str) -> String {
     }
 }
 
-/// 账号模型写入客户端模型目录时使用的显示名：已知供应商模型用官方显示名，
-/// 其余（用户自定义模型）保持模型 ID，便于对照上游。
-pub(crate) fn provider_model_display_name(model_id: &str) -> String {
-    official_deepseek_display_name(model_id)
-}
-
 fn deepseek_model_default_vision(value: &serde_json::Value) -> bool {
     value
         .get("input_modalities")
@@ -1906,15 +1818,6 @@ fn official_deepseek_model_default_vision(model: &str) -> bool {
         .is_some_and(deepseek_model_default_vision)
 }
 
-/// 生效的识图能力（用户开关优先，其次官方默认）；供网关能力表使用。
-pub(crate) fn deepseek_model_effective_vision(account: &CodexAccount, model: &str) -> bool {
-    let key = model.trim().to_ascii_lowercase();
-    if let Some(explicit) = account.api_model_vision_support.get(&key) {
-        return *explicit;
-    }
-    official_deepseek_model_default_vision(&key)
-}
-
 /// 账号模型列表对应的官方元数据：官方模型用官方条目，其余按模型 ID 派生。
 fn deepseek_official_catalog_models_for_account(
     account: &CodexAccount,
@@ -1981,83 +1884,6 @@ pub(crate) fn deepseek_official_catalog_json_for_account(
     let models = deepseek_official_catalog_models_for_account(account)?;
     serde_json::to_string_pretty(&serde_json::json!({ "models": models }))
         .map_err(|error| format!("序列化 DeepSeek 模型目录失败: {}", error))
-}
-
-/// CDP 模型列表使用原始 ID，旧 ID 仅用于识别已保存的会话模型。
-pub(crate) fn deepseek_injection_model_payload(account: &CodexAccount) -> serde_json::Value {
-    let selected = selected_deepseek_models(&account.api_model_catalog);
-    let official_models = official_deepseek_catalog_models().unwrap_or_default();
-    let payload_models = selected
-        .iter()
-        .map(|model| {
-            serde_json::json!({
-                "id": model,
-                "name": official_deepseek_display_name(model),
-                "vision": deepseek_model_supports_vision(account, model, &official_models),
-            })
-        })
-        .collect::<Vec<_>>();
-    serde_json::json!({
-        "selectedModel": resolve_deepseek_startup_model(account),
-        "models": payload_models,
-        "reasoningLevels": crate::modules::codex_protocol::DEEPSEEK_REASONING_EFFORTS,
-        "defaultReasoningEffort": crate::modules::codex_protocol::DEEPSEEK_DEFAULT_REASONING_EFFORT,
-        "shells": crate::modules::codex_local_access::legacy_deepseek_model_aliases(&selected),
-    })
-}
-
-pub(crate) fn provider_audio_input(account: &CodexAccount, upstream: &str) -> Option<bool> {
-    if !account.is_api_key_auth() || !account_wire_api_is_responses(account)
-        || is_grok_upstream_provider(account) || is_chatgpt_plan_account(account)
-        || is_deepseek_account(account) || crate::modules::codex_remote_service::is_known_account(account)
-    {
-        return None;
-    }
-    account.api_model_audio_support.get(&upstream.trim().to_lowercase()).copied()
-}
-
-/// CDP 注入用的模型清单（通用版）。
-///
-/// 官方 DeepSeek 沿用官方模板；其它供应商按上游真实模型 ID 注入，逐模型识图取
-/// 「用户显式配置 → 供应商默认」，不做壳位改名。
-pub(crate) fn provider_injection_model_payload(account: &CodexAccount) -> serde_json::Value {
-    if is_deepseek_account(account) {
-        return deepseek_injection_model_payload(account);
-    }
-    let selected = normalize_api_model_catalog(account.api_model_catalog.clone());
-    let payload_models = selected
-        .iter()
-        .map(|model| {
-            let key = model.trim().to_lowercase();
-            let vision = account
-                .api_model_vision_support
-                .get(&key)
-                .copied()
-                .unwrap_or_else(|| {
-                    // 未设置逐模型值时，采用账号级开关或 models.json 声明的图片输入能力。
-                    account.api_supports_vision || model_defaults_to_vision_input(model)
-                });
-            serde_json::json!({
-                "id": model,
-                "name": model,
-                "vision": vision,
-                "audio": provider_audio_input(account, model),
-            })
-        })
-        .collect::<Vec<_>>();
-    let startup_model = account
-        .api_startup_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .or_else(|| selected.first().cloned())
-        .unwrap_or_default();
-    serde_json::json!({
-        "selectedModel": startup_model,
-        "models": payload_models,
-        "shells": serde_json::Map::<String, serde_json::Value>::new(),
-    })
 }
 
 /// 目录排序：默认模型在前，其次 Pro、视觉模型，其余按名称升序。
@@ -2488,6 +2314,13 @@ fn find_account_check_record_by_account_id<'a>(
         })
 }
 
+// 仅团队类套餐的非个人工作区要求返回名称，套餐大小写和前后空格不影响判断。
+fn is_team_like_plan(plan: Option<&str>) -> bool {
+    let Some(p) = plan else { return false };
+    let lower = p.trim().to_ascii_lowercase();
+    lower.contains("team") || lower.contains("enterprise") || lower.contains("business")
+}
+
 fn key_looks_like_explicit_workspace_id(key: &str) -> bool {
     key.starts_with("account-")
         || key.starts_with("acct_")
@@ -2625,8 +2458,7 @@ fn parse_account_profile_from_check_response(
             .is_some_and(|value| value.to_ascii_lowercase().contains("personal"));
         let remote_plan = crate::modules::codex_quota::account_check_record_plan_type(selected);
         let effective_plan = remote_plan.as_deref().or(account.plan_type.as_deref());
-        let requires_workspace_name =
-            !is_personal_structure && crate::modules::codex_wakeup::is_team_like_plan(effective_plan);
+        let requires_workspace_name = !is_personal_structure && is_team_like_plan(effective_plan);
         if requires_workspace_name {
             return Err("官方账号检查响应缺少 Team/Business 工作区名称".to_string());
         }

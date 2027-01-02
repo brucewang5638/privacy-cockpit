@@ -156,7 +156,7 @@ fn windows_updater_target_for_bundle(
 #[cfg(any(target_os = "linux", test))]
 mod deb;
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn format_command_output(output: &std::process::Output) -> String {
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();

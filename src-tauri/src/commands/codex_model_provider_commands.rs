@@ -35,11 +35,6 @@ const CODEX_MODEL_PROVIDERS_FILE: &str = "codex_model_providers.json";
 const CODEX_MODEL_PROVIDER_TEST_TIMEOUT_SECS: u64 = 20;
 
 #[tauri::command]
-pub async fn load_codex_account_groups() -> Result<String, String> {
-    crate::commands::account::load_platform_account_groups("codex".to_string()).await
-}
-
-#[tauri::command]
 pub async fn save_codex_account_groups(data: String, expected_revision: Option<u64>) -> Result<u64, String> {
     crate::commands::account::save_platform_account_groups("codex".to_string(), data, expected_revision).await
 }
@@ -338,7 +333,7 @@ fn emit_model_provider_chat_test_progress(
 }
 
 const RESPONSES_NATIVE_CHAT_TEST_MODEL_PRIORITY: &[&str] = &[
-    crate::modules::codex_wakeup::DEFAULT_WAKEUP_MODEL,
+    "gpt-5",
     crate::modules::codex_model_catalog::GPT_6_2_SOL_MODEL_ID,
     crate::modules::codex_model_catalog::GPT_6_2_ASTRA_MODEL_ID,
     "gpt-6.1-sol",
@@ -1578,7 +1573,7 @@ pub async fn codex_model_provider_chat_test_batch(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .unwrap_or(codex_wakeup::DEFAULT_PROMPT)
+        .unwrap_or("hi")
         .to_string();
     let model = model
         .as_deref()
@@ -1963,16 +1958,6 @@ async fn query_deepseek_model_provider_balance(
 ) -> Result<CodexModelProviderUsageSummary, String> {
     let (body, latency_ms) = fetch_model_provider_balance_body(client, url, key).await?;
     Ok(summarize_deepseek_balance(&body, latency_ms))
-}
-
-/// 查询 DeepSeek 账号余额快照（供 Codex 客户端底部余额注入使用）。
-pub(crate) async fn query_deepseek_balance_snapshot(
-    client: &reqwest::Client,
-    url: &str,
-    key: &str,
-) -> Result<DeepSeekBalanceSnapshot, String> {
-    let (body, _) = fetch_model_provider_balance_body(client, url, key).await?;
-    Ok(deepseek_balance_snapshot_from_body(&body))
 }
 
 async fn query_token_plan_model_provider_usage(

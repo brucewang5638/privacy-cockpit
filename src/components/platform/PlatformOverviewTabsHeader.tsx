@@ -26,10 +26,10 @@ import {
   findGroupByPlatform,
   resolveGroupChildName,
   usePlatformLayoutStore,
-} from '../../stores/usePlatformLayoutStore';
+} from '../../stores/shell/usePlatformLayoutStore';
 import { getPlatformLabel } from '../../utils/platformMeta';
 import { PlatformGroupSwitcher } from './PlatformGroupSwitcher';
-import { useRemoteConfigStore } from '../../stores/useRemoteConfigStore';
+import { useRemoteConfigStore } from '../../stores/shell/useRemoteConfigStore';
 
 export type PlatformOverviewTab =
   | 'overview'

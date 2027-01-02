@@ -4,7 +4,7 @@ use super::macos as platform;
 #[cfg(target_os = "windows")]
 use super::windows as platform;
 use super::{settings, DiscoveredTarget, Outcome, SshTarget, SwitchResult, SyncConfig};
-use crate::modules::{account, antigravity_credential, codex_ssh};
+use crate::modules::{account, antigravity_credential, ssh_shell};
 use futures::stream::{self, StreamExt};
 use serde::Deserialize;
 use serde_json::Value;
@@ -72,7 +72,7 @@ impl RemoteHelper {
         let mut child = command
             .arg(format!(
                 "python3 -I -c {} {mode}",
-                codex_ssh::shell_single_quote(REMOTE_HELPER)
+                ssh_shell::shell_single_quote(REMOTE_HELPER)
             ))
             .kill_on_drop(true)
             .stdin(Stdio::piped())

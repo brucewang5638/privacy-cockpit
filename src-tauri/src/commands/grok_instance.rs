@@ -39,17 +39,6 @@ fn is_grok_reauth_prepare_error(error: &str) -> bool {
         || normalized.contains("reauth")
 }
 
-fn is_grok_cli_missing_error(error: &str) -> bool {
-    let normalized = error.to_ascii_lowercase();
-    normalized.contains("未检测到 grok cli")
-        || normalized.contains("grok cli 路径不存在")
-        || normalized.contains("请先通过官方安装脚本安装")
-        || (normalized.contains("grok cli")
-            && (normalized.contains("不存在")
-                || normalized.contains("not found")
-                || normalized.contains("未检测")))
-}
-
 struct GrokLaunchContext {
     user_data_dir: String,
     working_dir: Option<String>,
@@ -426,71 +415,6 @@ fn read_instance_list() -> Result<Vec<InstanceProfileView>, String> {
         .collect();
     views.push(default_view()?);
     Ok(views)
-}
-
-#[tauri::command]
-pub async fn grok_create_instance(
-    name: String,
-    user_data_dir: String,
-    working_dir: Option<String>,
-    extra_args: Option<String>,
-    bind_account_id: Option<String>,
-    copy_source_instance_id: Option<String>,
-    init_mode: Option<String>,
-) -> Result<InstanceProfileView, String> {
-    let profile = grok_instance::create_instance(grok_instance::CreateInstanceParams {
-        name,
-        user_data_dir,
-        working_dir,
-        extra_args: extra_args.unwrap_or_default(),
-        bind_account_id,
-        copy_source_instance_id,
-        init_mode,
-    })?;
-    Ok(profile_view(profile))
-}
-
-#[tauri::command]
-pub async fn grok_update_instance(
-    instance_id: String,
-    name: Option<String>,
-    working_dir: Option<String>,
-    extra_args: Option<String>,
-    bind_account_id: Option<Option<String>>,
-    follow_local_account: Option<bool>,
-) -> Result<InstanceProfileView, String> {
-    let should_sync_account = bind_account_id.is_some() || follow_local_account.is_some();
-    if instance_id == DEFAULT_INSTANCE_ID {
-        grok_instance::update_default_settings(
-            bind_account_id,
-            working_dir,
-            extra_args,
-            follow_local_account,
-        )?;
-        if should_sync_account {
-            let _ = prepare_bound_account(DEFAULT_INSTANCE_ID, None).await?;
-        }
-        return default_view();
-    }
-    let profile = grok_instance::update_instance(grok_instance::UpdateInstanceParams {
-        instance_id,
-        name,
-        working_dir,
-        extra_args,
-        bind_account_id,
-    })?;
-    if should_sync_account {
-        let _ = prepare_bound_account(&profile.id, None).await?;
-    }
-    Ok(profile_view(profile))
-}
-
-#[tauri::command]
-pub async fn grok_delete_instance(instance_id: String) -> Result<(), String> {
-    if instance_id == DEFAULT_INSTANCE_ID {
-        return Err("默认 Grok 实例不可删除".to_string());
-    }
-    grok_instance::delete_instance(&instance_id)
 }
 
 #[tauri::command]

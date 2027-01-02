@@ -11,14 +11,11 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use chrono::Utc;
-use uuid::Uuid;
 
 use crate::models::{DefaultInstanceSettings, InstanceProfile, InstanceStore};
 use crate::modules;
 use crate::modules::instance::InstanceDefaults;
 use crate::modules::instance_store;
-
-pub use crate::modules::instance_store::{CreateInstanceParams, UpdateInstanceParams};
 
 static MINIMAX_CODE_INSTANCE_STORE_LOCK: std::sync::LazyLock<Mutex<()>> =
     std::sync::LazyLock::new(|| Mutex::new(()));
@@ -127,23 +124,6 @@ pub fn get_default_instances_root_dir() -> Result<PathBuf, String> {
     crate::modules::data_paths::managed_instances_root_dir("minimax_code")
 }
 
-/// 校验用户提供的实例 data root 是否可用。
-///
-/// - 空路径 → 拒绝；
-/// - 路径已存在但不是目录 → 拒绝；
-/// - 路径已存在且非空 → 仅在显式 `init_mode = existingdir` 时接受（由调用方判断）。
-fn validate_instance_data_dir(user_data_dir: &str) -> Result<PathBuf, String> {
-    let raw = user_data_dir.trim();
-    if raw.is_empty() {
-        return Err("实例目录不能为空".to_string());
-    }
-    let path = PathBuf::from(raw);
-    if path.exists() && !path.is_dir() {
-        return Err("所选路径不是目录".to_string());
-    }
-    Ok(path)
-}
-
 pub fn get_instance_defaults() -> Result<InstanceDefaults, String> {
     let root_dir = get_default_instances_root_dir()?;
     let default_user_data_dir = get_default_minimax_code_user_data_dir()?;
@@ -151,180 +131,6 @@ pub fn get_instance_defaults() -> Result<InstanceDefaults, String> {
         root_dir: root_dir.to_string_lossy().to_string(),
         default_user_data_dir: default_user_data_dir.to_string_lossy().to_string(),
     })
-}
-
-pub fn create_instance(params: CreateInstanceParams) -> Result<InstanceProfile, String> {
-    let directory_preexisted = std::path::Path::new(params.user_data_dir.trim()).exists();
-    let creation_mode = params.init_mode.clone().unwrap_or_else(|| "copy".to_string());
-    let _creation_guard = crate::modules::instance_storage_cleanup::protect_instance_creation()?;
-    let _lock = MINIMAX_CODE_INSTANCE_STORE_LOCK
-        .lock()
-        .map_err(|_| "无法获取实例锁")?;
-    let mut store = load_instance_store()?;
-
-    let name = instance_store::normalize_name(&params.name)?;
-    let user_data_dir = params.user_data_dir.trim().to_string();
-    if user_data_dir.is_empty() {
-        return Err("实例目录不能为空".to_string());
-    }
-
-    instance_store::ensure_unique(&store, &name, &user_data_dir, None)?;
-
-    let init_mode = params
-        .init_mode
-        .as_deref()
-        .unwrap_or("copy")
-        .to_ascii_lowercase();
-    let create_empty = init_mode == "empty";
-    let use_existing_dir = init_mode == "existingdir" || init_mode == "existing_dir";
-    let user_dir_path = validate_instance_data_dir(&user_data_dir)?;
-
-    if use_existing_dir {
-        if !user_dir_path.exists() {
-            let resolved = instance_store::display_path(&user_dir_path);
-            return Err(format!("所选目录不存在：{}", resolved));
-        }
-    } else if create_empty {
-        // 空白实例：只保证 data root 存在。登录态在首次启动时注入。
-        if user_dir_path.exists() {
-            let mut has_entries = false;
-            if let Ok(mut iter) = fs::read_dir(&user_dir_path) {
-                if iter.next().is_some() {
-                    has_entries = true;
-                }
-            }
-            if has_entries {
-                let resolved_path = instance_store::display_path(&user_dir_path);
-                return Err(format!("空白实例需要目标目录为空：{}", resolved_path));
-            }
-        }
-        fs::create_dir_all(&user_dir_path)
-            .map_err(|e| format!("创建实例目录失败：{}", e))?;
-    } else {
-        // 复制默认 data root（`~/.minimax`）到实例目录，
-        // 这样实例自带一份 auth/config/session，多开后互不干扰。
-        let source_dir = match params.copy_source_instance_id.as_deref() {
-            Some("__default__") | None => get_default_minimax_code_data_dir()?,
-            Some(source_id) => {
-                let source_instance = store
-                    .instances
-                    .iter()
-                    .find(|item| item.id == source_id)
-                    .ok_or("复制来源实例不存在")?;
-                PathBuf::from(source_instance.user_data_dir.trim())
-            }
-        };
-
-        if user_dir_path.exists() {
-            let mut has_entries = false;
-            if let Ok(mut iter) = fs::read_dir(&user_dir_path) {
-                if iter.next().is_some() {
-                    has_entries = true;
-                }
-            }
-            if has_entries {
-                let resolved_path = instance_store::display_path(&user_dir_path);
-                modules::logger::log_info(&format!(
-                    "[MiniMax Code Instance] 复制来源实例需要空目录，但目标已存在：{}",
-                    resolved_path
-                ));
-                return Err(format!("复制来源实例需要目标目录为空：{}", resolved_path));
-            }
-        }
-
-        if !source_dir.exists() {
-            return Err("未找到复制来源目录，请先确保来源实例已初始化".to_string());
-        }
-
-        instance_store::copy_dir_recursive(&source_dir, &user_dir_path)?;
-    }
-
-    let instance = InstanceProfile {
-        id: Uuid::new_v4().to_string(),
-        name,
-        user_data_dir,
-        working_dir: params.working_dir,
-        extra_args: params.extra_args.trim().to_string(),
-        bind_account_id: params.bind_account_id,
-        model_routing: None,
-        launch_mode: crate::models::InstanceLaunchMode::App,
-        app_speed: crate::models::codex::CodexAppSpeed::Standard,
-        created_at: Utc::now().timestamp_millis(),
-        last_launched_at: None,
-        last_pid: None,
-    };
-
-    crate::modules::instance_directory_ownership::record_creation(
-        std::path::Path::new(&instance.user_data_dir),
-        &instance.id,
-        &creation_mode,
-        directory_preexisted,
-    )?;
-    store.instances.push(instance.clone());
-    save_instance_store(&store)?;
-    Ok(instance)
-}
-
-pub fn update_instance(params: UpdateInstanceParams) -> Result<InstanceProfile, String> {
-    let _lock = MINIMAX_CODE_INSTANCE_STORE_LOCK
-        .lock()
-        .map_err(|_| "无法获取实例锁")?;
-    let mut store = load_instance_store()?;
-    let index = store
-        .instances
-        .iter()
-        .position(|instance| instance.id == params.instance_id)
-        .ok_or("实例不存在")?;
-
-    let current_id = store.instances[index].id.clone();
-    let current_dir = store.instances[index].user_data_dir.clone();
-    let next_name = params
-        .name
-        .as_ref()
-        .map(|name| instance_store::normalize_name(name))
-        .transpose()?;
-
-    if let Some(ref normalized) = next_name {
-        instance_store::ensure_unique(&store, normalized, &current_dir, Some(&current_id))?;
-    }
-
-    let instance = &mut store.instances[index];
-    if let Some(normalized) = next_name {
-        instance.name = normalized;
-    }
-    if let Some(ref extra_args) = params.extra_args {
-        instance.extra_args = extra_args.trim().to_string();
-    }
-    if let Some(bind) = params.bind_account_id.clone() {
-        instance.bind_account_id = bind;
-    }
-
-    let updated = instance.clone();
-    save_instance_store(&store)?;
-    Ok(updated)
-}
-
-pub fn delete_instance(instance_id: &str) -> Result<(), String> {
-    let _creation_guard = crate::modules::instance_storage_cleanup::protect_instance_creation()?;
-    let _lock = MINIMAX_CODE_INSTANCE_STORE_LOCK
-        .lock()
-        .map_err(|_| "无法获取实例锁")?;
-    let mut store = load_instance_store()?;
-    let index = store
-        .instances
-        .iter()
-        .position(|instance| instance.id == instance_id)
-        .ok_or("实例不存在")?;
-    let user_data_dir = store.instances[index].user_data_dir.clone();
-
-    if !user_data_dir.trim().is_empty() {
-        let dir_path = PathBuf::from(&user_data_dir);
-        modules::instance::delete_instance_directory(&dir_path)?;
-    }
-
-    store.instances.remove(index);
-    save_instance_store(&store)?;
-    Ok(())
 }
 
 pub fn update_instance_after_start(instance_id: &str, pid: u32) -> Result<InstanceProfile, String> {
@@ -645,61 +451,4 @@ fn read_scope_from_single_auth_file(auth_file: &std::path::Path) -> Option<Minim
         build_env: build_env.to_string(),
         region: region.to_string(),
     })
-}
-
-/// 在 data root 下查找 `auth.json`。
-///
-/// 优先返回 buildEnv/region 与目标一致的命名空间，避免任意 DFS 命中到旧版本/其它环境的目录。
-fn find_auth_file_under(data_dir: &std::path::Path) -> Option<PathBuf> {
-    find_auth_file_under_with_scope(data_dir, None)
-}
-
-fn find_auth_file_under_with_scope(
-    data_dir: &std::path::Path,
-    preferred: Option<&MinimaxCodeAuthScope>,
-) -> Option<PathBuf> {
-    let auth_root = data_dir.join("auth");
-    let mut stack = vec![auth_root];
-    let mut fallback: Option<PathBuf> = None;
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            if path.file_name().and_then(|name| name.to_str()) != Some("auth.json") {
-                continue;
-            }
-            if let Some(scope) = preferred {
-                if namespace_matches_scope(&path, scope) {
-                    return Some(path);
-                }
-                if fallback.is_none() {
-                    fallback = Some(path);
-                }
-                continue;
-            }
-            return Some(path);
-        }
-    }
-    fallback
-}
-
-/// 判断 `auth.json` 所在命名空间是否与目标 buildEnv/region 匹配。
-fn namespace_matches_scope(auth_file: &std::path::Path, scope: &MinimaxCodeAuthScope) -> bool {
-    let Some(namespace) = auth_file.parent() else {
-        return false;
-    };
-    let Some(region_dir) = namespace.parent() else {
-        return false;
-    };
-    let Some(env_dir) = region_dir.parent() else {
-        return false;
-    };
-    env_dir.file_name().and_then(|name| name.to_str()) == Some(scope.build_env.as_str())
-        && region_dir.file_name().and_then(|name| name.to_str()) == Some(scope.region.as_str())
 }

@@ -57,12 +57,7 @@ pub struct CodexSessionRecord {
     pub location_count: usize,
     pub locations: Vec<CodexSessionLocation>,
     /// conversation | external | subagent — vertical slice of #1510
-    #[serde(default = "default_session_kind")]
     pub session_kind: String,
-}
-
-fn default_session_kind() -> String {
-    "conversation".to_string()
 }
 
 /// Classify session for UI filters (conversation / external / subagent).
@@ -2624,13 +2619,6 @@ fn parse_session_index_updated_at_seconds(entry: &JsonValue) -> Option<i64> {
     .iter()
     .filter_map(|key| entry.get(*key))
     .find_map(parse_json_timestamp_seconds)
-}
-
-fn resolve_thread_snapshot_updated_at_seconds(
-    session_index_entry: Option<&JsonValue>,
-    rollout_path: &Path,
-) -> Option<i64> {
-    resolve_listing_time(session_index_entry, rollout_path, rollout_file_activity_seconds(rollout_path))
 }
 
 fn resolve_listing_time(

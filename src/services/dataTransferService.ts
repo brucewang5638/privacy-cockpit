@@ -15,6 +15,7 @@ import {
   ACCOUNT_TRANSFER_SCHEMA,
   AccountTransferBundle,
   AccountTransferImportProgress,
+  AccountTransferImportOptions,
   AccountTransferImportResult,
   buildAccountTransferBundle,
   importAllAccountsFromTransferJson,
@@ -46,13 +47,15 @@ import {
   getCodexWakeupCliStatus,
   getCodexWakeupState,
   saveCodexWakeupState,
-  updateCodexWakeupRuntimeConfig,
 } from './codexWakeupService';
-import { CodexWakeupModelPreset, CodexWakeupTask } from '../types/codexWakeup';
+import {
+  exportAntigravityWakeupState, importAntigravityWakeupState,
+  exportCodexWakeupState, importCodexWakeupState,
+  type ExportedAntigravityWakeupState, type ExportedCodexWakeupState,
+} from './wakeupTransfer';
 import {
   loadAntigravityWakeupState,
   WAKEUP_TASKS_UPDATED,
-  type AntigravityWakeupState,
 } from './antigravityWakeupStateService';
 import {
   CURRENT_ACCOUNT_REFRESH_STORAGE_KEY,
@@ -107,7 +110,7 @@ type InstancePlatform = (typeof INSTANCE_PLATFORMS)[number];
 type TransferAccountRecord = Record<string, unknown> & { id: string };
 type AccountLoader = () => Promise<TransferAccountRecord[]>;
 type LegacyFormat = 'data_bundle' | 'account_bundle' | 'legacy_account_json';
-type DataTransferWarningCode = 'accounts_section_missing' | 'config_section_missing';
+type DataTransferWarningCode = 'accounts_section_missing' | 'config_section_missing' | 'cli_paths_kept_local';
 
 async function listClaudeManagerTransferAccounts(): Promise<TransferAccountRecord[]> {
   const accounts = await claudeService.listClaudeAccounts();
@@ -187,28 +190,6 @@ interface ExportedDefaultInstanceSettings {
 interface ExportedInstanceStore {
   defaultSettings: ExportedDefaultInstanceSettings;
   instances: ExportedInstanceProfile[];
-}
-
-type GenericRecord = Record<string, unknown>;
-type WakeupTaskRecord = GenericRecord & { enabled?: boolean; schedule?: GenericRecord };
-
-interface ExportedAntigravityWakeupState {
-  enabled: boolean;
-  tasks: WakeupTaskRecord[];
-}
-
-interface ExportedCodexWakeupTask extends Omit<CodexWakeupTask, 'account_ids'> {
-  account_refs: DataTransferAccountRef[];
-}
-
-interface ExportedCodexWakeupState {
-  enabled: boolean;
-  tasks: ExportedCodexWakeupTask[];
-  model_presets: CodexWakeupModelPreset[];
-  runtime: {
-    codex_cli_path?: string;
-    node_path?: string;
-  };
 }
 
 interface ExportedAccountGroup extends Omit<AccountGroup, 'accountIds'> {
@@ -299,6 +280,7 @@ export interface DataTransferImportResult {
 }
 
 export interface DataTransferImportOptions extends DataTransferSelection {
+  onRestoredIds?: AccountTransferImportOptions['onRestoredIds'];
   onAccountProgress?: (progress: AccountTransferImportProgress) => void;
 }
 
@@ -906,131 +888,6 @@ function importInstanceStore(
   };
 }
 
-function exportAntigravityWakeupState(
-  rawState: AntigravityWakeupState,
-  registry: AccountRegistry,
-): ExportedAntigravityWakeupState {
-  return {
-    enabled: rawState.enabled,
-    tasks: rawState.tasks.map(({ executionMode, confirmTimeoutMinutes, ...task }) => {
-      const rawSchedule: GenericRecord = { ...task.schedule };
-      const nextTask: WakeupTaskRecord = {
-        ...task,
-        schedule: rawSchedule,
-        execution_mode: executionMode ?? task.execution_mode,
-        confirm_timeout_minutes: confirmTimeoutMinutes ?? task.confirm_timeout_minutes,
-      };
-      const refs = mapAccountIdsToRefs(
-        'antigravity',
-        Array.isArray(rawSchedule.selectedAccounts)
-          ? (rawSchedule.selectedAccounts as string[])
-          : undefined,
-        registry,
-      );
-      delete rawSchedule.selectedAccounts;
-      rawSchedule.selectedAccountRefs = refs;
-      nextTask.schedule = rawSchedule;
-      return nextTask;
-    }),
-  };
-}
-
-function importAntigravityWakeupState(
-  state: ExportedAntigravityWakeupState,
-  registry: AccountRegistry,
-): { state: ExportedAntigravityWakeupState; unresolved: number; disabledTasks: number } {
-  let unresolved = 0;
-  let disabledTasks = 0;
-
-  const tasks = state.tasks.map((task) => {
-    const nextTask: WakeupTaskRecord = { ...task };
-    const rawSchedule = isRecord(task.schedule) ? { ...task.schedule } : {};
-    const resolved = resolveAccountRefsToIds(
-      Array.isArray(rawSchedule.selectedAccountRefs)
-        ? (rawSchedule.selectedAccountRefs as DataTransferAccountRef[])
-        : undefined,
-      registry,
-    );
-    unresolved += resolved.unresolved;
-    delete rawSchedule.selectedAccountRefs;
-    rawSchedule.selectedAccounts = resolved.ids;
-    nextTask.schedule = rawSchedule;
-    if (resolved.ids.length === 0 && normalizeBoolean(task.enabled) === true) {
-      nextTask.enabled = false;
-      disabledTasks += 1;
-    }
-    return nextTask;
-  });
-
-  return {
-    state: {
-      enabled: state.enabled,
-      tasks,
-    },
-    unresolved,
-    disabledTasks,
-  };
-}
-
-function exportCodexWakeupState(
-  state: Awaited<ReturnType<typeof getCodexWakeupState>>,
-  registry: AccountRegistry,
-  runtime: { codex_cli_path?: string; node_path?: string },
-): ExportedCodexWakeupState {
-  return {
-    enabled: state.enabled,
-    model_presets: state.model_presets,
-    runtime,
-    tasks: state.tasks.map((task) => ({
-      ...task,
-      account_refs: mapAccountIdsToRefs('codex', task.account_ids, registry),
-    })),
-  };
-}
-
-function importCodexWakeupState(
-  state: ExportedCodexWakeupState,
-  registry: AccountRegistry,
-): {
-  state: {
-    enabled: boolean;
-    tasks: CodexWakeupTask[];
-    model_presets: CodexWakeupModelPreset[];
-    runtime: { codex_cli_path?: string; node_path?: string };
-  };
-  unresolved: number;
-  disabledTasks: number;
-} {
-  let unresolved = 0;
-  let disabledTasks = 0;
-
-  const tasks = state.tasks.map((task) => {
-    const resolved = resolveAccountRefsToIds(task.account_refs, registry);
-    unresolved += resolved.unresolved;
-    const restoredTask: CodexWakeupTask = {
-      ...task,
-      account_ids: resolved.ids,
-    };
-    delete (restoredTask as unknown as Record<string, unknown>).account_refs;
-    if (resolved.ids.length === 0 && !restoredTask.use_api_service_pool && restoredTask.enabled) {
-      restoredTask.enabled = false;
-      disabledTasks += 1;
-    }
-    return restoredTask;
-  });
-
-  return {
-    state: {
-      enabled: state.enabled,
-      tasks,
-      model_presets: state.model_presets,
-      runtime: state.runtime ?? {},
-    },
-    unresolved,
-    disabledTasks,
-  };
-}
-
 async function exportMfaRecords(read: typeof readSavedMfaRecordsForBackup) {
   try {
     return await read();
@@ -1113,10 +970,10 @@ async function exportConfigBundle(registry: AccountRegistry): Promise<DataTransf
     instance_stores: Object.fromEntries(instanceStoreEntries) as Partial<
       Record<InstancePlatform, ExportedInstanceStore>
     >,
-    antigravity_wakeup: exportAntigravityWakeupState(antigravityWakeupState, registry),
+    antigravity_wakeup: exportAntigravityWakeupState(antigravityWakeupState, (platform, ids) => mapAccountIdsToRefs(platform, ids, registry)),
     codex_wakeup: exportCodexWakeupState(
       codexWakeupState,
-      registry,
+      (platform, ids) => mapAccountIdsToRefs(platform, ids, registry),
       {
         codex_cli_path: normalizeString(codexWakeupCliStatus.configured_codex_cli_path) ?? undefined,
         node_path: normalizeString(codexWakeupCliStatus.configured_node_path) ?? undefined,
@@ -1194,7 +1051,7 @@ function validateMfaBackupRecords(value: unknown, errorCode: string) {
   return records;
 }
 
-async function importConfigBundle(bundle: DataTransferConfigBundle): Promise<DataTransferConfigImportResult> {
+async function importConfigBundle(bundle: DataTransferConfigBundle, warnings: DataTransferWarningCode[]): Promise<DataTransferConfigImportResult> {
   // Validate before any writes. Older bundles intentionally retain the current layout.
   const platformLayout = bundle.platform_layout_config === undefined ? undefined
     : validateImportedPlatformLayout(bundle.platform_layout_config);
@@ -1282,16 +1139,16 @@ async function importConfigBundle(bundle: DataTransferConfigBundle): Promise<Dat
     });
   }
 
-  const antigravityWakeupImport = importAntigravityWakeupState(bundle.antigravity_wakeup, registry);
+  const antigravityWakeupImport = importAntigravityWakeupState(bundle.antigravity_wakeup, refs => resolveAccountRefsToIds(refs, registry));
   unresolvedAccountRefs += antigravityWakeupImport.unresolved;
   disabledTaskCount += antigravityWakeupImport.disabledTasks;
   await invoke('wakeup_sync_state', {
     enabled: antigravityWakeupImport.state.enabled,
     tasks: antigravityWakeupImport.state.tasks,
-    runStartupTasks: false,
+    expectedRulesRevision: (await loadAntigravityWakeupState()).rulesRevision,
   });
 
-  const codexWakeupImport = importCodexWakeupState(bundle.codex_wakeup, registry);
+  const codexWakeupImport = importCodexWakeupState(bundle.codex_wakeup, refs => resolveAccountRefsToIds(refs, registry));
   unresolvedAccountRefs += codexWakeupImport.unresolved;
   disabledTaskCount += codexWakeupImport.disabledTasks;
   await saveCodexWakeupState(
@@ -1299,10 +1156,7 @@ async function importConfigBundle(bundle: DataTransferConfigBundle): Promise<Dat
     codexWakeupImport.state.tasks,
     codexWakeupImport.state.model_presets,
   );
-  await updateCodexWakeupRuntimeConfig(
-    normalizeString(codexWakeupImport.state.runtime.codex_cli_path) ?? undefined,
-    normalizeString(codexWakeupImport.state.runtime.node_path) ?? undefined,
-  );
+  if (codexWakeupImport.hasLocalPaths) warnings.push('cli_paths_kept_local');
 
   if (verificationRecords !== undefined) await replaceSavedMfaRecords(verificationRecords);
   if (verificationHistory !== undefined) await replaceMfaHistoryRecords(verificationHistory);
@@ -1510,6 +1364,7 @@ export async function importDataTransferJson(
       if (parsed.accounts) {
         accountResult = await importAllAccountsFromTransferJson(JSON.stringify(parsed.accounts), {
           onProgress: options.onAccountProgress,
+          onRestoredIds: options.onRestoredIds,
         });
       } else {
         warnings.push('accounts_section_missing');
@@ -1518,7 +1373,7 @@ export async function importDataTransferJson(
 
     if (options.includeConfig) {
       if (parsed.config) {
-        configResult = await importConfigBundle(parsed.config);
+        configResult = await importConfigBundle(parsed.config, warnings);
       } else {
         warnings.push('config_section_missing');
       }

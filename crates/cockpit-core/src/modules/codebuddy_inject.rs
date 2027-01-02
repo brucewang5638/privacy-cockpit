@@ -138,10 +138,10 @@ pub fn inject_vscode_ext(
     })
 }
 
-/// 注入到所有装了 CodeBuddy 插件的 JetBrains IDE。
-pub fn inject_jetbrains(account_id: &str) -> Result<InjectOutcome, String> {
+/// 只更新本次确认的 JetBrains IDE。
+pub fn inject_jetbrains(account_id: &str, config_dir: &str) -> Result<InjectOutcome, String> {
     let account = load_account(account_id)?;
-    let (count, written) = crate::modules::jetbrains_inject::inject_to_all_installed(account_id)?;
+    let (count, written) = crate::modules::jetbrains_inject::inject_to_selected(account_id, config_dir)?;
 
     tracing_log_info(&format!(
         "[CodeBuddy Inject] JetBrains 完成: account_id={}, count={}",

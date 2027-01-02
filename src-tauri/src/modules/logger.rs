@@ -133,15 +133,7 @@ pub fn resolve_managed_log_file<'a>(
         .ok_or_else(|| "未找到可用日志文件".to_string())
 }
 
-pub fn get_latest_app_log_file() -> Result<PathBuf, String> {
-    list_log_files_by_name(|name| is_log_file_with_prefix(name, APP_LOG_FILE_PREFIX))?
-        .into_iter()
-        .next()
-        .ok_or_else(|| "未找到可用日志文件".to_string())
-}
-
-#[path = "../../../crates/cockpit-core/src/modules/log_tail.rs"]
-mod log_tail;
+use cockpit_core::modules::logger::log_tail;
 pub use log_tail::read_log_tail_lines;
 
 fn cleanup_expired_logs(log_dir: &Path) {
@@ -343,18 +335,6 @@ pub fn log_error(message: &str) {
     error!("{}", sanitize_message(message));
 }
 
-pub fn log_codex_api_info(message: &str) {
-    info!(target: CODEX_API_LOG_TARGET, "{}", sanitize_message(message));
-}
-
-pub fn log_codex_api_warn(message: &str) {
-    warn!(target: CODEX_API_LOG_TARGET, "{}", sanitize_message(message));
-}
-
-pub fn log_codex_api_error(message: &str) {
-    error!(target: CODEX_API_LOG_TARGET, "{}", sanitize_message(message));
-}
-
 /// Codex 授权诊断日志。只接受已经去除 bearer 凭据的诊断摘要，禁止写入原始 token。
 pub fn log_codex_auth_diagnostic(message: &str) {
     if !crate::modules::account::is_dev_profile() {
@@ -379,8 +359,7 @@ fn is_cdp_diagnostic_message(message: &str) -> bool {
     message.starts_with("[Codex Auth CDP]") || message.starts_with("[Codex Auth Network]")
 }
 
-#[path = "../../../crates/cockpit-core/src/modules/log_credentials.rs"]
-mod log_credentials;
+use cockpit_core::modules::logger::log_credentials;
 
 fn sanitize_message(message: &str) -> String {
     let safe = log_credentials::redact(message);

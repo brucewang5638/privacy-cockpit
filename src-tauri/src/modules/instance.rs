@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::models::{Account, DefaultInstanceSettings, InstanceProfile, InstanceStore};
+use crate::models::{DefaultInstanceSettings, InstanceProfile, InstanceStore};
 use crate::modules;
 use crate::modules::antigravity_paths::profile_state_db;
 use crate::modules::instance_store;
@@ -101,10 +101,6 @@ pub fn get_default_user_data_dir() -> Result<PathBuf, String> {
     modules::antigravity_paths::default_user_data_dir()
 }
 
-pub fn get_all_antigravity_user_data_dirs() -> Vec<PathBuf> {
-    modules::antigravity_paths::all_antigravity_user_data_dirs()
-}
-
 pub fn get_default_instances_root_dir() -> Result<PathBuf, String> {
     modules::antigravity_paths::managed_instances_root_dir()
 }
@@ -143,6 +139,7 @@ pub fn is_profile_initialized(profile_dir: &Path) -> bool {
     false
 }
 
+#[cfg(test)]
 fn ensure_profile_global_storage(profile_dir: &Path) -> Result<PathBuf, String> {
     let global_storage = profile_dir.join("User").join("globalStorage");
     if !global_storage.exists() {
@@ -152,6 +149,7 @@ fn ensure_profile_global_storage(profile_dir: &Path) -> Result<PathBuf, String> 
     Ok(global_storage)
 }
 
+#[cfg(test)]
 pub(crate) const IDE_INITIALIZATION_REQUIRED: &str = "ANTIGRAVITY_IDE_INITIALIZATION_REQUIRED";
 
 fn ide_state_db_ready(profile_dir: &Path) -> Result<Option<bool>, String> {
@@ -186,17 +184,7 @@ pub(crate) fn ide_profile_needs_initialization(
     }
 }
 
-pub(crate) fn require_ide_switch_database(
-    profile_dir: &Path,
-    copy_source: Option<&Path>,
-) -> Result<(), String> {
-    if ide_profile_needs_initialization(profile_dir, copy_source)? {
-        Err(IDE_INITIALIZATION_REQUIRED.to_string())
-    } else {
-        Ok(())
-    }
-}
-
+#[cfg(test)]
 fn ensure_state_db_for_injection(profile_dir: &Path) -> Result<PathBuf, String> {
     let db_path = profile_state_db(profile_dir);
     if db_path.exists() {
@@ -229,14 +217,10 @@ fn ensure_state_db_for_injection(profile_dir: &Path) -> Result<PathBuf, String> 
     Ok(db_path)
 }
 
-pub fn inject_account_to_profile(profile_dir: &Path, account_id: &str) -> Result<(), String> {
-    let account = modules::load_account(account_id)?;
-    inject_account_to_profile_with_account(profile_dir, &account)
-}
-
+#[cfg(test)]
 pub fn inject_account_to_profile_with_account(
     profile_dir: &Path,
-    account: &Account,
+    account: &crate::models::Account,
 ) -> Result<(), String> {
     ensure_state_db_for_injection(profile_dir)?;
     modules::db::inject_ide_account_to_profile(profile_dir, account, || Ok(()))

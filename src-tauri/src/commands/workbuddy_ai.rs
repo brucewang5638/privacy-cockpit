@@ -294,17 +294,6 @@ pub async fn get_workbuddy_ai_auto_checkin_config(
 }
 
 #[tauri::command]
-pub async fn migrate_workbuddy_ai_auto_checkin_config(
-    legacy_config: workbuddy_ai_auto_checkin::WorkbuddyAiAutoCheckinConfig,
-) -> Result<workbuddy_ai_auto_checkin::WorkbuddyAiAutoCheckinConfig, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        workbuddy_ai_auto_checkin::migrate_config_if_missing(&legacy_config)
-    })
-    .await
-    .map_err(|error| format!("自动签到配置任务失败: {error}"))?
-}
-
-#[tauri::command]
 pub async fn save_workbuddy_ai_auto_checkin_config(
     config: workbuddy_ai_auto_checkin::WorkbuddyAiAutoCheckinConfig,
 ) -> Result<(), String> {

@@ -68,7 +68,7 @@ test('切号前必须包含全部 5 项核对且不承诺绝对隔离', () => {
     ],
   );
   assert.match(plan.boundaryNote, /不复制项目与对话数据/);
-  assert.match(plan.boundaryNote, /不代表绝对防关联/);
+  assert.match(plan.boundaryNote, /仍可能共用客户端设置/);
   assert.doesNotMatch(plan.boundaryNote, /账号分身|彼此不串号|像在不同电脑/);
   assert.equal(plan.unconfirmedCount, 2);
 });

@@ -151,10 +151,7 @@ fn instances_path() -> Result<PathBuf, String> {
     Ok(data_dir.join(CODEX_INSTANCES_FILE))
 }
 
-pub(crate) fn default_uses_api_service() -> Result<bool, String> {
-    default_uses_api_service_at(&instances_path()?)
-}
-
+#[cfg(test)]
 fn default_uses_api_service_at(path: &Path) -> Result<bool, String> {
     // Following the local account resolves to an ordinary account or None.
     // Only an explicit default binding can select the shared API service.
@@ -275,6 +272,7 @@ pub(crate) fn bind_default_account_for_switch(
 
 /// Persist and verify the API Service binding before returning the expected launch identity.
 /// The caller's pre-activation account snapshot is no longer valid after this switch.
+#[cfg(test)]
 pub(crate) fn bind_default_api_service_for_launch() -> Result<&'static str, String> {
     bind_default_account_for_switch(CODEX_API_SERVICE_BIND_ACCOUNT_ID, None, true, None)?;
     Ok(CODEX_API_SERVICE_BIND_ACCOUNT_ID)
@@ -282,17 +280,8 @@ pub(crate) fn bind_default_api_service_for_launch() -> Result<&'static str, Stri
 
 // The API profile is now on disk. Commit only the instance selected before
 // preflight, preserving unrelated changes to this or other instances.
-pub(crate) fn bind_instance_api_service_for_launch(
-    instance_id: &str,
-    profile: &Path,
-    previous: Option<&str>,
-) -> Result<(), String> {
-    let _lock = CODEX_INSTANCE_STORE_LOCK.lock().map_err(|_| "无法获取实例锁")?;
-    let mut store = load_instance_store()?;
-    set_api_service_binding(&mut store, instance_id, profile, previous)?;
-    save_instance_store(&store)
-}
 
+#[cfg(test)]
 fn set_api_service_binding(
     store: &mut InstanceStore,
     instance_id: &str,
@@ -537,12 +526,6 @@ pub fn get_windows_app_user_data_dir(codex_home: &Path) -> Result<PathBuf, Strin
     let normalized = normalize_windows_codex_home_for_hash(codex_home);
     let digest = format!("{:x}", md5::compute(normalized.as_bytes()));
     Ok(root.join(digest))
-}
-
-#[cfg(target_os = "windows")]
-pub fn delete_windows_app_user_data_dir(codex_home: &Path) -> Result<(), String> {
-    let app_user_data_dir = get_windows_app_user_data_dir(codex_home)?;
-    modules::instance::delete_instance_directory(&app_user_data_dir)
 }
 
 #[cfg(target_os = "macos")]
@@ -1582,26 +1565,6 @@ pub fn disable_model_routing(instance_id: &str) -> Result<bool, String> {
         app_speed: None,
     })?;
     Ok(true)
-}
-
-/// 读取指定实例（或默认实例）当前启用中的混合模型路由配置。
-pub fn load_enabled_model_routing(
-    instance_id: &str,
-) -> Result<CodexInstanceModelRouting, String> {
-    let instance_id = instance_id.trim();
-    if instance_id == CODEX_DEFAULT_INSTANCE_ID {
-        return load_default_settings()?
-            .model_routing
-            .filter(|routing| routing.enabled)
-            .ok_or_else(|| "该实例未启用混合模型路由".to_string());
-    }
-    load_instance_store()?
-        .instances
-        .into_iter()
-        .find(|item| item.id == instance_id)
-        .and_then(|item| item.model_routing)
-        .filter(|routing| routing.enabled)
-        .ok_or_else(|| "该实例未启用混合模型路由".to_string())
 }
 
 /// 指定实例（或默认实例）的 profile 目录。

@@ -75,56 +75,6 @@ fn list_qoder_instances() -> Result<Vec<InstanceProfileView>, String> {
 }
 
 #[tauri::command]
-pub async fn qoder_create_instance(
-    name: String,
-    user_data_dir: String,
-    extra_args: Option<String>,
-    bind_account_id: Option<String>,
-    copy_source_instance_id: Option<String>,
-    init_mode: Option<String>,
-) -> Result<InstanceProfileView, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        create_qoder_instance(
-            name,
-            user_data_dir,
-            extra_args,
-            bind_account_id,
-            copy_source_instance_id,
-            init_mode,
-        )
-    })
-    .await
-    .map_err(|error| format!("QODER_START_WORKER_FAILED: {error}"))?
-}
-
-fn create_qoder_instance(
-    name: String,
-    user_data_dir: String,
-    extra_args: Option<String>,
-    bind_account_id: Option<String>,
-    copy_source_instance_id: Option<String>,
-    init_mode: Option<String>,
-) -> Result<InstanceProfileView, String> {
-    let instance =
-        modules::qoder_instance::create_instance(modules::qoder_instance::CreateInstanceParams {
-            working_dir: None,
-            name,
-            user_data_dir,
-            extra_args: extra_args.unwrap_or_default(),
-            bind_account_id,
-            copy_source_instance_id,
-            init_mode,
-        })?;
-
-    let initialized = is_profile_initialized(&instance.user_data_dir);
-    Ok(InstanceProfileView::from_profile(
-        instance,
-        false,
-        initialized,
-    ))
-}
-
-#[tauri::command]
 pub async fn qoder_update_instance(
     instance_id: String,
     name: Option<String>,
@@ -196,17 +146,6 @@ fn update_qoder_instance(
     let mut view = InstanceProfileView::from_profile(instance, running, initialized);
     view.last_pid = running_pid;
     Ok(view)
-}
-
-#[tauri::command]
-pub async fn qoder_delete_instance(instance_id: String) -> Result<(), String> {
-    let _operation = QODER_LIFECYCLE
-        .try_lock()
-        .map_err(|_| "QODER_INSTANCE_BUSY")?;
-    if instance_id == DEFAULT_INSTANCE_ID {
-        return Err("默认实例不可删除".to_string());
-    }
-    modules::qoder_instance::delete_instance(&instance_id)
 }
 
 #[tauri::command]

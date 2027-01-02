@@ -1,24 +1,23 @@
 //! Per-account, explicitly selected read-only quota summary. Login and renewal stay with agy.
-use super::{load_account, same_oauth_credentials, save_refreshed_account_token};
+use super::same_oauth_credentials;
 use crate::models::{account::AgyQuotaError, Account, QuotaData, TokenData};
 use crate::modules::{
     antigravity_cli_error::CliError,
-    antigravity_cli_quota::{QuotaError, QuotaSnapshot, REGION_REJECTION},
-    antigravity_proxy::{self, LaunchProxy},
-    antigravity_unified_oauth, quota,
+    antigravity_cli_quota::{QuotaError, REGION_REJECTION},
+    quota,
 };
 use serde_json::{json, Value};
 
 const FAILED: &str = "ANTIGRAVITY_DIRECT_QUOTA_FAILED";
 const EMPTY: &str = "ANTIGRAVITY_DIRECT_QUOTA_EMPTY";
-const SUPERSEDED: &str = "ANTIGRAVITY_QUOTA_REFRESH_SUPERSEDED";
+
 const MAX_BYTES: usize = 1024 * 1024;
 const QUOTA_BASE_URLS: [&str; 2] = [
     "https://daily-cloudcode-pa.googleapis.com",
     "https://daily-cloudcode-pa.sandbox.googleapis.com",
 ];
 const SUMMARY_PATH: &str = "/v1internal:retrieveUserQuotaSummary";
-const LOAD_CODE_ASSIST_PATH: &str = "/v1internal:loadCodeAssist";
+
 const ACCOUNT_TRACK_HEADER: &str = "X-Aicode-Account-Track";
 const CONSUMER_ACCOUNT_TRACK: &str = "consumer";
 
@@ -320,26 +319,6 @@ async fn post_json_with_track_retry(
     }
 }
 
-async fn probe_code_assist_with_fallback(
-    client: &reqwest::Client,
-    base_urls: &[&str],
-    token: &TokenData,
-) -> Result<CodeAssistMetadata, AttemptError> {
-    let payload = json!({"metadata": {"ideType": "ANTIGRAVITY"}});
-    let mut last_error = None;
-    for base_url in base_urls {
-        let url = format!("{base_url}{LOAD_CODE_ASSIST_PATH}");
-        match post_json_with_track_retry(client, &url, payload.clone(), token).await {
-            Ok(body) => return Ok(parse_code_assist_metadata(&body)),
-            Err(AttemptError::Terminal(err)) => return Err(AttemptError::Terminal(err)),
-            Err(AttemptError::Retryable(err)) => last_error = Some(err),
-        }
-    }
-    Err(AttemptError::Retryable(
-        last_error.unwrap_or_else(|| error(FAILED)),
-    ))
-}
-
 async fn fetch_summary_with_fallback(
     client: &reqwest::Client,
     base_urls: &[&str],
@@ -378,97 +357,6 @@ fn still_selected(saved: &Account, request: &Account) -> bool {
         && saved.created_at == request.created_at
         && saved.storage_generation == request.storage_generation
         && same_oauth_credentials(&saved.token, &request.token)
-}
-
-pub(super) async fn fetch(
-    account: &mut Account,
-    proxy: &LaunchProxy,
-) -> Result<QuotaSnapshot, AgyQuotaError> {
-    if account.pending_oauth {
-        return Err(QuotaError::AuthRequired.into());
-    }
-    if account.token.access_token.trim().is_empty()
-        || account.token.expiry_timestamp <= chrono::Utc::now().timestamp()
-    {
-        let renewed = antigravity_unified_oauth::refresh_saved_token(&account.token, proxy)
-            .await
-            .map_err(|_| error("ANTIGRAVITY_DIRECT_RENEWAL_FAILED"))?;
-        let before = account.clone();
-        let mut expected = before.clone();
-        expected.token = renewed.clone();
-        let saved =
-            tokio::task::spawn_blocking(move || save_refreshed_account_token(&before, renewed))
-                .await
-                .map_err(|_| error(FAILED))?
-                .map_err(|_| error(FAILED))?;
-        if !still_selected(&saved, &expected) {
-            return Err(error(SUPERSEDED));
-        }
-        *account = saved;
-    }
-    let id = account.id.clone();
-    let client =
-        antigravity_proxy::http_client_for_launch_proxy(proxy, 15).map_err(|_| error(FAILED))?;
-    // Batch refresh may have queued this account before the user switched back to the CLI.
-    let mut saved = tokio::task::spawn_blocking(move || load_account(&id))
-        .await
-        .map_err(|_| error(FAILED))?
-        .map_err(|_| error(FAILED))?;
-    if !still_selected(&saved, account) {
-        return Err(error(SUPERSEDED));
-    }
-    let mut probed_tier: Option<(Option<String>, Option<String>)> = None;
-    if needs_code_assist_probe(&saved) {
-        match probe_code_assist_with_fallback(&client, &QUOTA_BASE_URLS, &saved.token).await {
-            Ok(meta) => {
-                let mut updated_token = saved.token.clone();
-                let mut token_changed = false;
-                if meta.project_id.is_some() && meta.project_id != updated_token.project_id {
-                    updated_token.project_id = meta.project_id.clone();
-                    token_changed = true;
-                }
-                if meta.is_gcp_tos.is_some() && meta.is_gcp_tos != updated_token.is_gcp_tos {
-                    updated_token.is_gcp_tos = meta.is_gcp_tos;
-                    token_changed = true;
-                }
-                if token_changed {
-                    let before = saved.clone();
-                    let mut expected = before.clone();
-                    expected.token = updated_token.clone();
-                    let persisted = tokio::task::spawn_blocking(move || {
-                        save_refreshed_account_token(&before, updated_token)
-                    })
-                    .await
-                    .map_err(|_| error(FAILED))?
-                    .map_err(|_| error(FAILED))?;
-                    if !still_selected(&persisted, &expected) {
-                        return Err(error(SUPERSEDED));
-                    }
-                    *account = persisted.clone();
-                    saved = persisted;
-                }
-                if meta.subscription_tier.is_some() || meta.tier_id.is_some() {
-                    probed_tier = Some((meta.subscription_tier, meta.tier_id));
-                }
-            }
-            Err(AttemptError::Terminal(err)) => return Err(err),
-            Err(AttemptError::Retryable(err)) => {
-                crate::modules::logger::log_warn(&format!(
-                    "Antigravity direct loadCodeAssist probe failed (continuing with cached metadata): account_id={}, reason={}",
-                    saved.id, err.reason
-                ));
-            }
-        }
-    }
-    let mut quota = fetch_summary_with_fallback(&client, &QUOTA_BASE_URLS, &saved.token).await?;
-    if let Some((subscription_tier, tier_id)) = probed_tier {
-        quota.subscription_tier = subscription_tier;
-        quota.tier_id = tier_id;
-    }
-    Ok(QuotaSnapshot {
-        quota,
-        renewed_token: None,
-    })
 }
 
 #[cfg(test)]

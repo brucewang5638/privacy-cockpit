@@ -158,24 +158,12 @@ pub fn legacy_managed_instances_root_dir() -> Result<PathBuf, String> {
     crate::modules::data_paths::managed_instances_root_dir("antigravity-legacy")
 }
 
-pub fn global_storage_dir() -> Result<PathBuf, String> {
-    Ok(default_user_data_dir()?.join("User").join("globalStorage"))
-}
-
 pub fn state_db_path() -> Result<PathBuf, String> {
     Ok(profile_state_db(&default_user_data_dir()?))
 }
 
 pub(super) fn profile_state_db(profile_dir: &Path) -> PathBuf {
     profile_dir.join("User").join("globalStorage").join("state.vscdb")
-}
-
-pub fn storage_json_path() -> Result<PathBuf, String> {
-    Ok(global_storage_dir()?.join("storage.json"))
-}
-
-pub fn machine_id_path() -> Result<PathBuf, String> {
-    Ok(default_user_data_dir()?.join("machineid"))
 }
 
 pub fn legacy_global_storage_dir() -> Result<PathBuf, String> {

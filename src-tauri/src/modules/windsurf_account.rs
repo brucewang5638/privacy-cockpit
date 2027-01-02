@@ -97,7 +97,6 @@ fn save_account_file_indexed(account: &WindsurfAccount, index: &mut WindsurfAcco
     save_account_file(account)
 }
 
-
 // Record credential-switch success separately from refresh activity.
 pub fn touch_last_used(account_id: &str) -> Result<(), String> {
     let _lock = WINDSURF_ACCOUNT_INDEX_LOCK.lock().map_err(|_| "获取账号写入锁失败")?;
@@ -299,16 +298,6 @@ fn resolve_payload_api_key(payload: &WindsurfOAuthCompletePayload) -> Option<Str
         })
 }
 
-fn account_apis_are_compatible(left: &WindsurfAccount, right: &WindsurfAccount) -> bool {
-    match (
-        resolve_account_api_key(left),
-        resolve_account_api_key(right),
-    ) {
-        (Some(left_api), Some(right_api)) => left_api == right_api,
-        _ => true,
-    }
-}
-
 fn merge_tags(target: &mut Option<Vec<String>>, source: Option<&Vec<String>>) {
     let mut merged = target.clone().unwrap_or_default();
     let mut seen: HashSet<String> = merged
@@ -421,7 +410,33 @@ fn merge_account_group(group: Vec<WindsurfAccount>) -> WindsurfAccount {
     merged
 }
 
-include!("../../../crates/cockpit-core/src/modules/windsurf_account_identity.rs");
+use cockpit_core::modules::windsurf_account::{identity_job, query_identity, summary_matches_payload, IdentityHost};
+
+pub(crate) fn schedule_identity_maintenance() {
+    if cfg!(test) {
+        return;
+    }
+    let Ok(store) = index_store() else {
+        return;
+    };
+    let host = IdentityHost {
+        lock: &WINDSURF_ACCOUNT_INDEX_LOCK,
+        path: |id| Ok(get_accounts_dir()?.join(format!("{id}.json"))),
+        load: load_account,
+        instances: crate::modules::windsurf_instance::load_instance_store,
+        merge: merge_account_group,
+        save_detail: |account, index| {
+            save_account_file_indexed(account, index)?;
+            refresh_summary(index, account);
+            Ok(())
+        },
+        save_index: save_account_index,
+    };
+    crate::modules::schedule_identity_job(
+        format!("windsurf-identity:{}", store.legacy_path().display()),
+        identity_job(store, host),
+    );
+}
 
 fn merge_local_auth_status_into_account(account: &mut WindsurfAccount) {
     let account_api_key = account
@@ -672,7 +687,7 @@ pub fn upsert_account(mut payload: WindsurfOAuthCompletePayload) -> Result<Winds
         .accounts
         .iter()
         .find(|summary| {
-            summary_matches_payload(summary, payload.github_id, payload_api_key.as_deref())
+            summary_matches_payload(load_account, summary, payload.github_id, payload_api_key.as_deref())
         })
         .map(|summary| summary.id.clone())
         .unwrap_or(generated_id);
@@ -941,19 +956,6 @@ fn windsurf_state_db_candidates() -> Result<Vec<PathBuf>, String> {
             .map(|dir| dir.join("User").join("globalStorage").join("state.vscdb"))
             .collect()
     })
-}
-
-pub fn get_default_state_db_path() -> Result<PathBuf, String> {
-    let candidates = windsurf_state_db_candidates()?;
-    for path in &candidates {
-        if path.is_file() {
-            return Ok(path.clone());
-        }
-    }
-    candidates
-        .into_iter()
-        .next()
-        .ok_or_else(|| "未找到 Devin/Windsurf 本地 state.vscdb 候选路径".to_string())
 }
 
 pub fn read_local_auth_status() -> Result<Option<Value>, String> {

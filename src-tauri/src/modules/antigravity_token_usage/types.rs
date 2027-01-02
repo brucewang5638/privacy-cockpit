@@ -31,15 +31,6 @@ pub enum ClientSourceKind {
     Cli,
 }
 
-impl ClientSourceKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Desktop => "desktop",
-            Self::Cli => "cli",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DataSourceKind {
@@ -74,36 +65,7 @@ pub enum DatePreset {
     Custom,
 }
 
-/// Exact API-reported token breakdown.
-/// Invariant:
-///   `total_tokens = input_tokens + output_tokens + thinking_tokens + cache_read_tokens + cache_write_tokens`
-/// where `output_tokens` is pure response output (excluding `thinking_tokens`), so `thinking_tokens`
-/// is NEVER double-counted.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExactTokenTotals {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub thinking_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_write_tokens: u64,
-    pub total_tokens: u64,
-}
-
-impl ExactTokenTotals {
-    pub fn add_assign(&mut self, delta: &ExactTokenTotals) {
-        self.input_tokens = self.input_tokens.saturating_add(delta.input_tokens);
-        self.output_tokens = self.output_tokens.saturating_add(delta.output_tokens);
-        self.thinking_tokens = self.thinking_tokens.saturating_add(delta.thinking_tokens);
-        self.cache_read_tokens = self
-            .cache_read_tokens
-            .saturating_add(delta.cache_read_tokens);
-        self.cache_write_tokens = self
-            .cache_write_tokens
-            .saturating_add(delta.cache_write_tokens);
-        self.total_tokens = self.total_tokens.saturating_add(delta.total_tokens);
-    }
-}
+pub use cockpit_profiling::types::ExactTokenTotals;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

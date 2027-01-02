@@ -293,6 +293,8 @@ pub fn upsert_account(payload: WorkbuddyOAuthCompletePayload) -> Result<Workbudd
     let created_at = existing.as_ref().map(|a| a.created_at).unwrap_or(now);
 
     let mut account = existing.unwrap_or(WorkbuddyAccount {
+        last_switched_at: None,
+        web_session_enabled: None,
         id: account_id.clone(),
         email: payload.email.clone(),
         uid: payload.uid.clone(),

@@ -16,9 +16,7 @@ pub struct HistoryRead<T> {
 }
 
 impl<T> HistoryRead<T> {
-    pub(crate) fn is_complete(&self) -> bool {
-        !self.migration_pending && self.migration_error.is_none()
-    }
+
 }
 
 pub(super) fn schedule_tracked(
@@ -88,14 +86,6 @@ pub(super) fn track_read<T>(
     }
     schedule();
     result
-}
-
-pub(crate) fn wakeup(
-    source: std::path::PathBuf,
-    scope: &'static str,
-    limit: usize,
-) -> HistoryStore {
-    HistoryStore::new(source, scope, limit).with_scheduler(schedule)
 }
 
 pub(crate) fn daily_checkin(source: std::path::PathBuf, scope: &'static str) -> HistoryStore {

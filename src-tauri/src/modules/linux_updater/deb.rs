@@ -1,11 +1,15 @@
+#[cfg(target_os = "linux")]
 use std::path::Path;
+#[cfg(target_os = "linux")]
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+#[cfg(target_os = "linux")]
 use tokio::process::Command;
 
 // pkexec replaces itself with the authorized command. Observe only our child:
 // another apt/dpkg process (e.g. unattended upgrades) is not evidence of approval.
+#[cfg(target_os = "linux")]
 async fn wait_for_exec(pid: u32, installer: &str) {
     let comm = format!("/proc/{pid}/comm");
     loop {
@@ -112,6 +116,7 @@ async fn wait_for_pkexec<T>(
     }
 }
 
+#[cfg(target_os = "linux")]
 pub(super) async fn install(package: &Path, mut progress: impl FnMut(&str)) -> Result<(), String> {
     let mut attempts = Vec::new();
     for (installer, args) in [

@@ -26,39 +26,8 @@ const SETTINGS_EVENT: &str = "codex:quota-history-settings-changed";
 pub(crate) mod management;
 use management::{auto_prune, read_settings, HistorySettings};
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct QuotaHistoryPoint {
-    observed_at: i64,
-    bucket_start: i64,
-    short_remaining: Option<i32>,
-    weekly_remaining: Option<i32>,
-}
-
-#[derive(Default)]
-struct QuotaConsumption {
-    previous: Option<i32>,
-    total: Option<i64>,
-}
-
-impl QuotaConsumption {
-    fn observe(&mut self, remaining: Option<i32>) {
-        if let (Some(previous), Some(current)) = (self.previous, remaining) {
-            let decrease = i64::from(previous) - i64::from(current);
-            *self.total.get_or_insert(0) += decrease.max(0);
-        }
-        self.previous = remaining;
-    }
-}
-
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct QuotaHistory {
-    points: Vec<QuotaHistoryPoint>,
-    short_consumed: Option<i64>,
-    weekly_consumed: Option<i64>,
-    interval_minutes: i64,
-}
+mod series;
+use series::{HistorySeries, QuotaHistory};
 
 struct Sample {
     account_id: String,
@@ -366,34 +335,11 @@ fn read_history(
            AND observed_at>=?3 AND observed_at<?4 ORDER BY observed_at",
     )?;
     let mut rows = query.query(params![account_id, identity, from, to])?;
-    let mut points: Vec<QuotaHistoryPoint> = Vec::new();
-    let mut short = QuotaConsumption::default();
-    let mut weekly = QuotaConsumption::default();
+    let mut series = HistorySeries::new(from, interval);
     while let Some(row) = rows.next()? {
-        let observed_at: i64 = row.get(0)?;
-        let point = QuotaHistoryPoint {
-            observed_at,
-            bucket_start: from + (observed_at - from) / interval * interval,
-            short_remaining: row.get(1)?,
-            weekly_remaining: row.get(2)?,
-        };
-        short.observe(point.short_remaining);
-        weekly.observe(point.weekly_remaining);
-        if let Some(previous) = points
-            .last_mut()
-            .filter(|previous| previous.bucket_start == point.bucket_start)
-        {
-            *previous = point;
-        } else {
-            points.push(point);
-        }
+        series.observe(row.get(0)?, row.get(1)?, row.get(2)?);
     }
-    Ok(QuotaHistory {
-        points,
-        short_consumed: short.total,
-        weekly_consumed: weekly.total,
-        interval_minutes: interval / MINUTE,
-    })
+    Ok(series.finish())
 }
 
 fn open_reader() -> Result<Option<Connection>, String> {
@@ -427,15 +373,11 @@ pub(crate) async fn get_codex_quota_history(
     }
     // Preserve the existing maximum number of display points for long custom ranges.
     let interval_minutes = interval_minutes.max(1 + (to - from - 1) / (MAX_QUERY_BUCKETS * MINUTE));
-    let empty = move || QuotaHistory {
-        interval_minutes,
-        ..QuotaHistory::default()
-    };
     tokio::task::spawn_blocking(move || {
         let account = codex_account::load_account_checked(&account_id)?
             .ok_or("CODEX_QUOTA_HISTORY_ACCOUNT_NOT_FOUND")?;
         let Some(conn) = open_reader()? else {
-            return Ok(empty());
+            return Ok(QuotaHistory::empty(interval_minutes));
         };
         read_history(
             &conn,
@@ -498,10 +440,7 @@ fn query_members(
                         logger::log_warn(&format!("[Codex quota history] Member unavailable: {e}"))
                     })
                     .ok(),
-                    None => Some(QuotaHistory {
-                        interval_minutes: 15,
-                        ..Default::default()
-                    }),
+                    None => Some(QuotaHistory::empty(15)),
                 });
             MemberHistory { id: m.id, history }
         })
@@ -585,4 +524,36 @@ fn pool_history_is_indexed_and_isolates_missing_or_changed_identity() {
         FROM quota_samples WHERE account_id=?1 AND identity=?2 AND observed_at>=?3 AND observed_at<?4 ORDER BY observed_at",
         params!["one","org",0,DAY],|r|r.get(3)).unwrap();
     assert!(plan.contains("quota_samples_observation"), "{plan}");
+}
+
+// 锁定读模型的序列化契约，避免图表降采样改变消耗统计或混入其他组织的观测。
+#[cfg(test)]
+#[test]
+fn history_uses_last_sample_per_bucket_but_counts_each_observed_drop() {
+    let db = Connection::open_in_memory().unwrap();
+    initialize(&db).unwrap();
+    for (minute, identity, short, weekly) in [
+        (1, "org", Some(90), Some(80)),
+        (2, "org", Some(80), None),
+        (3, "other", Some(1), Some(1)),
+        (5, "org", Some(95), Some(70)),
+        (6, "org", Some(90), Some(60)),
+        (7, "org", Some(50), Some(20)),
+    ] {
+        db.execute(
+            "INSERT INTO quota_samples(account_id,identity,minute,observed_at,short_remaining,weekly_remaining)
+             VALUES('acct', ?1, ?2, ?3, ?4, ?5)",
+            params![identity, minute, minute * MINUTE, short, weekly],
+        )
+        .unwrap();
+    }
+    let history = read_history(&db, "acct", "org", 0, 7 * MINUTE, 5 * MINUTE).unwrap();
+    let data = serde_json::to_value(history).unwrap();
+    assert_eq!(data["intervalMinutes"], 5);
+    assert_eq!(data["shortConsumed"], 15);
+    assert_eq!(data["weeklyConsumed"], 10);
+    assert_eq!(data["points"], serde_json::json!([
+        {"observedAt": 120000, "bucketStart": 0, "shortRemaining": 80, "weeklyRemaining": null},
+        {"observedAt": 360000, "bucketStart": 300000, "shortRemaining": 90, "weeklyRemaining": 60}
+    ]));
 }

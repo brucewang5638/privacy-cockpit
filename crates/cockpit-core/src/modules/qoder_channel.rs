@@ -2,7 +2,7 @@ use crate::models::qoder::QoderAccount;
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CredentialSource {
+pub enum CredentialSource {
     GlobalIde,
     LegacyCnIde,
     DedicatedIde,
@@ -26,7 +26,7 @@ fn marker(metadata: Option<&Value>) -> Result<Option<&str>, String> {
 
 /// Resolves a `login_source` marker, if the snapshot carries one. Callers that
 /// only have raw metadata (import, native clients) share this with the store.
-pub(crate) fn snapshot_marker<'a>(
+pub fn snapshot_marker<'a>(
     info: Option<&'a Value>,
     plan: Option<&'a Value>,
 ) -> Result<Option<&'a str>, String> {
@@ -38,7 +38,7 @@ pub(crate) fn snapshot_marker<'a>(
     Ok(info.or(plan))
 }
 
-pub(crate) fn source_of(marker: Option<&str>) -> CredentialSource {
+pub fn source_of(marker: Option<&str>) -> CredentialSource {
     match marker {
         None | Some("qoder") => CredentialSource::GlobalIde,
         Some("qodercn") => CredentialSource::LegacyCnIde,
@@ -56,11 +56,11 @@ fn recorded_marker(account: &QoderAccount) -> Result<Option<&str>, String> {
     )
 }
 
-pub(crate) fn credential_source(account: &QoderAccount) -> Result<CredentialSource, String> {
+pub fn credential_source(account: &QoderAccount) -> Result<CredentialSource, String> {
     Ok(source_of(recorded_marker(account)?))
 }
 
-pub(crate) fn ide_source(account: &QoderAccount) -> Result<CredentialSource, String> {
+pub fn ide_source(account: &QoderAccount) -> Result<CredentialSource, String> {
     let source = credential_source(account)?;
     if source == CredentialSource::PublicCn {
         return Err("QODER_PLATFORM_MISMATCH".into());
@@ -68,7 +68,7 @@ pub(crate) fn ide_source(account: &QoderAccount) -> Result<CredentialSource, Str
     Ok(source)
 }
 
-pub(crate) fn preserve_refresh_source(
+pub fn preserve_refresh_source(
     account: &QoderAccount,
     user_info: &mut Value,
     plan: Option<&Value>,
@@ -87,7 +87,7 @@ pub(crate) fn preserve_refresh_source(
 /// Endpoints of one Qoder realm. The OAuth flow itself stays shared; a channel
 /// only contributes its service origins and the marker its sessions carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Channel {
+pub struct Channel {
     source: CredentialSource,
     website: &'static str,
     openapi_base_url: &'static str,
@@ -98,7 +98,7 @@ pub(crate) struct Channel {
 impl Channel {
     /// Channels Cockpit can log in to. IDE-bound sources have no login flow of
     /// their own, so they resolve to `None`.
-    pub(crate) fn for_source(source: CredentialSource) -> Option<Self> {
+    pub fn for_source(source: CredentialSource) -> Option<Self> {
         match source {
             CredentialSource::GlobalIde => Some(Self {
                 source,
@@ -120,28 +120,28 @@ impl Channel {
         }
     }
 
-    pub(crate) fn source(self) -> CredentialSource {
+    pub fn source(self) -> CredentialSource {
         self.source
     }
 
-    pub(crate) fn marker(self) -> &'static str {
+    pub fn marker(self) -> &'static str {
         match self.source {
             CredentialSource::PublicCn => "qoder_cn",
             _ => "qoder",
         }
     }
 
-    pub(crate) fn openapi_base_url(self) -> &'static str {
+    pub fn openapi_base_url(self) -> &'static str {
         self.openapi_base_url
     }
 
     /// Config directory the channel's desktop client keeps its credentials in.
-    pub(crate) fn desktop_dir(self) -> &'static str {
+    pub fn desktop_dir(self) -> &'static str {
         self.desktop_dir
     }
 
     /// Home-relative directory the channel's CLI keeps its credentials in.
-    pub(crate) fn cli_dir(self) -> &'static str {
+    pub fn cli_dir(self) -> &'static str {
         self.cli_dir
     }
 
@@ -153,7 +153,7 @@ impl Channel {
     /// Browser entry point for a channel login. The public CN client signs in
     /// through the website and hands the PKCE challenge back to the desktop
     /// client, so it needs no redirect URI of its own.
-    pub(crate) fn sign_in_url(
+    pub fn sign_in_url(
         self,
         nonce: &str,
         challenge: &str,

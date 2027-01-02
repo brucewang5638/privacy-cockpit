@@ -16,13 +16,13 @@ import {
   type PlatformLayoutGroup,
   resolveEntryDefaultPlatformId,
   usePlatformLayoutStore,
-} from '../../stores/usePlatformLayoutStore';
-import { useRemoteConfigStore } from '../../stores/useRemoteConfigStore';
+} from '../../stores/shell/usePlatformLayoutStore';
+import { useRemoteConfigStore } from '../../stores/shell/useRemoteConfigStore';
 import {
   LOCAL_ENVIRONMENT_ID,
   REMOTE_SUPPORTED_PLATFORMS,
   useRemoteEnvironmentStore,
-} from '../../stores/useRemoteEnvironmentStore';
+} from '../../stores/shell/useRemoteEnvironmentStore';
 import { getPlatformLabel } from '../../utils/platformLabel';
 import { readClassicPlatformSections } from '../../utils/sideNavPlatformEntries';
 

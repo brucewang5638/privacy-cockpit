@@ -2,7 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './utils/browserPreviewShim';
 import { initSongsongAmbient } from './services/songsongAmbient';
-import { reloadUiTimeDisplayPreference } from './stores/useUiConfigStore';
+import { reloadUiTimeDisplayPreference } from './stores/shell/useUiConfigStore';
 import { installTauriEventCleanupGuard, subscribeTauriEvent } from './utils/tauriEventListener';
 import {
   captureError,

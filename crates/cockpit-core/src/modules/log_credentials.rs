@@ -2,7 +2,7 @@
 use regex::Regex;
 use std::{borrow::Cow, sync::LazyLock};
 
-pub(super) fn redact(message: &str) -> Cow<'_, str> {
+pub fn redact(message: &str) -> Cow<'_, str> {
     static FIELD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r#"(?ix)(?P<label>"#,

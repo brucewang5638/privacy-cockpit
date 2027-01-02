@@ -1,7 +1,7 @@
 import { hydrateDurableUiSettings } from '../utils/durableUiSettings';
 import { useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { useCodexAccountStore } from '../stores/useCodexAccountStore';
+import { useCodexAccountStore } from '../stores/accounts/useCodexAccountStore';
 import { CURRENT_ACCOUNT_REFRESH_PREFERENCES_CHANGED_EVENT, loadAccountRefreshOverrides } from '../utils/currentAccountRefresh';
 import type { CodexQuotaUpdate } from '../utils/codexQuotaSync';
 import type { CodexSubscriptionUpdate } from '../utils/codexSubscriptionSync';

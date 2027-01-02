@@ -103,6 +103,7 @@ pub struct BackupAgentPreview {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupImportPreview {
+    pub preview_id: String,
     pub archive_path: String,
     pub created_at_ms: u64,
     pub source_os: String,
@@ -117,6 +118,8 @@ pub struct BackupImportPreview {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportBackupRequest {
+    #[serde(default)]
+    pub preview_id: String,
     pub archive_path: String,
     #[serde(default = "default_conflict_policy")]
     pub conflict_policy: String, // "skip" | "overwrite_with_backup"
@@ -758,18 +761,109 @@ fn pre_delete_snapshot_at(
 }
 
 fn read_manifest(archive: &mut ZipArchive<File>) -> Result<BackupManifest, String> {
-    let mut mf = archive
+    let mf = archive
         .by_name(MANIFEST_FILENAME)
         .map_err(|_| "备份包缺少 manifest.json，不是有效的 Privacy Cockpit 备份。".to_string())?;
     let mut buf = Vec::new();
-    mf.read_to_end(&mut buf)
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    mf.take(LIMIT + 1).read_to_end(&mut buf)
         .map_err(|e| format!("读取 manifest.json 失败: {e}"))?;
-    let manifest: BackupManifest =
+    if buf.len() as u64 > LIMIT {
+        return Err("备份清单过大，请分批备份。".into());
+    }
+    let mut manifest: BackupManifest =
         serde_json::from_slice(&buf).map_err(|e| format!("解析 manifest.json 失败: {e}"))?;
     if manifest.format_version != BACKUP_FORMAT_VERSION {
         return Err(format!("不支持的备份格式版本: {}", manifest.format_version));
     }
+    if manifest.entries.len() > MAX_BACKUP_FILES {
+        return Err("备份条目过多，请分批备份。".into());
+    }
+    for entry in &mut manifest.entries {
+        // 外来备份可能把登录文件标成普通配置，预览和写入必须沿用同一判断。
+        if is_credential_file(Path::new(&entry.relative_path)) {
+            entry.kind = "credential".into();
+        }
+    }
     Ok(manifest)
+}
+
+#[derive(Serialize)]
+struct ImportTarget {
+    path: PathBuf,
+    existing_sha: Option<String>,
+}
+
+// 逐级检查，避免经过目录联接点、父级符号链接或失效链接写到别处。
+fn checked_target(root: &Path, relative: &Path) -> Result<(PathBuf, bool), String> {
+    let mut dest = root.to_owned();
+    let mut exists = false;
+    for component in relative.components() {
+        dest.push(component);
+        match fs::symlink_metadata(&dest) {
+            Ok(meta) if is_link(&meta) => return Err(format!("导入路径含链接，请检查 {}", dest.display())),
+            Ok(meta) => exists = meta.is_file(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((root.join(relative), false)),
+            Err(e) => return Err(format!("无法检查导入目标 {}: {e}", dest.display())),
+        }
+    }
+    if !exists {
+        return Err(format!("导入目标不是普通文件: {}", dest.display()));
+    }
+    Ok((dest, true))
+}
+
+fn import_targets(
+    manifest: &BackupManifest, home: &Path, roaming: Option<&Path>, local_app: Option<&Path>,
+) -> Result<(String, Vec<ImportTarget>), String> {
+    let mut targets = Vec::with_capacity(manifest.entries.len());
+    let mut seen = HashSet::new();
+    for entry in &manifest.entries {
+        validate_safe_relative(&entry.archive_path)?;
+        let rel = validate_safe_relative(&entry.relative_path)?;
+        let root = resolve_token_root(&entry.root_token, home, roaming, local_app)?;
+        let (path, exists) = checked_target(&root, &rel)?;
+        let mut key = path.to_string_lossy().into_owned();
+        if cfg!(any(windows, target_os = "macos")) {
+            key = key.to_lowercase();
+        }
+        if !seen.insert(key) {
+            return Err(format!("备份包含重复目标: {}", path.display()));
+        }
+        let existing_sha = if exists {
+            let mut hash = Sha256::new();
+            let file = File::open(&path).map_err(|e| format!("无法读取 {}: {e}", path.display()))?;
+            // 超限文件仍可选择跳过。覆盖时快照会拒绝超限文件。
+            if file.metadata().map_err(|e| e.to_string())?.len() > MAX_SINGLE_FILE_BYTES {
+                Some("oversize".into())
+            } else {
+                std::io::copy(&mut file.take(MAX_SINGLE_FILE_BYTES + 1), &mut hash)
+                    .map_err(|e| format!("无法核对 {}: {e}", path.display()))?;
+                Some(format!("{:x}", hash.finalize()))
+            }
+        } else {
+            None
+        };
+        targets.push(ImportTarget { path, existing_sha });
+    }
+    // 只向界面返回整份预览的摘要，不向前端暴露各个本机文件的内容或摘要。
+    let mut digest = Sha256::new();
+    serde_json::to_writer(&mut digest, &(manifest, &targets)).map_err(|e| e.to_string())?;
+    Ok((format!("{:x}", digest.finalize()), targets))
+}
+
+fn verify_member(archive: &mut ZipArchive<File>, entry: &BackupManifestEntry) -> Result<(), String> {
+    let failed = || format!("备份文件校验失败: {}", entry.relative_path);
+    let member = archive.by_name(&entry.archive_path).map_err(|_| failed())?;
+    if entry.size_bytes > MAX_SINGLE_FILE_BYTES || member.size() != entry.size_bytes {
+        return Err(failed());
+    }
+    let mut hash = Sha256::new();
+    let size = std::io::copy(&mut member.take(entry.size_bytes + 1), &mut hash).map_err(|_| failed())?;
+    if size != entry.size_bytes || format!("{:x}", hash.finalize()) != entry.sha256 {
+        return Err(failed());
+    }
+    Ok(())
 }
 
 fn preview_backup_with_dirs(
@@ -787,41 +881,13 @@ fn preview_backup_with_dirs(
     let mut by_agent: HashMap<String, BackupAgentPreview> = HashMap::new();
     let mut total_bytes = 0u64;
 
-    for entry in &manifest.entries {
-        if validate_safe_relative(&entry.archive_path).is_err() {
+    let (preview_id, targets) = import_targets(&manifest, home, roaming, local_app)?;
+    for (entry, target) in manifest.entries.iter().zip(targets) {
+        if let Err(err) = verify_member(&mut archive, entry) {
             checksum_valid = false;
-            warnings.push(format!("检测到非法归档路径: {}", entry.archive_path));
-            continue;
+            warnings.push(err);
         }
-        let rel = match validate_safe_relative(&entry.relative_path) {
-            Ok(r) => r,
-            Err(err) => {
-                checksum_valid = false;
-                warnings.push(err);
-                continue;
-            }
-        };
-        let dest = match resolve_token_root(&entry.root_token, home, roaming, local_app) {
-            Ok(root) => root.join(rel),
-            Err(err) => {
-                warnings.push(err);
-                continue;
-            }
-        };
-        match archive.by_name(&entry.archive_path) {
-            Ok(mut zf) => {
-                let mut data = Vec::new();
-                if zf.read_to_end(&mut data).is_err() || sha256_bytes(&data) != entry.sha256 {
-                    checksum_valid = false;
-                    warnings.push(format!("校验失败: {}", entry.relative_path));
-                }
-            }
-            Err(_) => {
-                checksum_valid = false;
-                warnings.push(format!("归档缺失条目: {}", entry.archive_path));
-            }
-        }
-        let exists = dest.exists();
+        let exists = target.existing_sha.is_some();
         total_bytes = total_bytes.saturating_add(entry.size_bytes);
         let agg = by_agent.entry(entry.agent_id.clone()).or_insert_with(|| BackupAgentPreview {
             agent_id: entry.agent_id.clone(),
@@ -848,6 +914,7 @@ fn preview_backup_with_dirs(
     agents.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
 
     Ok(BackupImportPreview {
+        preview_id,
         archive_path: archive_path.to_string_lossy().to_string(),
         created_at_ms: manifest.created_at_ms,
         source_os: manifest.source_os,
@@ -880,14 +947,18 @@ fn import_backup_with_dirs(
     let agent_filter: HashSet<&str> = req.agent_ids.iter().map(|s| s.as_str()).collect();
     let overwrite = req.conflict_policy == "overwrite_with_backup";
 
-    // First pass: validate every entry & collect files needing pre-import backup
-    let mut planned: Vec<(BackupManifestEntry, PathBuf, Vec<u8>)> = Vec::new();
+    let (preview_id, targets) = import_targets(&manifest, home, roaming, local_app)?;
+    if req.preview_id != preview_id {
+        return Err("备份包或本机文件已变化，请重新预览后再导入。".into());
+    }
+    // 先逐项校验，写入时只展开一个文件，避免整包解压内容常驻内存。
+    let mut planned = Vec::new();
     let mut to_backup_existing: Vec<(String, String, String, PathBuf)> = Vec::new();
     let mut skipped_existing = 0usize;
     let mut skipped_credentials = 0usize;
     let mut warnings = Vec::new();
 
-    for entry in manifest.entries {
+    for (entry, target) in manifest.entries.into_iter().zip(targets) {
         if !agent_filter.is_empty() && !agent_filter.contains(entry.agent_id.as_str()) {
             continue;
         }
@@ -895,17 +966,7 @@ fn import_backup_with_dirs(
             skipped_credentials += 1;
             continue;
         }
-        validate_safe_relative(&entry.archive_path)?;
-        let rel = validate_safe_relative(&entry.relative_path)?;
-        let root = resolve_token_root(&entry.root_token, home, roaming, local_app)?;
-        let dest = root.join(rel);
-        if dest.exists() {
-            if let Ok(meta) = fs::symlink_metadata(&dest) {
-                if meta.file_type().is_symlink() {
-                    warnings.push(format!("跳过符号链接目标: {}", dest.display()));
-                    continue;
-                }
-            }
+        if target.existing_sha.is_some() {
             if !overwrite {
                 skipped_existing += 1;
                 continue;
@@ -914,20 +975,11 @@ fn import_backup_with_dirs(
                 entry.agent_id.clone(),
                 entry.agent_name.clone(),
                 entry.kind.clone(),
-                dest.clone(),
+                target.path.clone(),
             ));
         }
-
-        let mut zf = archive
-            .by_name(&entry.archive_path)
-            .map_err(|_| format!("备份包缺少条目: {}", entry.archive_path))?;
-        let mut data = Vec::new();
-        zf.read_to_end(&mut data)
-            .map_err(|e| format!("读取备份条目失败 {}: {e}", entry.archive_path))?;
-        if sha256_bytes(&data) != entry.sha256 {
-            return Err(format!("备份文件校验失败，已中止导入: {}", entry.relative_path));
-        }
-        planned.push((entry, dest, data));
+        verify_member(&mut archive, &entry)?;
+        planned.push((entry, target));
     }
 
     let rollback = if overwrite && !to_backup_existing.is_empty() {
@@ -939,10 +991,23 @@ fn import_backup_with_dirs(
 
     let mut imported_files = 0usize;
     let mut overwritten_files = 0usize;
-    for (_entry, dest, data) in planned {
-        let existed = dest.try_exists().map_err(|e| format!("检查导入目标失败: {e}"))?;
-        // 预览后新建或已经变更的目标不允许被旧快照覆盖。
-        if existed && !rollback.as_ref().is_some_and(|snap| snap.covers(&dest)) {
+    for (entry, target) in planned {
+        let mut data = Vec::new();
+        archive.by_name(&entry.archive_path).map_err(|e| e.to_string())?
+            .take(entry.size_bytes + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+        if data.len() as u64 != entry.size_bytes || sha256_bytes(&data) != entry.sha256 {
+            return Err(format!("备份条目已变化，请重新预览: {}", entry.relative_path));
+        }
+        let root = resolve_token_root(&entry.root_token, home, roaming, local_app)?;
+        let (dest, existed) = checked_target(&root, &validate_safe_relative(&entry.relative_path)?)?;
+        // 预览、覆盖前快照和落盘前的内容必须一致，也不能重新创建刚被用户删除的文件。
+        let unchanged = match &target.existing_sha {
+            Some(expected) => existed && rollback.as_ref().is_some_and(|snap| {
+                snap.files.get(&dest).is_some_and(|(_, hash)| hash == expected) && snap.covers(&dest)
+            }),
+            None => !existed,
+        };
+        if !unchanged {
             skipped_existing += 1;
             warnings.push(format!("导入目标有变化，已保留: {}", dest.display()));
             continue;
@@ -1068,6 +1133,168 @@ mod tests {
     use super::*;
 
     #[test]
+    fn backup_checks_actual_credential_name_and_rejects_wrong_member_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dst = dir.path().join("dst");
+        let backups = dir.path().join("backups");
+        let archive = backups.join("example.zip");
+        fs::create_dir_all(&home).unwrap();
+        let path = home.join("auth.json");
+        fs::write(&path, b"dummy").unwrap();
+        let files = [("codex".into(), "Codex".into(), "config".into(), path)];
+        write_zip_from_items(&archive, &files, false, &home, None, None).unwrap();
+        let preview = preview_backup_with_dirs(&archive, &dst, None, None).unwrap();
+        assert!(preview.contains_credentials);
+        assert_eq!(preview.agents[0].credential_files, 1);
+        let req = ImportBackupRequest {
+            preview_id: preview.preview_id,
+            archive_path: preview.archive_path,
+            conflict_policy: "skip".into(),
+            allow_credentials: false,
+            agent_ids: vec![],
+        };
+        let report = import_backup_with_dirs(&req, &dst, None, None, &backups).unwrap();
+        assert_eq!(report.skipped_credentials, 1);
+        assert!(!dst.join("auth.json").exists());
+        let mut zip = ZipArchive::new(File::open(&archive).unwrap()).unwrap();
+        let mut manifest = read_manifest(&mut zip).unwrap();
+        manifest.entries[0].size_bytes = 1;
+        assert!(verify_member(&mut zip, &manifest.entries[0]).is_err());
+        manifest.entries.push(manifest.entries[0].clone());
+        assert!(import_targets(&manifest, &dst, None, None).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_attachment_cancels_pre_delete_snapshot_and_keeps_originals() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let project = home.join("sessions");
+        let attachments = project.join("attachments");
+        let backups = dir.path().join("backups");
+        fs::create_dir_all(&attachments).unwrap();
+        let image = attachments.join("sample.png");
+        let chat = project.join("session.jsonl");
+        fs::write(&image, b"attachment").unwrap();
+        fs::write(&chat, b"chat").unwrap();
+        let items = [("codex".into(), "Codex".into(), project)];
+        let snapshot = || pre_delete_snapshot_at(&items, &backups, &home, None, None);
+        // 用系统共享模式制造真实的读取冲突，不需要打开用户的客户端或会话。
+        let lock = File::options().read(true).share_mode(0).open(&image).unwrap();
+        assert!(snapshot().is_err());
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 0);
+        drop(lock);
+        assert_eq!(fs::read(&chat).unwrap(), b"chat");
+        assert_eq!(fs::read(&image).unwrap(), b"attachment");
+        let verified = snapshot().unwrap();
+        assert!(verified.covers(&chat) && verified.covers(&image));
+    }
+
+    #[test]
+    fn corrupt_last_member_aborts_before_first_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        let backups = dir.path().join("backups");
+        let archive = backups.join("source.zip");
+        fs::create_dir_all(&src).unwrap();
+        let items = ["chat.jsonl", "attachment.png"].map(|name| {
+            let path = src.join(name);
+            fs::write(&path, name).unwrap();
+            ("codex".into(), "Codex".into(), "session".into(), path)
+        });
+        write_zip_from_items(&archive, &items, false, &src, None, None).unwrap();
+        let preview = preview_backup_with_dirs(&archive, &dst, None, None).unwrap();
+        // 保留清单，只破坏最后一个成员的压缩数据。即使先前预览通过也不能先写入第一项。
+        let mut zip = ZipArchive::new(File::open(&archive).unwrap()).unwrap();
+        let manifest = read_manifest(&mut zip).unwrap();
+        let offset = zip.by_name(&manifest.entries[1].archive_path).unwrap().data_start();
+        drop(zip);
+        let mut bytes = fs::read(&archive).unwrap();
+        bytes[offset as usize] ^= 0xff;
+        fs::write(&archive, bytes).unwrap();
+        assert!(!preview_backup_with_dirs(&archive, &dst, None, None).unwrap().checksum_valid);
+        let req = ImportBackupRequest {
+            preview_id: preview.preview_id,
+            archive_path: preview.archive_path,
+            conflict_policy: "skip".into(),
+            allow_credentials: false,
+            agent_ids: vec![],
+        };
+        assert!(import_backup_with_dirs(&req, &dst, None, None, &backups).is_err());
+        assert!(!dst.exists());
+    }
+
+    #[test]
+    fn preview_must_match_archive_and_targets_before_any_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let backups = dir.path().join("backups");
+        let archive = backups.join("example.zip");
+        let first = home.join("first.jsonl");
+        let last = home.join("last.jsonl");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(&first, b"first").unwrap();
+        fs::write(&last, b"backup").unwrap();
+        let files = [first.clone(), last.clone()].map(|path|
+            ("codex".into(), "Codex".into(), "session".into(), path));
+        write_zip_from_items(&archive, &files, false, &home, None, None).unwrap();
+        fs::remove_file(&first).unwrap();
+        fs::write(&last, b"old").unwrap();
+        let preview = preview_backup_with_dirs(&archive, &home, None, None).unwrap();
+        let request = ImportBackupRequest {
+            preview_id: preview.preview_id,
+            archive_path: preview.archive_path,
+            conflict_policy: "overwrite_with_backup".into(),
+            allow_credentials: false,
+            agent_ids: vec![],
+        };
+        // 客户端在用户确认前保存了同长度的新内容，第一项也不能先行写入。
+        fs::write(&last, b"new").unwrap();
+        let restore = || import_backup_with_dirs(&request, &home, None, None, &backups);
+        assert!(restore().unwrap_err().contains("重新预览"));
+        assert!(!first.exists());
+        assert_eq!(fs::read(&last).unwrap(), b"new");
+        fs::write(&last, b"old").unwrap();
+        write_zip_from_items(&archive, &files[1..], false, &home, None, None).unwrap();
+        assert!(restore().unwrap_err().contains("重新预览"));
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn import_many_sessions_preserves_all_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        let backups = dir.path().join("backups");
+        let archive = backups.join("sessions.zip");
+        fs::create_dir_all(&src).unwrap();
+        // 合成 64 MiB 可压缩会话，不依赖真实账号。单独运行本例可以记录整个进程的峰值内存。
+        let count = if std::env::var_os("SONGSONG_BENCH_BACKUP").is_some() { 32 } else { 2 };
+        let files: Vec<_> = (0..count as u8).map(|id| {
+            let path = src.join(format!("{id}.jsonl"));
+            fs::write(&path, vec![id; 2 * 1024 * 1024]).unwrap();
+            ("codex".into(), "Codex".into(), "session".into(), path)
+        }).collect();
+        write_zip_from_items(&archive, &files, false, &src, None, None).unwrap();
+        let preview = preview_backup_with_dirs(&archive, &dst, None, None).unwrap();
+        assert!(preview.checksum_valid);
+        let result = import_backup_with_dirs(&ImportBackupRequest {
+            preview_id: preview.preview_id,
+            archive_path: preview.archive_path,
+            conflict_policy: "skip".into(),
+            allow_credentials: false,
+            agent_ids: vec![],
+        }, &dst, None, None, &backups).unwrap();
+        assert_eq!(result.imported_files, files.len());
+        for (_, _, _, path) in files {
+            assert_eq!(fs::read(dst.join(path.file_name().unwrap())).unwrap(), fs::read(path).unwrap());
+        }
+    }
+
+    #[test]
     fn export_preview_and_import_respects_credentials_and_conflict_backup() {
         let dir = tempfile::tempdir().unwrap();
         let src_home = dir.path().join("src_home");
@@ -1113,6 +1340,7 @@ mod tests {
         // Safe merge (skip existing)
         let merged = import_backup_with_dirs(
             &ImportBackupRequest {
+                preview_id: preview_backup_with_dirs(&archive_path, &dst_home, None, None).unwrap().preview_id,
                 archive_path: archive_path.to_string_lossy().to_string(),
                 conflict_policy: "skip".to_string(),
                 allow_credentials: false,
@@ -1132,6 +1360,7 @@ mod tests {
         // Overwrite with automatic pre-import backup
         let over = import_backup_with_dirs(
             &ImportBackupRequest {
+                preview_id: preview_backup_with_dirs(&archive_path, &dst_home, None, None).unwrap().preview_id,
                 archive_path: archive_path.to_string_lossy().to_string(),
                 conflict_policy: "overwrite_with_backup".to_string(),
                 allow_credentials: false,
@@ -1199,6 +1428,7 @@ mod tests {
         assert!(!log.exists());
         assert_eq!(fs::read(root.join("new.jsonl")).unwrap(), b"extra");
         let restored = import_backup_with_dirs(&ImportBackupRequest {
+            preview_id: preview_backup_with_dirs(&snapshot.path, &home, None, None).unwrap().preview_id,
             archive_path: snapshot.path.to_string_lossy().into_owned(),
             conflict_policy: "skip".into(),
             allow_credentials: false,
@@ -1227,6 +1457,7 @@ mod tests {
         // 只设置文件长度，避免给测试分配 256 MiB 内存。
         File::create(&large).unwrap().set_len(MAX_SINGLE_FILE_BYTES + 1).unwrap();
         let result = import_backup_with_dirs(&ImportBackupRequest {
+            preview_id: preview_backup_with_dirs(&archive, &home, None, None).unwrap().preview_id,
             archive_path: archive.to_string_lossy().into_owned(),
             conflict_policy: "overwrite_with_backup".into(),
             allow_credentials: false,

@@ -2,6 +2,8 @@
 //! Stable CommandExt can set creation flags but not STARTUPINFO.dwFlags.
 use super::super::Input;
 use super::{command_line, wide};
+#[cfg(test)]
+use std::process::Output;
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
@@ -12,7 +14,7 @@ use std::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::ExitStatusExt,
     },
-    process::{Command, ExitStatus, Output},
+    process::{Command, ExitStatus},
 };
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 use windows::{
@@ -81,6 +83,7 @@ impl Child {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn wait_with_output(mut self) -> io::Result<Output> {
         use tokio::io::AsyncReadExt;
         let mut stdout = Vec::new();

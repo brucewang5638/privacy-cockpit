@@ -12,15 +12,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const LEGACY_FILE: &str = "accounts.json";
-pub(super) const BATCH_ROWS: usize = 32;
-pub(super) const BATCH_BYTES: u64 = 2 * 1024 * 1024;
-pub(super) const BATCH_TIME: Duration = Duration::from_millis(25);
+pub const LEGACY_FILE: &str = "accounts.json";
+pub const BATCH_ROWS: usize = 32;
+pub const BATCH_BYTES: u64 = 2 * 1024 * 1024;
+pub const BATCH_TIME: Duration = Duration::from_millis(25);
 const LOCK_WAIT: Duration = Duration::from_millis(300);
 
-pub(crate) type AccountIndexStore = IndexStore<AccountIndex>;
+pub type AccountIndexStore = IndexStore<AccountIndex>;
 
-pub(crate) trait IndexDocument: serde::de::DeserializeOwned {
+pub trait IndexDocument: serde::de::DeserializeOwned {
     const LEGACY_FILE: &'static str;
     const DATABASE: &'static str;
     const KEY: &'static str;
@@ -41,14 +41,14 @@ pub(crate) trait IndexDocument: serde::de::DeserializeOwned {
 }
 
 #[derive(Clone)]
-pub(crate) struct IndexStore<T> {
+pub struct IndexStore<T> {
     root: PathBuf,
     old_root: Option<PathBuf>,
     legacy_override: Option<PathBuf>,
     document: PhantomData<T>,
 }
 
-pub(crate) enum IndexRead<T = AccountIndex> {
+pub enum IndexRead<T = AccountIndex> {
     Active(T),
     Legacy(T),
     Missing,
@@ -56,7 +56,7 @@ pub(crate) enum IndexRead<T = AccountIndex> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum AccountSummaryMatch<'a> {
+pub enum AccountSummaryMatch<'a> {
     Id(&'a str),
     Email(&'a str),
 }
@@ -72,7 +72,7 @@ fn summary_lookup_sql(index: &str, condition: &str) -> String {
     )
 }
 
-pub(crate) fn ensure_normalized_email_index(path: &Path) -> Result<bool, String> {
+pub fn ensure_normalized_email_index(path: &Path) -> Result<bool, String> {
     use rusqlite::OpenFlags;
     if !path.try_exists().map_err(error)? {
         return Ok(true);
@@ -84,7 +84,7 @@ pub(crate) fn ensure_normalized_email_index(path: &Path) -> Result<bool, String>
 }
 
 #[derive(Default, Deserialize)]
-pub(crate) struct StoredSummary {
+pub struct StoredSummary {
     pub id: String,
     pub email: String,
     pub name: Option<String>,
@@ -159,7 +159,7 @@ impl IndexDocument for AccountIndex {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct State {
+pub struct State {
     source: u8,
     stamp: Option<String>,
     offset: u64,
@@ -191,7 +191,7 @@ pub(crate) struct State {
 }
 
 impl State {
-    pub(crate) fn for_document(
+    pub fn for_document(
         version: String,
         current_id: Option<String>,
         detail_schema: u32,
@@ -209,7 +209,7 @@ impl State {
 
 impl IndexStore<AccountIndex> {
     /// Returns None while the legacy index is still the source of truth.
-    pub(crate) fn active_contains_account(&self, id: &str) -> Result<Option<bool>, String> {
+    pub fn active_contains_account(&self, id: &str) -> Result<Option<bool>, String> {
         let mut conn = self.open()?;
         let tx = conn.transaction().map_err(error)?;
         let state = read_state(&tx)?;
@@ -226,7 +226,7 @@ impl IndexStore<AccountIndex> {
     }
 
     /// The caller holds the cross-process account index write lock.
-    pub(crate) fn remove_active_account(&self, id: &str) -> Result<(), String> {
+    pub fn remove_active_account(&self, id: &str) -> Result<(), String> {
         let mut conn = self.open()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -248,7 +248,7 @@ impl IndexStore<AccountIndex> {
 }
 
 impl<T: IndexDocument> IndexStore<T> {
-    pub(crate) fn new(root: PathBuf) -> Self {
+    pub fn new(root: PathBuf) -> Self {
         Self {
             root,
             old_root: None,
@@ -257,34 +257,34 @@ impl<T: IndexDocument> IndexStore<T> {
         }
     }
 
-    pub(crate) fn with_old_root(mut self, path: PathBuf) -> Self {
+    pub fn with_old_root(mut self, path: PathBuf) -> Self {
         if self.root != path {
             self.old_root = Some(path);
         }
         self
     }
 
-    pub(crate) fn with_legacy_path(mut self, path: &Path) -> Self {
+    pub fn with_legacy_path(mut self, path: &Path) -> Self {
         if path.file_name().is_some_and(|name| name != T::LEGACY_FILE) {
             self.legacy_override = Some(path.to_path_buf());
         }
         self
     }
 
-    pub(crate) fn legacy_path(&self) -> PathBuf {
+    pub fn legacy_path(&self) -> PathBuf {
         self.legacy_override
             .clone()
             .unwrap_or_else(|| self.root.join(T::LEGACY_FILE))
     }
 
-    pub(crate) fn database_path(&self) -> PathBuf {
+    pub fn database_path(&self) -> PathBuf {
         match &self.legacy_override {
             Some(path) => path.with_extension("sqlite"),
             None => self.root.join(T::DATABASE),
         }
     }
 
-    pub(crate) fn has_legacy_source(&self) -> Result<bool, String> {
+    pub fn has_legacy_source(&self) -> Result<bool, String> {
         for source in [1, 2] {
             if self.source_path(source).try_exists().map_err(error)? {
                 return Ok(true);
@@ -293,7 +293,7 @@ impl<T: IndexDocument> IndexStore<T> {
         Ok(false)
     }
 
-    pub(crate) fn active_path(&self) -> Result<PathBuf, String> {
+    pub fn active_path(&self) -> Result<PathBuf, String> {
         let path = self.database_path();
         if path.try_exists().map_err(error)? && read_state(&self.open()?)?.complete {
             return Ok(path);
@@ -301,16 +301,16 @@ impl<T: IndexDocument> IndexStore<T> {
         Ok(self.legacy_path())
     }
 
-    pub(crate) fn migration_key(&self) -> String {
+    pub fn migration_key(&self) -> String {
         format!("{}:{}", T::KEY, self.legacy_path().display())
     }
 
-    pub(crate) fn lock_writes(&self) -> Result<File, String> {
+    pub fn lock_writes(&self) -> Result<File, String> {
         self.lock_writes_with_wait(LOCK_WAIT)?
             .ok_or_else(|| "账号索引正在由另一个进程更新，请重试".into())
     }
 
-    pub(crate) fn try_lock_writes(&self) -> Result<Option<File>, String> {
+    pub fn try_lock_writes(&self) -> Result<Option<File>, String> {
         self.lock_writes_with_wait(Duration::ZERO)
     }
 
@@ -481,13 +481,33 @@ impl<T: IndexDocument> IndexStore<T> {
         Ok(conn)
     }
 
-    pub(crate) fn load(&self) -> Result<IndexRead<T>, String> {
+    pub fn load(&self) -> Result<IndexRead<T>, String> {
         // Reads before cutover also work when the data directory cannot create
         // a database. Once a database exists, errors must not reveal stale JSON.
         if !self.database_path().try_exists().map_err(error)? {
             return self.read_legacy(&State::default());
         }
-        let mut conn = self.open()?;
+        self.load_from(self.open()?)
+    }
+
+    /// 列表读取既不创建数据库，也不触发升级或回写旧 JSON。
+    pub fn snapshot(&self) -> Result<IndexRead<T>, String> {
+        let path = self.database_path();
+        if !path.try_exists().map_err(error)? {
+            return self.read_legacy(&State::default());
+        }
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(error)?;
+        conn.busy_timeout(Duration::from_millis(100)).map_err(error)?;
+        let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(error)?;
+        // 从 v3 开始才有提供方摘要 payload，v4 只增加索引。
+        if !matches!(version, 3 | 4) {
+            return Err("账号索引数据库版本不支持只读查询".into());
+        }
+        self.load_from(conn)
+    }
+
+    fn load_from(&self, mut conn: Connection) -> Result<IndexRead<T>, String> {
         let tx = conn.transaction().map_err(error)?;
         let state = read_state(&tx)?;
         if state.complete {
@@ -511,7 +531,7 @@ impl<T: IndexDocument> IndexStore<T> {
         self.read_legacy(&state)
     }
 
-    pub(crate) fn active_ids_by_provider_user(
+    pub fn active_ids_by_provider_user(
         &self,
         user_id: &str,
     ) -> Result<Option<Vec<String>>, String> {
@@ -535,7 +555,7 @@ impl<T: IndexDocument> IndexStore<T> {
 
     /// Read only summary columns for account identity. A legacy JSON document
     /// can still supply candidates while its SQLite migration is in progress.
-    pub(crate) fn matching_summaries(
+    pub fn matching_summaries(
         &self,
         matcher: AccountSummaryMatch<'_>,
         schedule_email_index: impl FnOnce(PathBuf),
@@ -588,7 +608,7 @@ impl<T: IndexDocument> IndexStore<T> {
         }
     }
 
-    pub(crate) fn active_revision(&self) -> Result<Option<u64>, String> {
+    pub fn active_revision(&self) -> Result<Option<u64>, String> {
         if !self.database_path().try_exists().map_err(error)? {
             return Ok(None);
         }
@@ -596,7 +616,7 @@ impl<T: IndexDocument> IndexStore<T> {
         Ok(if state.complete { state.revision } else { None })
     }
 
-    pub(crate) fn missing_identity_batch(
+    pub fn missing_identity_batch(
         &self,
         after: i64,
     ) -> Result<Option<(u64, u32, Vec<(i64, String)>)>, String> {
@@ -626,7 +646,7 @@ impl<T: IndexDocument> IndexStore<T> {
         Ok(Some((revision, state.identity_maintenance_version, ids)))
     }
 
-    pub(crate) fn commit_identity_batch(
+    pub fn commit_identity_batch(
         &self,
         revision: u64,
         rows: &[StoredSummary],
@@ -666,16 +686,16 @@ impl<T: IndexDocument> IndexStore<T> {
         Ok(true)
     }
 
-    pub(crate) fn active_current(&self) -> Result<Option<Option<String>>, String> {
+    pub fn active_current(&self) -> Result<Option<Option<String>>, String> {
         let state = read_state(&self.open()?)?;
         Ok(state.complete.then_some(state.current_id))
     }
 
-    pub(crate) fn replace(&self, index: &T) -> Result<(), String> {
+    pub fn replace(&self, index: &T) -> Result<(), String> {
         self.replace_with_removals(index, &[])
     }
 
-    pub(crate) fn replace_with_removals(
+    pub fn replace_with_removals(
         &self,
         index: &T,
         removed: &[String],
@@ -685,7 +705,7 @@ impl<T: IndexDocument> IndexStore<T> {
 
     /// A single batch can own the per-provider staging directory. All three
     /// operations run under lock_writes. No SQLite transaction spans file I/O.
-    pub(crate) fn begin_detail_delete(&self, ids: &[String]) -> Result<(), String> {
+    pub fn begin_detail_delete(&self, ids: &[String]) -> Result<(), String> {
         let conn = self.open()?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS pending_detail_delete (
@@ -702,7 +722,7 @@ impl<T: IndexDocument> IndexStore<T> {
         Ok(())
     }
 
-    pub(crate) fn pending_detail_delete(&self) -> Result<(Vec<String>, bool), String> {
+    pub fn pending_detail_delete(&self) -> Result<(Vec<String>, bool), String> {
         let conn = self.open()?;
         let (json, committed): (String, bool) = conn
             .query_row(
@@ -714,14 +734,14 @@ impl<T: IndexDocument> IndexStore<T> {
         Ok((serde_json::from_str(&json).map_err(error)?, committed))
     }
 
-    pub(crate) fn finish_detail_delete(&self) -> Result<(), String> {
+    pub fn finish_detail_delete(&self) -> Result<(), String> {
         self.open()?
             .execute("DELETE FROM pending_detail_delete WHERE singleton=1", [])
             .map(|_| ())
             .map_err(error)
     }
 
-    pub(crate) fn commit_detail_delete(&self, index: &T, removed: &[String]) -> Result<(), String> {
+    pub fn commit_detail_delete(&self, index: &T, removed: &[String]) -> Result<(), String> {
         self.replace_inner(index, removed, true)
     }
 
@@ -798,7 +818,7 @@ impl<T: IndexDocument> IndexStore<T> {
         Ok(())
     }
 
-    pub(crate) fn detail_recovery_complete(&self) -> Result<bool, String> {
+    pub fn detail_recovery_complete(&self) -> Result<bool, String> {
         if !self.database_path().try_exists().map_err(error)? {
             return Ok(false);
         }
@@ -806,7 +826,7 @@ impl<T: IndexDocument> IndexStore<T> {
         Ok(state.complete && state.detail_recovery_complete)
     }
 
-    pub(crate) fn missing_recovery_ids(&self, ids: &[String]) -> Result<Vec<String>, String> {
+    pub fn missing_recovery_ids(&self, ids: &[String]) -> Result<Vec<String>, String> {
         let mut conn = self.open()?;
         let tx = conn.transaction().map_err(error)?;
         let state = read_state(&tx)?;
@@ -832,7 +852,7 @@ impl<T: IndexDocument> IndexStore<T> {
         Ok(missing)
     }
 
-    pub(crate) fn recover_details_batch(
+    pub fn recover_details_batch(
         &self,
         rows: &[StoredSummary],
         finished: bool,
@@ -906,7 +926,7 @@ impl<T: IndexDocument> IndexStore<T> {
 
     /// The caller holds the cross-process write lock. Before cutover the
     /// normal snapshot writer is used so the old reference cannot win later.
-    pub(crate) fn set_active_current(&self, id: &str) -> Result<bool, String> {
+    pub fn set_active_current(&self, id: &str) -> Result<bool, String> {
         let mut conn = self.open()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -957,11 +977,11 @@ impl<T: IndexDocument> IndexStore<T> {
         }
     }
 
-    pub(crate) fn migrate_batch(&self) -> Result<bool, String> {
+    pub fn migrate_batch(&self) -> Result<bool, String> {
         self.migrate_with_detail_fallback(false)
     }
 
-    pub(crate) fn migrate_with_detail_fallback(&self, has_details: bool) -> Result<bool, String> {
+    pub fn migrate_with_detail_fallback(&self, has_details: bool) -> Result<bool, String> {
         let mut conn = self.open()?;
         let before = read_state(&conn)?;
         if before.complete {

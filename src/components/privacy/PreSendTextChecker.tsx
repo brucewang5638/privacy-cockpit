@@ -193,14 +193,14 @@ export function PreSendTextChecker({
           </p>
         </div>
         <div className="pst-head-actions">
-          <button
+          {!text && <button
             type="button"
             className="dt-btn-ghost"
             onClick={() => handleTextChange(SYNTHETIC_ERROR_LOG_SAMPLE)}
           >
             <Sparkles size={12} aria-hidden="true" />
             <span>试用示例</span>
-          </button>
+          </button>}
           {text && (
             <button
               type="button"
@@ -252,7 +252,7 @@ export function PreSendTextChecker({
                   {lineSummary} 可能含有敏感信息
                 </div>
                 <div className="pst-verdict-sub">
-                  先删掉含密码的行。保留错误码和出错位置，方便 AI 排查。
+                  {cleanedByLineRemoval.trim() ? '先删掉敏感行或隐藏其中的敏感内容。保留错误码和出错位置。' : '删行后没有剩余文字。请隐藏敏感内容，或手动修改。'}
                 </div>
               </div>
             </div>
@@ -260,6 +260,7 @@ export function PreSendTextChecker({
               <button
                 type="button"
                 className="dt-btn-primary"
+                disabled={!cleanedByLineRemoval.trim()}
                 onClick={() => void handleRemoveAllAndCopy()}
               >
                 {copiedMode === 'lines' ? (
@@ -320,6 +321,10 @@ export function PreSendTextChecker({
             </div>
           </div>
         )
+      )}
+
+      {copiedMode && (
+        <p className="pst-scope-note" role="status">已复制。回到原来的对话，替换原文并核对后再发送。</p>
       )}
 
       {copyError && (

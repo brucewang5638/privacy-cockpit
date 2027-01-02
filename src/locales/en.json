@@ -1787,7 +1787,7 @@
   "instances": {
     "title": "Instances",
     "subtitle": "Isolated profiles for multi-account parallel runs.",
-    "archivedNotice": "Multi-instance (isolated instance launch) has been archived to bak/isolated-instances/.",
+    "archivedNotice": "Multi-instance (isolated instance launch) has been archived.",
     "defaultName": "Default Instance",
     "readTimeout": "The instance list took too long to load. Please try again.",
     "noMatches": "No matching instances",

@@ -800,6 +800,7 @@ pub async fn launch_proxy(account_id: &str) -> Result<LaunchProxy, String> {
 
 /// How host-side requests leave for one account, after the binding has been validated.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(test)]
 enum HostRoute {
     /// No record or a follow setting: try the Cockpit-wide unified exit, then caller defaults.
     Default,
@@ -808,6 +809,7 @@ enum HostRoute {
     /// Resource or direct exit: use the account's stable loopback entry.
     Entry,
 }
+#[cfg(test)]
 fn host_route(setting: Option<&Setting>) -> HostRoute {
     match setting {
         Some(setting) if setting.disabled => HostRoute::NoProxy,
@@ -818,6 +820,7 @@ fn host_route(setting: Option<&Setting>) -> HostRoute {
 
 /// Host-side requests (quota, token refresh) share the account's stable entry.
 /// Unbound accounts keep the caller's defaults so the process-level global proxy still applies.
+#[cfg(test)]
 pub async fn client_builder(
     account_id: &str,
     builder: reqwest::ClientBuilder,
@@ -860,29 +863,12 @@ pub async fn client_builder(
 }
 
 /// Shared-default HTTP client routed through the account's exit. Errors never fall back.
+#[cfg(test)]
 pub async fn http_client(account_id: &str, timeout_secs: u64) -> Result<reqwest::Client, String> {
     client_builder(account_id, reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs)))
         .await?
         .build()
         .map_err(|_| "ANTIGRAVITY_PROXY_CLIENT_FAILED".to_string())
-}
-
-pub(super) fn http_client_for_launch_proxy(
-    launch_proxy: &LaunchProxy,
-    timeout_secs: u64,
-) -> Result<reqwest::Client, String> {
-    let builder = reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs));
-    let builder = match launch_proxy {
-        LaunchProxy::Follow => crate::utils::http::apply_platform_proxy(builder, "antigravity")?,
-        LaunchProxy::Direct => builder.no_proxy(),
-        LaunchProxy::Entry(port) => builder.no_proxy().proxy(
-            reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).map_err(|_| "PROXY_INVALID_URL")?,
-        ),
-        LaunchProxy::Legacy(url) => builder.no_proxy().proxy(
-            reqwest::Proxy::all(url.as_str()).map_err(|_| "PROXY_INVALID_URL")?,
-        ),
-    };
-    builder.build().map_err(|_| "ANTIGRAVITY_PROXY_CLIENT_FAILED".into())
 }
 
 pub async fn dependencies(source_id: &str) -> Result<Vec<Dependency>, String> {

@@ -24,13 +24,14 @@ fn list_targets() -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// 向所有装了 CodeBuddy 插件的 JetBrains IDE 注入账号登录态。
+/// 只向选中且装有 CodeBuddy 插件的 JetBrains IDE 写入账号登录态。
 ///
 /// 编排在 core 的 `codebuddy_inject::inject_jetbrains`，本命令只做确认校验与日志。
 /// 不关闭 IDE：返回结构化字段（target / reloadHintCode），文案由前端 i18n 渲染。
 #[tauri::command]
 pub async fn inject_codebuddy_cn_to_jetbrains(
     account_id: String,
+    config_dir: String,
     confirm_token: Option<String>,
 ) -> Result<serde_json::Value, String> {
     // 纵深防御：一次性令牌校验（见 inject_confirm_token）。
@@ -40,7 +41,7 @@ pub async fn inject_codebuddy_cn_to_jetbrains(
     )?;
     let id = account_id.clone();
     let outcome = tauri::async_runtime::spawn_blocking(move || {
-        modules::codebuddy_inject::inject_jetbrains(&id)
+        modules::codebuddy_inject::inject_jetbrains(&id, &config_dir)
     })
     .await
     .map_err(|error| error.to_string())??;

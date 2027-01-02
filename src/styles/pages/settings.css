@@ -2,10 +2,6 @@
    Settings Page
    ============================================ */
 
-.settings-page {
-  width: 100%;
-}
-
 .settings-section {
   background: var(--bg-secondary);
   border-radius: var(--radius-lg);
@@ -36,14 +32,3 @@
   border-bottom: none;
   padding-bottom: 0;
 }
-
-.settings-item-label {
-  color: var(--text-secondary);
-  font-size: 14px;
-}
-
-.settings-item-value {
-  color: var(--text-primary);
-  font-size: 14px;
-}
-

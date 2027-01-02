@@ -32,10 +32,10 @@ test('privacy consent revoke and backend read failure both fail closed without t
   );
   let backendFail = false;
   const mod = loadHookModule(
-    new URL('../stores/useSelfPrivacyStore.ts', import.meta.url),
+    new URL('../stores/privacy/useSelfPrivacyStore.ts', import.meta.url),
     {
-      '../services/privacyDlpService': { DEFAULT_DLP_ACTIONS },
-      '../services/privacyShieldService': {
+      '../../services/privacyDlpService': { DEFAULT_DLP_ACTIONS },
+      '../../services/privacyShieldService': {
         fetchConsentFromBackend: async () => {
           if (backendFail) throw new Error('CONSENT_READ_FAILED');
           return { basicUsageStatsEnabled: true, localSemanticEnabled: true, consentState: 'configured' };

@@ -3,7 +3,7 @@ import { AlertTriangle, Check, ChevronDown, ChevronUp, Copy, FolderOpen, X } fro
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { useWindowsOperationDialogStore } from "../stores/useWindowsOperationDialogStore";
+import { useWindowsOperationDialogStore } from "../stores/shell/useWindowsOperationDialogStore";
 import {
   parseWindowsOperationError,
   redactWindowsOperationError,

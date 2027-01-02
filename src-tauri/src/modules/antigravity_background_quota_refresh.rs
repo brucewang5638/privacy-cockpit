@@ -33,14 +33,12 @@ impl Queue {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Trigger {
-    Wakeup,
     OAuth,
     Import,
 }
 
 static IMPORT_QUEUE: LazyLock<Mutex<Queue>> = LazyLock::new(|| Mutex::new(Queue::default()));
 static IMPORT_READY: Notify = Notify::const_new();
-static WAKEUP_QUEUE: LazyLock<Mutex<Queue>> = LazyLock::new(|| Mutex::new(Queue::default()));
 static OAUTH_QUEUE: LazyLock<Mutex<Queue>> = LazyLock::new(|| Mutex::new(Queue::default()));
 
 // Leave one of the three CLI slots free for interactive quota checks.
@@ -123,7 +121,6 @@ async fn drain_imports<F: std::future::Future<Output = ()>>(
 
 pub(crate) fn schedule(app: &AppHandle, ids: impl IntoIterator<Item = String>, trigger: Trigger) {
     let (queue, reason) = match trigger {
-        Trigger::Wakeup => (&*WAKEUP_QUEUE, "wakeup-quota-refresh"),
         Trigger::OAuth => (&*OAUTH_QUEUE, "oauth-quota-refresh"),
         Trigger::Import => (&*IMPORT_QUEUE, "import-quota-refresh"),
     };
@@ -167,9 +164,6 @@ pub(crate) fn schedule(app: &AppHandle, ids: impl IntoIterator<Item = String>, t
                 );
             }
             tokio::task::yield_now().await;
-        }
-        if matches!(trigger, Trigger::Wakeup) {
-            publish();
         }
     });
 }

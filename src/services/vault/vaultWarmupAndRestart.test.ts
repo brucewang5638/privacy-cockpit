@@ -10,7 +10,6 @@ test('vaultWarmupService picks short random prompts and dispatches Antigravity &
       '@tauri-apps/api/core': {
         invoke: async (cmd: string, args?: Record<string, unknown>) => {
           calls.push({ cmd, args });
-          if (cmd === 'fetch_available_models') return [{ id: 'gemini-3-flash' }];
           return { ok: true };
         },
       },
@@ -45,8 +44,10 @@ test('vaultWarmupService picks short random prompts and dispatches Antigravity &
   assert.equal(summary.succeeded, 2);
   assert.equal(summary.failed, 0);
   assert.equal(summary.unsupported, 1);
-  assert.ok(calls.some((c) => c.cmd === 'wakeup_ensure_runtime_ready'));
-  assert.ok(calls.some((c) => c.cmd === 'trigger_wakeup' && c.args?.accountId === 'agy-1' && c.args?.model === 'gemini-3-flash'));
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].cmd, 'warmup_antigravity_account');
+  assert.equal(calls[0].args?.accountId, 'agy-1');
+  assert.ok(warmup.WARMUP_PROMPTS.includes(calls[0].args?.prompt));
   assert.ok(calls.some((c) => c.cmd === 'testCodexWakeup' && (c.args?.ids as string[])[0] === 'cx-1'));
 });
 
@@ -70,7 +71,8 @@ test('vaultClientRestartService routes restart commands per platform', async () 
   await restart.restartPlatformClient('antigravity');
   await restart.restartPlatformClient('antigravity_ide');
   await restart.restartPlatformClient('codex');
-  await restart.restartPlatformClient('claude_manager');
+  assert.equal(restart.supportsClientRestart('claude_manager'), false);
+  await assert.rejects(() => restart.restartPlatformClient('claude_manager'), /暂不支持一键重启/);
   await restart.restartPlatformClient('zed');
 
   assert.deepEqual(
@@ -79,7 +81,6 @@ test('vaultClientRestartService routes restart commands per platform', async () 
       'antigravity_launch_current:legacy',
       'antigravity_launch_current:ide',
       'codex_start_instance:__default__',
-      'claude_start_instance:__default__',
       'zed_restart_default_session:',
     ],
   );

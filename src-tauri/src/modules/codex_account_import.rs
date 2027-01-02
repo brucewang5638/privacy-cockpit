@@ -175,6 +175,15 @@ fn import_account_struct(account: CodexAccount) -> Result<CodexAccount, String> 
     if account.is_api_key_auth() || account.openai_api_key.is_some() {
         let api_key = normalize_optional_ref(account.openai_api_key.as_deref())
             .ok_or("API Key 账号缺少 OPENAI_API_KEY")?;
+        // 先检查模型映射和接入条件。无效的迁移记录不能先创建一个使用默认路由的账号。
+        let mappings = normalize_api_model_mappings(account.api_model_mappings.clone())?;
+        if let Some(mode) = account.api_instance_access_mode.as_deref() {
+            if !matches!(mode, DEEPSEEK_ACCESS_MODE_DIRECT | DEEPSEEK_ACCESS_MODE_GATEWAY | DEEPSEEK_ACCESS_MODE_CDP)
+                || (mode == DEEPSEEK_ACCESS_MODE_DIRECT && !account_supports_provider_direct_access(&account))
+            {
+                return Err("导入账号的接入方式不受当前供应商支持".to_string());
+            }
+        }
         let mut api_acc = upsert_api_key_account(
             api_key,
             account.api_base_url.clone(),
@@ -195,6 +204,24 @@ fn import_account_struct(account: CodexAccount) -> Result<CodexAccount, String> 
             Some(account.api_model_audio_support.clone()),
         )?;
         let mut changed = false;
+        // 上方复用普通新增流程。完整账号记录还需要恢复模型别名、入口和启动模型。
+        if !mappings.is_empty() {
+            api_acc.api_model_mappings = mappings;
+            api_acc.api_model_context_windows = normalize_api_model_context_windows(
+                account.api_model_context_windows.clone(),
+                &api_acc.api_model_catalog,
+                &api_acc.api_model_mappings,
+            );
+            changed = true;
+        }
+        if account.api_instance_access_mode.is_some() {
+            api_acc.api_instance_access_mode = account.api_instance_access_mode.clone();
+            changed = true;
+        }
+        if account.api_startup_model.is_some() {
+            api_acc.api_startup_model = account.api_startup_model.clone();
+            changed = true;
+        }
         if !account.api_image_generation_account_ids.is_empty()
             || !account.api_image_generation_account_models.is_empty()
         {
@@ -3583,4 +3610,75 @@ fn extract_codex_tokens_from_credentials_value(
     }
 
     None
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn portable_codex_two_stores_preserve_model_settings_after_restart() {
+    // 独立进程隔离缓存和账号根目录，第三个进程只读目标机落盘文件。
+    const PHASE: &str = "COCKPIT_TEST_PORTABLE_CODEX_PHASE";
+    const FIXTURE: &str = "COCKPIT_TEST_PORTABLE_CODEX_INPUT";
+    let Ok(phase) = std::env::var(PHASE) else {
+        let temp = tempfile::tempdir().unwrap();
+        for stage in ["export", "import", "reopen"] {
+            let dir = temp.path().join(if stage == "export" { "source" } else { "target" });
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000);
+            }
+            let result = cmd.arg("portable_codex_two_stores")
+                .env(PHASE, stage)
+                .env(FIXTURE, temp.path().join("selected.json"))
+                .env("COCKPIT_TOOLS_TEST_DATA_DIR", &dir)
+                .env("COCKPIT_TOOLS_DATA_DIR", &dir)
+                .env("CODEX_HOME", dir.join("profile"))
+                .output().unwrap();
+            let report = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && report.contains("1 passed"), "{stage}: {report}");
+        }
+        return;
+    };
+    let file = PathBuf::from(std::env::var_os(FIXTURE).unwrap());
+    assert_eq!(account::get_data_dir().unwrap().parent(), file.parent());
+    let key = "sk-synthetic-test-only-00000000000000";
+    let id = build_api_key_account_id(key);
+    if phase == "export" {
+        let mut source = upsert_api_key_account(
+            key.into(), Some("https://example.invalid/v1".into()), None, None, Some("Example".into()),
+            vec!["model-1".into()], Some(false), Some("responses".into()), false, true, Default::default(),
+            None, Some("test".into()), None, None, None, None,
+        ).unwrap();
+        source.api_model_mappings = vec![CodexApiModelMapping {
+            client_model: "alias".into(), upstream_model: "model-1".into(),
+        }];
+        source.api_startup_model = Some("model-1".into());
+        source.api_instance_access_mode = Some("direct".into());
+        source.api_model_context_windows.insert("model-1".into(), 64000);
+        source.tags = Some(vec!["test".into()]);
+        source.account_note = Some("sample".into());
+        save_account(&source).unwrap();
+        std::fs::write(file, export_accounts(&[id]).unwrap().json).unwrap();
+    } else if phase == "import" {
+        assert!(load_account(&id).is_none());
+        let imported = import_from_json(&std::fs::read_to_string(&file).unwrap()).await.unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].id, id);
+    } else {
+        let source: Vec<CodexAccount> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let saved = load_account(&id).unwrap();
+        let origin = &source[0];
+        assert_eq!(origin.api_model_mappings.len(), 1);
+        assert_eq!(saved.api_model_mappings, origin.api_model_mappings);
+        assert_eq!(saved.api_startup_model, origin.api_startup_model);
+        assert_eq!(saved.api_instance_access_mode, origin.api_instance_access_mode);
+        assert_eq!(saved.api_model_context_windows, origin.api_model_context_windows);
+        assert_eq!(saved.tags, origin.tags);
+        assert_eq!(saved.account_note, origin.account_note);
+        assert_eq!(saved.api_base_url, origin.api_base_url);
+        assert_eq!(saved.api_model_catalog, origin.api_model_catalog);
+        assert!(saved.openai_api_key == origin.openai_api_key);
+    }
 }

@@ -7,6 +7,8 @@ import {
   getQuotaAlertTargetPage,
   isClaudeWindowsAppLaunchTarget,
   isTraePlatformApp,
+  isVaultPage,
+  RENDERABLE_PAGE_VALUES,
   isVersionLowerThan,
   normalizeQuotaAlertPlatform,
   normalizeStartupPagePreference,
@@ -57,7 +59,10 @@ test('buildExternalImportDedupeKey includes all identifying URL and token fields
 });
 
 test('quota alert platform normalization and route/label/quick-settings mapping stay consistent', () => {
-  assert.equal(normalizeQuotaAlertPlatform('claude-cli'), 'claude');
+  for (const platform of ['claude', 'claude-cli', 'claude_manager', 'claude_code', 'claude_desktop']) {
+    assert.equal(normalizeQuotaAlertPlatform(platform), 'claude');
+    assert.equal(getQuotaAlertTargetPage(normalizeQuotaAlertPlatform(platform)), 'claude');
+  }
   assert.equal(normalizeQuotaAlertPlatform('trae-solo-cn'), 'trae');
   assert.equal(normalizeQuotaAlertPlatform('workbuddy_ai'), 'workbuddy_ai');
   assert.equal(normalizeQuotaAlertPlatform('unknown'), 'antigravity');
@@ -66,6 +71,8 @@ test('quota alert platform normalization and route/label/quick-settings mapping 
   assert.equal(getQuotaAlertTargetPage('codebuddy_cn'), 'codebuddy-cn');
   assert.equal(getQuotaAlertTargetPage('antigravity'), 'overview');
   assert.equal(getQuotaAlertQuickSettingsType('claude'), 'claude');
+  assert.equal(getQuotaAlertQuickSettingsType('trae-solo-cn'), 'trae_solo_cn');
+  assert.equal(getQuotaAlertQuickSettingsType('unknown'), null);
   assert.equal(getQuotaAlertQuickSettingsType('antigravity'), 'antigravity');
 
   const t = (_key: string, fallback: string) => fallback;
@@ -76,4 +83,18 @@ test('quota alert platform normalization and route/label/quick-settings mapping 
   assert.equal(isClaudeWindowsAppLaunchTarget('C:\\Program Files\\Claude.exe'), false);
   assert.equal(isTraePlatformApp('trae_solo_cn'), true);
   assert.equal(isTraePlatformApp('cursor'), false);
+});
+
+test('旧启动入口映射到实际可见的页面，平台入口均能打开账号库', () => {
+  assert.equal(normalizeStoredActivePage('codex-api-service'), 'codex');
+  assert.equal(normalizeStartupPagePreference('antigravity-usage'), 'usage-forecast');
+  assert.equal(normalizeStoredActivePage('manual'), null);
+  const pages = RENDERABLE_PAGE_VALUES.filter(page => !isVaultPage(page));
+  assert.deepEqual(pages, [
+    'dashboard', 'privacy-shield', 'extensions-hub', 'data-manager', 'usage-forecast',
+    'mcp-manager', 'skills-manager', 'settings',
+  ]);
+  for (const page of ['overview', 'claude-cli', 'codex', 'trae-cn'] as const) {
+    assert.ok(isVaultPage(page));
+  }
 });

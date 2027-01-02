@@ -4,7 +4,6 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { readTextFile, stat, writeTextFile } from '@tauri-apps/plugin-fs';
-import { restartCodexLocalAccessSidecar } from '../../services/codexLocalAccessService';
 import { listenSafely } from '../../utils/tauriEventListener';
 import { ModalErrorMessage, useModalErrorState } from '../ModalErrorMessage';
 import { SingleSelectDropdown } from '../SingleSelectDropdown';
@@ -27,8 +26,7 @@ export function CodexModelConfigTransferModal({ instanceId, onClose, onImported 
   const [jsonContent, setJsonContent] = useState('');
   const [strategy, setStrategy] = useState<'keep_existing' | 'replace'>('keep_existing');
   const [preview, setPreview] = useState<CodexModelConfigImportPreview | null>(null);
-  const [busy, setBusy] = useState<'preview' | 'import' | 'export' | 'file' | 'reload' | null>(null);
-  const [applyFailed, setApplyFailed] = useState(false);
+  const [busy, setBusy] = useState<'preview' | 'import' | 'export' | 'file' | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const error = useModalErrorState();
@@ -63,7 +61,7 @@ export function CodexModelConfigTransferModal({ instanceId, onClose, onImported 
       if (disposed || !mounted.current || !watch || watch.revision !== payload.revision
         || watch.instanceId !== payload.instanceId || watch.generation !== generation.current) return;
       applyErrorRevision.current = payload.revision;
-      setApplyFailed(true); setNotice(null);
+      setNotice(null);
       error.report(t('codex.modelConfig.errors.apply', { error: payload.error }));
     }).then((stop) => { if (disposed) stop(); else unlisten = stop; }).catch((value) => {
       console.warn('[CodexModelConfig] Failed to listen for gateway application errors', value);
@@ -74,11 +72,11 @@ export function CodexModelConfigTransferModal({ instanceId, onClose, onImported 
   useEffect(() => {
     generation.current += 1;
     setBusy(null); setPreview(null); error.clear(); setFieldError(null); setNotice(null);
-    applyWatch.current = null; applyErrorRevision.current = null; setApplyFailed(false);
+    applyWatch.current = null; applyErrorRevision.current = null;
   }, [instanceId]);
   const clear = () => { error.clear(); setFieldError(null); setNotice(null); };
   const invalidate = () => { generation.current += 1; setBusy(null); setPreview(null); clear();
-    applyWatch.current = null; setApplyFailed(false); };
+    applyWatch.current = null; };
   const report = (value: unknown, fallback = 'invalid') => error.report(t(codexModelConfigErrorKey(value, fallback)));
 
   async function chooseFile() {
@@ -124,7 +122,7 @@ export function CodexModelConfigTransferModal({ instanceId, onClose, onImported 
     clear(); setBusy('import'); mutationInFlight.current = true;
     const request = ++generation.current;
     applyWatch.current = { revision: preview.revision, instanceId, generation: request };
-    applyErrorRevision.current = null; setApplyFailed(false);
+    applyErrorRevision.current = null;
     try {
       const result = await importCodexModelConfig({ instanceId, jsonContent, conflictStrategy: strategy, expectedRevision: preview.revision });
       if (!mounted.current || request !== generation.current) return;
@@ -138,19 +136,6 @@ export function CodexModelConfigTransferModal({ instanceId, onClose, onImported 
       mutationInFlight.current = false;
       if (mounted.current && request === generation.current) setBusy(null);
     }
-  }
-
-  async function retryGateway() {
-    clear(); setBusy('reload'); const request = ++generation.current;
-    applyWatch.current = null;
-    try {
-      await restartCodexLocalAccessSidecar();
-      if (!mounted.current || request !== generation.current) return;
-      setApplyFailed(false); setNotice(t('codex.localAccess.restartSuccess'));
-    } catch (value) {
-      if (!mounted.current || request !== generation.current) return;
-      setApplyFailed(true); error.report(t('codex.modelConfig.errors.apply', { error: String(value) }));
-    } finally { if (mounted.current && request === generation.current) setBusy(null); }
   }
 
   async function exportConfig() {
@@ -299,11 +284,6 @@ export function CodexModelConfigTransferModal({ instanceId, onClose, onImported 
 
         <div className="codex-model-config-feedback">
           <ModalErrorMessage message={error.message} scrollKey={error.scrollKey} />
-          {applyFailed && (
-            <button type="button" className="btn btn-secondary btn-sm" disabled={Boolean(busy)} onClick={() => void retryGateway()}>
-              {t('codex.localAccess.restartAction')}
-            </button>
-          )}
           {notice && <p role="status">{notice}</p>}
         </div>
         <div className="modal-footer">

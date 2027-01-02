@@ -46,6 +46,7 @@ impl Default for ResumeSettings {
 }
 
 impl ResumeSettings {
+    #[cfg(test)]
     pub(crate) fn preparation_timeout(&self) -> Duration {
         // Bound the wait even when settings were edited outside the app.
         Duration::from_secs(match self.wait_seconds {
@@ -85,6 +86,7 @@ impl ResumeSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg(test)]
 pub(crate) struct QuotaRecoveryTurn {
     pub turn: String,
     pub account: String,
@@ -92,6 +94,7 @@ pub(crate) struct QuotaRecoveryTurn {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg(test)]
 pub(crate) struct QuotaRecovery {
     pub enabled_at: i64,
     pub generation: Uuid,
@@ -283,24 +286,7 @@ fn save_in_db(
     transaction.commit().map_err(|error| error.to_string())
 }
 
-pub(crate) fn quota_recovery_state(
-    instance: &str,
-) -> Result<Option<(ResumeSettings, QuotaRecovery)>, String> {
-    if !database_path()?.try_exists().map_err(|e| e.to_string())? {
-        return Ok(None);
-    }
-    let mut db = open()?;
-    let tx = db.transaction().map_err(|e| e.to_string())?;
-    let settings = read_settings(&tx, instance)?;
-    if !settings.resume_after_quota_reset
-        || !settings.enabled
-        || settings.target != ResumeTarget::Specific
-    {
-        return Ok(None);
-    }
-    Ok(read_quota_recovery_state(&tx, instance)?.map(|recovery| (settings, recovery)))
-}
-
+#[cfg(test)]
 fn read_quota_recovery_state(
     db: &Connection,
     instance: &str,
@@ -327,15 +313,7 @@ fn read_quota_recovery_state(
     .transpose()
 }
 
-pub(crate) fn record_quota_turn(
-    instance: &str,
-    expected: &ResumeSettings,
-    recovery: &QuotaRecovery,
-    turn: &QuotaRecoveryTurn,
-) -> Result<(), String> {
-    record_quota_turn_in_db(&mut open()?, instance, expected, recovery, turn)
-}
-
+#[cfg(test)]
 fn record_quota_turn_in_db(
     db: &mut Connection,
     instance: &str,
@@ -630,12 +608,7 @@ fn upgrade_preserves_the_opt_in_but_invalidates_unversioned_observations() {
     );
 }
 
-/// A confirmed previous runtime with no identifiable selection replaces any
-/// older selection. A stop with no previous process does not call this function.
-pub(crate) fn record_stopped_thread(instance: &str, thread: Option<Uuid>) -> Result<(), String> {
-    record_stopped_thread_in_db(&mut open()?, instance, thread)
-}
-
+#[cfg(test)]
 fn record_stopped_thread_in_db(
     db: &mut Connection,
     instance: &str,
@@ -702,13 +675,7 @@ fn take_stopped_thread_in_db(
         .transpose()
 }
 
-pub(crate) fn record_stopped_turns(
-    instance: &str,
-    batch: Option<ActiveDesktopRecovery>,
-) -> Result<(), String> {
-    record_stopped_turns_in_db(&mut open()?, instance, batch)
-}
-
+#[cfg(test)]
 fn record_stopped_turns_in_db(
     db: &mut Connection,
     instance: &str,
@@ -790,6 +757,7 @@ pub(crate) fn claim(
 }
 
 #[derive(Clone)]
+#[cfg(test)]
 pub(crate) struct DesktopResumeClaim {
     instance: String,
     thread: Uuid,
@@ -801,38 +769,7 @@ pub(crate) struct DesktopResumeClaim {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn claim_desktop_turn(
-    instance: &str,
-    thread: Uuid,
-    launch: &str,
-    expected: &ResumeSettings,
-    last_turn: Option<&str>,
-    quota: Option<&QuotaRecovery>,
-    stopped_turn: bool,
-    quota_failed: bool,
-) -> Result<Option<DesktopResumeClaim>, String> {
-    if stopped_turn {
-        if !expected.uses_all_running() && !config::get_user_config().allows_codex_active_switch() {
-            return Ok(None);
-        }
-    } else if !expected.enabled {
-        return Ok(None);
-    }
-    claim_desktop_turn_in_db(
-        &mut open()?,
-        instance,
-        thread,
-        launch,
-        expected,
-        last_turn,
-        quota,
-        stopped_turn,
-        quota_failed,
-        chrono::Utc::now().timestamp(),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn claim_desktop_turn_in_db(
     db: &mut Connection,
     instance: &str,
@@ -924,10 +861,7 @@ fn claim_desktop_turn_in_db(
     }))
 }
 
-pub(crate) fn quota_claim_is_current(claim: &DesktopResumeClaim) -> Result<bool, String> {
-    quota_claim_is_current_in_db(&mut open()?, claim)
-}
-
+#[cfg(test)]
 fn quota_claim_is_current_in_db(
     db: &mut Connection,
     claim: &DesktopResumeClaim,
@@ -956,10 +890,7 @@ fn quota_claim_is_current_in_db(
     .map_err(|e| e.to_string())
 }
 
-pub(crate) fn settle_desktop_turn(claim: &DesktopResumeClaim, outcome: &str) -> Result<(), String> {
-    settle_desktop_turn_in_db(&mut open()?, claim, outcome)
-}
-
+#[cfg(test)]
 fn settle_desktop_turn_in_db(
     db: &mut Connection,
     claim: &DesktopResumeClaim,

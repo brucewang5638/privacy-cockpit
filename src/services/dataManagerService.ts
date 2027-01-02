@@ -257,6 +257,7 @@ export interface BackupAgentPreview {
 }
 
 export interface BackupImportPreview {
+  previewId: string;
   archivePath: string;
   createdAtMs: number;
   sourceOs: string;
@@ -269,6 +270,7 @@ export interface BackupImportPreview {
 }
 
 export interface ImportBackupRequest {
+  previewId: string;
   archivePath: string;
   conflictPolicy: 'skip' | 'overwrite_with_backup';
   allowCredentials?: boolean;
@@ -305,15 +307,26 @@ export interface DataManagerAuditEntry {
   summary: string;
 }
 
+// 与 Rust 的 CleanupPreview 和 ACP Preview 一致，扫描总量不等于可删除的字节数。
 export interface OrphanDirPreview {
-  dirs?: Array<{ path: string; bytes?: number; name?: string }>;
-  totalBytes?: number;
+  directories: Array<{ path: string; platform: string; bytes: number | null; sizeError?: string | null }>;
+  skippedClients: string[];
+}
+
+export interface OrphanCleanupResult {
+  deleted: string[];
+  failed: Array<{ path: string; error: string }>;
+  skippedClients: string[];
+  freeSpaceChangeBytes: number | null;
 }
 
 export interface AcpStoragePreview {
-  previewId?: string;
-  totalBytes?: number;
-  recoveryBytes?: number;
+  id: string;
+  totalBytes: number;
+  activeBytes: number;
+  runtimeBytes: number;
+  recoveryBytes: number;
+  more: boolean;
 }
 
 export function formatBytes(bytes: number): string {
@@ -448,7 +461,7 @@ export async function scanOrphanInstances(): Promise<OrphanDirPreview | null> {
   return invoke<OrphanDirPreview>('scan_orphan_instance_dirs');
 }
 
-export async function deleteOrphanInstances(paths: string[]): Promise<unknown> {
+export async function deleteOrphanInstances(paths: string[]): Promise<OrphanCleanupResult> {
   return invoke('delete_orphan_instance_dirs', { paths });
 }
 
@@ -457,7 +470,7 @@ export async function scanAcpCache(): Promise<AcpStoragePreview | null> {
   return invoke<AcpStoragePreview>('scan_acp_storage');
 }
 
-export async function clearAcpCache(previewId: string, includeRecovery = false): Promise<unknown> {
+export async function clearAcpCache(previewId: string, includeRecovery = false): Promise<{ bytes: number; skipped: boolean }> {
   return invoke('clear_acp_storage', { previewId, includeRecovery });
 }
 

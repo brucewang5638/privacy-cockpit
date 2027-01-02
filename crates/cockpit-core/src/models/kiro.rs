@@ -67,6 +67,9 @@ pub struct KiroAccount {
 
     pub created_at: i64,
     pub last_used: i64,
+    /// Last successful credential switch; absent for historical/imported accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_switched_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +127,17 @@ pub struct KiroOAuthStartResponse {
     pub interval_seconds: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KiroOAuthLoginStartOptions {
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub start_url: Option<String>,
 }
 
 #[derive(Debug, Clone)]

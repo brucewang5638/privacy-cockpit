@@ -111,11 +111,6 @@ pub fn default_image_generation_models() -> Vec<String> {
     .collect()
 }
 
-/// Exact native Codex Images routes. Custom/vendor suffixes still require API keys.
-pub fn is_codex_oauth_image_model(model: &str) -> bool {
-    matches!(model.trim(), "gpt-image-2" | "gpt-image-2.5" | "gpt-image-2.5-sunburst" | "gpt-image-2.5-flare" | "gpt-image-2.6" | "gpt-image-2.6-sunburst" | "gpt-image-2.6-flare")
-}
-
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -141,12 +136,6 @@ impl From<StoredQuotaFloors> for CodexLocalAccessQuotaFloors {
             StoredQuotaFloors::Legacy(floor) => Self { hourly_percent: Some(floor), weekly_percent: Some(floor) },
             StoredQuotaFloors::Windows { hourly_percent, weekly_percent } => Self { hourly_percent, weekly_percent },
         }
-    }
-}
-
-impl CodexLocalAccessQuotaFloors {
-    pub fn is_empty(self) -> bool {
-        self.hourly_percent.is_none() && self.weekly_percent.is_none()
     }
 }
 
@@ -659,8 +648,6 @@ pub struct CodexLocalAccessApiKey {
     pub account_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub priority_account_ids: Vec<String>,
-    #[serde(default, skip_serializing)]
-    pub preferred_account_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_prefix: Option<String>,
     #[serde(default)]
@@ -710,22 +697,6 @@ pub enum CodexReasoningLevel {
     Xhigh,
     Max,
     Ultra,
-}
-
-impl CodexReasoningLevel {
-    pub(crate) fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "none" => Some(Self::None),
-            "minimal" => Some(Self::Minimal),
-            "low" => Some(Self::Low),
-            "medium" => Some(Self::Medium),
-            "high" => Some(Self::High),
-            "xhigh" => Some(Self::Xhigh),
-            "max" => Some(Self::Max),
-            "ultra" => Some(Self::Ultra),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -785,28 +756,6 @@ pub struct CodexLocalAccessQuotaReserve {
 }
 
 pub fn default_quota_safety_margin() -> i32 { 3 }
-
-pub const CODEX_CAPABILITY_IDS: &[&str] = &[
-    "function",
-    "custom",
-    "namespace",
-    "tool_search_client",
-    "responses_tool_search",
-    "code_mode_only",
-    "tool_search",
-    "web_search",
-    "image_generation",
-    "file_search",
-    "code_interpreter",
-    "computer_use",
-    "mcp",
-    "programmatic_tool_calling",
-    "image_input",
-    "file_input",
-    "audio_input",
-    "video_input",
-    "compact",
-];
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -888,21 +837,6 @@ pub struct AcpPoolModel {
     pub supports_images: bool,
     #[serde(default)]
     pub supports_embedded_context: bool,
-}
-
-impl AcpPoolModel {
-    pub(crate) fn advertised_window(model: &serde_json::Value) -> Option<i64> {
-        // A generation/output token limit is not the model context capacity.
-        [model, &model["_meta"], &model["model_info"]].into_iter().find_map(|fields| {
-            ["contextWindow", "context_window", "maxContextTokens", "codebuddy.ai/contextWindow",
-             "contextLength", "context_length", "maxContextWindow", "max_context_window"]
-                .iter()
-                .find_map(|key| {
-                    let value = &fields[*key];
-                    value.as_i64().or_else(|| value.as_str()?.trim().parse().ok()).filter(|n| *n > 0)
-                })
-        })
-    }
 }
 
 // Both ACP transports support concurrent client calls and their own search.
@@ -1185,13 +1119,6 @@ pub struct CodexLocalAccessInputTextStats {
     pub measured_requests: u64,
 }
 
-impl CodexLocalAccessInputTextStats {
-    pub(crate) fn add(&mut self, other: Self) {
-        self.characters = self.characters.saturating_add(other.characters);
-        self.measured_requests = self.measured_requests.saturating_add(other.measured_requests);
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexLocalAccessAccountStats {
@@ -1254,28 +1181,6 @@ pub struct CodexLocalAccessUsageTrendPoint {
     pub usage: CodexLocalAccessUsageStats,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexLocalAccessAccountWindowQuery {
-    pub account_id: String,
-    pub window_key: String,
-    pub start_at: i64,
-    pub end_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexLocalAccessAccountWindowStats {
-    pub account_id: String,
-    pub window_key: String,
-    pub request_count: u64,
-    pub input_tokens: u64,
-    pub cached_tokens: u64,
-    pub output_tokens: u64,
-    pub total_tokens: u64,
-    pub estimated_cost_usd: f64,
-}
-
 /// Immutable outbound route captured for a request; no credentials or raw URLs.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1294,25 +1199,6 @@ pub enum CodexLocalAccessSourceKind {
     Remote,
 }
 
-impl CodexLocalAccessSourceKind {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Local => "local",
-            Self::Lan => "lan",
-            Self::Remote => "remote",
-        }
-    }
-
-    pub(crate) fn from_str(value: &str) -> Option<Self> {
-        match value {
-            "local" => Some(Self::Local),
-            "lan" => Some(Self::Lan),
-            "remote" => Some(Self::Remote),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexLocalAccessConnectionSource {
@@ -1323,11 +1209,6 @@ pub struct CodexLocalAccessConnectionSource {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexLocalAccessUsageEvent {
-    #[serde(skip)]
-    pub(crate) local_rejection: bool,
-    /// Internal atomic audit companion; never treated as usage or accepted from sidecars.
-    #[serde(skip)]
-    pub(crate) rejection_diagnostics: Option<Box<CodexLocalAccessRequestDetail>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -1530,27 +1411,6 @@ pub struct CodexLocalAccessStats {
     pub events: Vec<CodexLocalAccessUsageEvent>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexLocalAccessUsageEventPage {
-    pub events: Vec<CodexLocalAccessUsageEvent>,
-    pub total: u64,
-    pub page: u32,
-    pub page_size: u32,
-    pub total_pages: u32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexLocalAccessCapabilityFallbackTrace {
-    pub reason: String,
-    pub capabilities: Vec<String>,
-    pub from_account_id: String,
-    pub from_model: String,
-    pub to_account_id: String,
-    pub to_model: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexLocalAccessAuthorizationFallbackTrace {
@@ -1575,205 +1435,6 @@ pub struct CodexLocalAccessServiceTierAdaptation {
     pub requested_tier: String,
     pub sent_tier: String,
     pub reason: String,
-}
-
-impl CodexLocalAccessServiceTierAdaptation {
-    pub(crate) fn is_valid_for_route(&self, route: Option<&str>) -> bool {
-        if self.requested_tier.is_empty() || self.requested_tier.len() > 64
-            || !self.requested_tier.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-            return false;
-        }
-        match (route, self.reason.as_str()) {
-            (Some("official"), "official_default_only") => self.sent_tier == "default"
-                && !matches!(self.requested_tier.as_str(), "auto" | "default"),
-            (Some("local_gateway"), "member_speed" | "gateway_default") =>
-                matches!(self.sent_tier.as_str(), "default" | "priority" | "ultrafast"),
-            _ => false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexLocalAccessImageRequestDiagnostic {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requested_model: Option<String>,
-    pub upstream_model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub responses_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upstream_status: Option<u16>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum CodexAffinitySource {
-    Assigned,
-    Reused,
-    Parent,
-    Pinned,
-}
-
-/// The identifiers are random, local to this running scheduler. No API key,
-/// raw routing identity or prompt content is stored in the affinity trace.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexSessionAffinity {
-    pub source: CodexAffinitySource,
-    pub(crate) gateway: uuid::Uuid,
-    pub(crate) binding: uuid::Uuid,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) alias: Option<uuid::Uuid>,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
-    pub active: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexLocalAccessRequestAttempt {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_outcome: Option<crate::modules::codex_native_api::diagnostics::ClientOutcome>,
-    /// Derived for the local detail dialog only, never part of request storage.
-    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
-    pub account_quota_note: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_reasoning: Option<crate::modules::codex_native_api::diagnostics::ReasoningSnapshot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upstream_reasoning: Option<crate::modules::codex_native_api::diagnostics::ReasoningSnapshot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_affinity: Option<CodexSessionAffinity>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_request: Option<CodexLocalAccessImageRequestDiagnostic>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_size: Option<crate::modules::codex_native_api::diagnostics::RequestSize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upstream_request_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub responses_history_rejection: Option<crate::modules::codex_native_api::diagnostics::ResponsesHistoryRejection>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub overload_retry: Option<crate::modules::codex_native_api::diagnostics::OverloadRetry>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authorization_route: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authorization_fallback: Option<CodexLocalAccessAuthorizationFallbackTrace>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service_tier_adaptation: Option<CodexLocalAccessServiceTierAdaptation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upstream_request_id: Option<String>,
-    pub sequence: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transport_error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transport_pool_retired: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transport_http1_fallback: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upstream_http_version: Option<String>,
-    #[serde(default)]
-    pub upstream_identity_metadata_captured: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upstream_installation_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upstream_chatgpt_account_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account_identity: Option<crate::modules::codex_api_identity::InstallationProfile>,
-    #[serde(default)]
-    pub upstream_identity_captured: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upstream_session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upstream_thread_id: Option<String>,
-    #[serde(default)]
-    pub account_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account_email: Option<String>,
-    #[serde(default)]
-    pub model_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_model: Option<String>,
-    #[serde(default)]
-    pub transport: String,
-    #[serde(default)]
-    pub started_at_ms: i64,
-    #[serde(default)]
-    pub latency_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<u16>,
-    #[serde(default)]
-    pub success: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error_category: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error_message: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure_phase: Option<String>,
-    /// Only records an actual capability-driven selection, not ordinary retries.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capability_fallback: Option<CodexLocalAccessCapabilityFallbackTrace>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexLocalAccessRequestPayload {
-    pub stage: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attempt_sequence: Option<u32>,
-    #[serde(default)]
-    pub transport: String,
-    #[serde(default)]
-    pub content_type: String,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub headers: HashMap<String, String>,
-    #[serde(default)]
-    pub body: String,
-    #[serde(default)]
-    pub truncated: bool,
-    #[serde(default)]
-    pub original_bytes: u64,
-    /// SHA-256 of the redacted local snapshot, never of secret-bearing source bytes.
-    #[serde(default)]
-    pub sha256: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexLocalAccessRequestDetail {
-    pub request_id: String,
-    #[serde(default)]
-    pub client_identity_metadata_captured: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_installation_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_chatgpt_account_id: Option<String>,
-    #[serde(default)]
-    pub client_identity_captured: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_thread_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub first_response_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure_phase: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_optional_diagnostic_items")]
-    pub attempts: Vec<CodexLocalAccessRequestAttempt>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connection_recovery: Option<crate::modules::codex_native_api::diagnostics::ConnectionRecoveryDiagnostic>,
-    #[serde(default, deserialize_with = "deserialize_optional_diagnostic_items")]
-    pub payloads: Vec<CodexLocalAccessRequestPayload>,
-    #[serde(default)]
-    pub captured_at_ms: i64,
-    #[serde(default)]
-    pub truncated: bool,
-}
-
-fn deserialize_optional_diagnostic_items<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    // Legacy sidecars serialize absent Go slices as null when body recording is off.
-    Option::<Vec<T>>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1949,57 +1610,6 @@ pub struct CodexLocalAccessTestResult {
     pub latency_ms: Option<u64>,
     pub output: Option<String>,
     pub failure: Option<CodexLocalAccessTestFailure>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexLocalAccessChatMessage {
-    pub role: String,
-    pub content: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexLocalAccessChatResult {
-    pub model_id: String,
-    pub latency_ms: Option<u64>,
-    pub output: Option<String>,
-    pub failure: Option<CodexLocalAccessTestFailure>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexLocalAccessPortCleanupResult {
-    pub killed_count: u32,
-    pub state: CodexLocalAccessState,
-}
-
-/// 实例级本地网关（provider gateway / 混合模型路由 / 绑定 OAuth 本地网关）的运行态快照。
-///
-/// 仅面向 UI 只读展示：端口与密钥来自 profile 级 `state.json`，`status` 由进程状态与
-/// sidecar 健康探测共同决定，不能仅凭文件存在推断“正在运行”。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexInstanceGatewayView {
-    pub id: String,
-    pub kind: String,
-    pub runtime_id: String,
-    pub profile_dir: String,
-    pub instance_id: String,
-    pub instance_name: String,
-    pub is_default: bool,
-    pub account_id: Option<String>,
-    pub account_label: Option<String>,
-    pub bind_host: String,
-    pub port: Option<u16>,
-    pub base_url: Option<String>,
-    pub wire_api: Option<String>,
-    pub upstream_models: Vec<String>,
-    pub status: String,
-    pub managed: bool,
-    pub log_api_key_id: String,
-    /// 最近一次启动自愈失败原因；成功恢复或探测到运行中时为空。
-    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

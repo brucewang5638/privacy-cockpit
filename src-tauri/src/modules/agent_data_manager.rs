@@ -66,12 +66,6 @@ impl DeleteMode {
         }
     }
 
-    pub fn from_option(raw: Option<&str>) -> Self {
-        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("permanent") => DeleteMode::Permanent,
-            _ => DeleteMode::Trash,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -858,6 +852,7 @@ pub fn get_cached_overview() -> Option<AgentDataOverview> {
     Some(overview)
 }
 
+#[cfg(test)]
 fn scan_with_registry(
     home: &Path,
     roaming: Option<&Path>,

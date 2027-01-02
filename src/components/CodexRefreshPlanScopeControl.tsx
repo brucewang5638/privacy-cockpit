@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useCodexAccountStore } from '../stores/useCodexAccountStore';
+import { useCodexAccountStore } from '../stores/accounts/useCodexAccountStore';
 import { isStandardCodexOAuthAccount } from '../types/codex';
 import {
   ALL_CODEX_AUTO_REFRESH_PLAN_KEYS,

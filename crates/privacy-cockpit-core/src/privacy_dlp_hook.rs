@@ -294,7 +294,8 @@ pub fn add_dlp_allowlist_entry_with_ttl_at(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(48).collect::<String>())
-        .unwrap_or_else(|| mask_snippet(trimmed));
+        // 备注会持久化，不能复用界面预览里保留首尾字符的掩码。
+        .unwrap_or_else(|| format!("例外 {}", &Uuid::new_v4().simple().to_string()[..8]));
     let now = Utc::now().timestamp();
     let expires_at = ttl_days
         .filter(|d| *d > 0)
@@ -408,7 +409,7 @@ pub fn powershell_hook_script_content() -> &'static str {
 # Reads JSON payload from stdin + optional sibling dlp-policy.json (8 categories + SHA-256 allowlist).
 # Enforced action semantics (exactly 3 behaviors):
 #   block (legacy confirm) -> exit 2 (BLOCK submission)
-#   warn  (legacy redact/info) -> warning on stderr + exit 0 (raw prompt IS sent)
+#   warn  (legacy redact/info) -> systemMessage + local diagnostic + exit 0 (unchanged prompt)
 #   off -> skipped
 #   standard error -> warning on stderr + exit 1
 #   enhanced error -> fail-closed exit 2
@@ -434,6 +435,16 @@ function Write-Utf8Stderr([string]$Line) {
         $stderrWriter.WriteLine($Line)
     } else {
         [Console]::Error.WriteLine($Line)
+    }
+}
+
+function Stop-DlpSubmission {
+    # Claude Code 默认在拦截提示末尾附上原文。只请求隐藏这段回显，不能据此推断客户端没有本地记录。
+    # 无论客户端能否解析提示或标准输出能否写入，都必须保留退出码 2 的阻断语义。
+    try {
+        [Console]::Out.WriteLine('{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","suppressOriginalPrompt":true}}')
+    } finally {
+        exit 2
     }
 }
 
@@ -631,22 +642,27 @@ try {
                 $lineNum = Get-LineNumber $prompt $m.Index
                 $keyHint = Get-SafeKeyHint $r.name $token
                 $guidance = Get-RuleGuidance $r.name $keyHint
-                Write-Utf8Stderr "[Songsong DLP] 这条消息已被拦下（规则: $($r.name)）"
+                Write-Utf8Stderr "[Songsong DLP] 本次检查已要求客户端阻止发送（规则 $($r.name)）"
                 Write-Utf8Stderr "第 $lineNum 行可能包含$($guidance.desc)。"
                 Write-Utf8Stderr $guidance.step
                 Write-Utf8Stderr "保留错误码和出错位置，AI 仍然能帮你排查问题。"
                 if ($null -ne $stderrWriter) { $stderrWriter.Dispose() }
-                exit 2
+                Stop-DlpSubmission
             }
             $warnLine = Get-LineNumber $prompt $m.Index
-            $warnTag = "$($r.name)(第${warnLine}行)"
+            # 只返回行号和类别，不回显命中内容或断言客户端已经送达。
+            $warnDesc = (Get-RuleGuidance $r.name '').desc
+            $warnTag = "第 $warnLine 行可能包含$warnDesc（$($r.name)(第${warnLine}行)）"
             if ($warnings -notcontains $warnTag) {
                 $warnings += $warnTag
             }
         }
     }
     if ($warnings.Count -gt 0) {
-        Write-Utf8Stderr "[Songsong DLP] Warning (prompt sent unmodified): matched rule(s): $($warnings -join ', ')."
+        # 客户端在成功退出时可能忽略标准错误。systemMessage 只给用户提示，不向模型追加上下文。
+        $notice = "[Songsong DLP] 仅提醒，已放行，未修改原文。$($warnings -join '，')。建议替换敏感内容后再提问。"
+        Write-Utf8Stderr $notice
+        [Console]::Out.WriteLine((@{ systemMessage = $notice } | ConvertTo-Json -Compress))
     }
     if ($null -ne $stderrWriter) { $stderrWriter.Dispose() }
     exit 0
@@ -655,7 +671,7 @@ try {
     if ($Mode -eq 'enhanced') {
         Write-Utf8Stderr "[Songsong DLP] Blocked (fail-closed): hook parse or runtime error ($errType)."
         if ($null -ne $stderrWriter) { $stderrWriter.Dispose() }
-        exit 2
+        Stop-DlpSubmission
     }
     Write-Utf8Stderr "[Songsong DLP] Warning: hook parse or runtime error ($errType)."
     if ($null -ne $stderrWriter) { $stderrWriter.Dispose() }
@@ -1351,6 +1367,21 @@ mod tests {
     }
 
     #[test]
+    fn unnamed_exception_must_not_persist_even_partial_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.json");
+        for note in [None, Some("  ")] {
+            let saved = add_dlp_allowlist_entry_at(
+                &path, "api_key_jwt", "HEAD-example-only-TAIL", note,
+            ).unwrap();
+            assert_eq!(saved.allowlist.len(), 1);
+            assert!(!saved.allowlist[0].label.trim().is_empty());
+            let disk = fs::read_to_string(&path).unwrap();
+            assert!(!disk.contains("HEAD") && !disk.contains("TAIL"));
+        }
+    }
+
+    #[test]
     fn dlp_policy_migrates_legacy_actions_and_never_stores_plaintext() {
         let dir = tempdir().expect("tempdir");
         let policy_path = dir.path().join(DLP_POLICY_FILE);
@@ -1571,6 +1602,24 @@ mod tests {
             "raw secret leaked into stderr: {}",
             out.message
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn powershell_hook_warning_gives_line_and_action_without_claiming_delivery() {
+        let _guard = PS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempdir().unwrap();
+        let installed = install_prompt_hooks_to(dir.path(), "standard", None, None).unwrap();
+        let script = PathBuf::from(installed.hook_script_path);
+        let sample = serde_json::json!({"prompt": "Error 502\ncontact demo@example.com"}).to_string();
+        let result = execute_hook_selftest(&script, "standard", &sample, 10000).unwrap();
+        assert_eq!(result.exit_code, Some(0));
+        assert!(!result.blocked);
+        assert!(result.message.contains("第 2 行"), "{result:?}");
+        assert!(result.message.contains("未修改原文"));
+        assert!(result.message.contains("替换"));
+        assert!(!result.message.contains("prompt sent"));
+        assert!(!result.message.contains("demo@example.com"));
     }
 
     #[cfg(target_os = "windows")]

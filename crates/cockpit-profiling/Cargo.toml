@@ -1,0 +1,13 @@
+[package]
+name = "cockpit-profiling"
+version = "0.1.2"
+edition = "2021"
+publish = false
+
+[dependencies]
+chrono.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true

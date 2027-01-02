@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { useAppBackgroundStore } from '../stores/useAppBackgroundStore';
+import { useAppBackgroundStore } from '../stores/shell/useAppBackgroundStore';
 import { appBackgroundStyle, type AppBackgroundSettings } from '../utils/appBackground';
 import './AppBackground.css';
 

@@ -1,76 +1,18 @@
+use crate::modules::account_batch_delete;
+use crate::modules::codex_switch_control::{
+    clear_codex_switch_cancel, ensure_codex_switch_not_cancelled, request_codex_switch_cancel,
+    request_post_refresh, is_deferred_auto_switch, CODEX_AUTO_SWITCH_WAITING_FOR_IDLE,
+    CODEX_AUTO_SWITCH_SELECTION_CHANGED,
+};
 // Codex 账号命令实现。
 //
 // 本片段由 `commands/codex.rs` 通过 `include!` 纳入 `commands::codex` 模块，负责账号读取、
 // 切换、OAuth、导入导出、配额和唤醒命令。对外调用仍使用 `commands::codex::<command>`，
 // 不会因为物理拆分改变 Tauri command 名称或 Rust 调用路径。
 
-const POST_REFRESH_RUNNING: u8 = 1;
-const POST_REFRESH_PENDING: u8 = 2;
-static CODEX_POST_REFRESH_STATE: AtomicU8 = AtomicU8::new(0);
 static CODEX_AUTO_SWITCH_RECHECK_SCHEDULED: AtomicBool = AtomicBool::new(false);
 const CODEX_AUTO_SWITCH_RECHECK_INTERVAL: Duration = Duration::from_secs(10);
-const CODEX_AUTO_SWITCH_WAITING_FOR_IDLE: &str = "CODEX_AUTO_SWITCH_WAITING_FOR_IDLE";
-const CODEX_AUTO_SWITCH_SELECTION_CHANGED: &str = "CODEX_AUTO_SWITCH_SELECTION_CHANGED";
-
-struct CodexPostRefreshRun<'a> {
-    state: &'a AtomicU8,
-    owns_worker: bool,
-}
-
-impl<'a> CodexPostRefreshRun<'a> {
-    fn request(state: &'a AtomicU8) -> Option<Self> {
-        let previous = state.fetch_or(
-            POST_REFRESH_RUNNING | POST_REFRESH_PENDING,
-            Ordering::AcqRel,
-        );
-        (previous & POST_REFRESH_RUNNING == 0).then(|| Self {
-            state,
-            owns_worker: true,
-        })
-    }
-
-    async fn drain<F, Fut>(mut self, mut check: F)
-    where
-        F: FnMut() -> Fut,
-        Fut: std::future::Future<Output = ()>,
-    {
-        loop {
-            // Requests before this point are covered by the snapshot about to be read.
-            self.state.fetch_and(!POST_REFRESH_PENDING, Ordering::AcqRel);
-            check().await;
-            // Release ownership only if no refresh completed during the check.
-            if self.state.compare_exchange(
-                POST_REFRESH_RUNNING,
-                0,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-                .is_ok()
-            {
-                self.owns_worker = false;
-                return;
-            }
-        }
-    }
-}
-
-impl Drop for CodexPostRefreshRun<'_> {
-    fn drop(&mut self) {
-        if self.owns_worker {
-            self.state.store(0, Ordering::Release);
-        }
-    }
-}
-
-const CODEX_BATCH_DELETE_JOBS_DIR: &str = "codex_batch_delete_jobs";
-const ANTIGRAVITY_BATCH_DELETE_JOBS_DIR: &str = "antigravity_batch_delete_jobs";
-const ANTIGRAVITY_BATCH_DELETE_PREFIX: &str = "antigravity-delete-";
 const CODEX_MAIL_PREVIEW_MAX_BYTES: usize = 512 * 1024;
-static CODEX_BATCH_DELETE_JOBS: LazyLock<Mutex<HashMap<String, CodexBatchDeleteJob>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static BATCH_DELETE_SNAPSHOT_LOCK: Mutex<()> = Mutex::new(());
-static CODEX_SWITCH_CANCEL_REQUESTS: LazyLock<Mutex<HashSet<String>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
 static CODEX_AUTO_SWITCH_LAST_DEFER_KEY: LazyLock<Mutex<Option<String>>> =
     LazyLock::new(|| Mutex::new(None));
 
@@ -96,32 +38,6 @@ fn clear_codex_auto_switch_defer_log() {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     *last = None;
-}
-
-fn request_codex_switch_cancel(account_id: &str) {
-    CODEX_SWITCH_CANCEL_REQUESTS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .insert(account_id.to_string());
-}
-
-fn clear_codex_switch_cancel(account_id: &str) {
-    CODEX_SWITCH_CANCEL_REQUESTS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(account_id);
-}
-
-fn ensure_codex_switch_not_cancelled(account_id: &str) -> Result<(), String> {
-    if CODEX_SWITCH_CANCEL_REQUESTS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .contains(account_id)
-    {
-        Err("CODEX_START_CANCELLED".to_string())
-    } else {
-        Ok(())
-    }
 }
 
 struct CodexSwitchProgressGuard {
@@ -165,625 +81,30 @@ fn emit_codex_switch_step(
     );
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexBatchDeleteJobStatus {
-    job_id: String,
-    status: String,
-    total: usize,
-    completed: usize,
-    failed: usize,
-    errors: Vec<CodexBatchDeleteError>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CodexBatchDeleteError {
-    account_id: String,
-    error: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CodexBatchDeleteJob {
-    status: String,
-    total: usize,
-    completed: usize,
-    failed: usize,
-    errors: Vec<CodexBatchDeleteError>,
-    account_ids: Vec<String>,
-    next_index: usize,
-    #[serde(default)]
-    api_service_cleaned: bool,
-    created_at: i64,
-    updated_at: i64,
-    #[serde(skip)]
-    worker_running: bool,
-}
-
 fn now_unix_seconds() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-fn get_batch_delete_jobs_dir(job_id: &str) -> PathBuf {
-    let data_dir = account::get_data_dir()
-        .or_else(|_| account::resolve_data_dir())
-        .unwrap_or_else(|_| crate::modules::data_paths::fallback_data_dir());
-    data_dir.join(if job_id.starts_with(ANTIGRAVITY_BATCH_DELETE_PREFIX) {
-        ANTIGRAVITY_BATCH_DELETE_JOBS_DIR
-    } else {
-        CODEX_BATCH_DELETE_JOBS_DIR
-    })
-}
-
-fn sanitize_codex_batch_delete_job_id(job_id: &str) -> Result<String, String> {
-    let trimmed = job_id.trim();
-    if trimmed.is_empty() {
-        return Err("批量删除任务 ID 为空".to_string());
-    }
-    if !trimmed
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-    {
-        return Err("批量删除任务 ID 不合法".to_string());
-    }
-    Ok(trimmed.to_string())
-}
-
-fn codex_batch_delete_job_snapshot_path(job_id: &str) -> Result<PathBuf, String> {
-    let safe_id = sanitize_codex_batch_delete_job_id(job_id)?;
-    Ok(get_batch_delete_jobs_dir(&safe_id).join(format!("{}.json", safe_id)))
-}
-
-fn ensure_codex_batch_delete_jobs_dir(path: &Path) -> Result<(), String> {
-    if path.is_dir() {
-        return Ok(());
-    }
-    if path.exists() {
-        return Err(format!(
-            "创建 Codex 批量删除任务目录失败: path={} 不是目录",
-            path.display()
-        ));
-    }
-    fs::create_dir(path).map_err(|error| {
-        format!(
-            "创建 Codex 批量删除任务目录失败: path={}, error={}",
-            path.display(),
-            error
-        )
-    })
-}
-
-fn save_codex_batch_delete_job_snapshot(
-    job_id: &str,
-    job: &CodexBatchDeleteJob,
-) -> Result<(), String> {
-    let path = codex_batch_delete_job_snapshot_path(job_id)?;
-    if let Some(parent) = path.parent() {
-        ensure_codex_batch_delete_jobs_dir(parent)?;
-    }
-    let content = serde_json::to_string_pretty(job)
-        .map_err(|error| format!("序列化 Codex 批量删除任务失败: {}", error))?;
-    let tmp_path = path.with_extension("json.tmp");
-    fs::write(&tmp_path, content).map_err(|error| {
-        format!(
-            "写入 Codex 批量删除任务快照失败: path={}, error={}",
-            tmp_path.display(),
-            error
-        )
-    })?;
-    fs::rename(&tmp_path, &path).map_err(|error| {
-        let _ = fs::remove_file(&tmp_path);
-        format!(
-            "更新 Codex 批量删除任务快照失败: path={}, error={}",
-            path.display(),
-            error
-        )
-    })
-}
-
-fn save_codex_batch_delete_job_snapshot_best_effort(job_id: &str, job: &CodexBatchDeleteJob) {
-    if let Err(error) = save_codex_batch_delete_job_snapshot(job_id, job) {
-        logger::log_warn(&format!(
-            "[Codex Batch Delete] 保存任务快照失败: job_id={}, error={}",
-            job_id, error
-        ));
-    }
-}
-
-fn load_codex_batch_delete_job_snapshot(
-    job_id: &str,
-) -> Result<Option<CodexBatchDeleteJob>, String> {
-    let path = codex_batch_delete_job_snapshot_path(job_id)?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let content = fs::read_to_string(&path).map_err(|error| {
-        format!(
-            "读取 Codex 批量删除任务快照失败: path={}, error={}",
-            path.display(),
-            error
-        )
-    })?;
-    let mut job: CodexBatchDeleteJob = serde_json::from_str(&content).map_err(|error| {
-        format!(
-            "解析 Codex 批量删除任务快照失败: path={}, error={}",
-            path.display(),
-            error
-        )
-    })?;
-    if job.status == "running" {
-        job.status = "paused".to_string();
-    }
-    Ok(Some(job))
-}
-
-fn remove_codex_batch_delete_job_snapshot(job_id: &str) {
-    if let Ok(path) = codex_batch_delete_job_snapshot_path(job_id) {
-        let _ = fs::remove_file(path);
-    }
-}
-
-fn ensure_codex_batch_delete_job_loaded(job_id: &str) -> Result<(), String> {
-    {
-        let jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
-        if jobs.contains_key(job_id) {
-            return Ok(());
-        }
-    }
-    let _snapshot_lock = BATCH_DELETE_SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner()).contains_key(job_id) {
-        return Ok(());
-    }
-    let Some(job) = load_codex_batch_delete_job_snapshot(job_id)? else {
-        return Err("批量删除任务不存在".to_string());
-    };
-    let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
-    jobs.entry(job_id.to_string()).or_insert(job);
-    Ok(())
-}
-
-fn codex_batch_delete_status(job_id: &str, job: &CodexBatchDeleteJob) -> CodexBatchDeleteJobStatus {
-    CodexBatchDeleteJobStatus {
-        job_id: job_id.to_string(),
-        status: job.status.clone(),
-        total: job.total,
-        completed: job.completed,
-        failed: job.failed,
-        errors: job.errors.clone(),
-    }
-}
-
-fn get_codex_batch_delete_job_status(job_id: &str) -> Result<CodexBatchDeleteJobStatus, String> {
-    ensure_codex_batch_delete_job_loaded(job_id)?;
-    let jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
-    let job = jobs
-        .get(job_id)
-        .ok_or_else(|| "批量删除任务不存在".to_string())?;
-    Ok(codex_batch_delete_status(job_id, job))
-}
-
-async fn run_account_pool_cleanup_best_effort<F>(
-    scope: &str,
-    account_count: usize,
-    timeout: Duration,
-    cleanup: F,
-) where
-    F: std::future::Future<Output = Result<(), String>>,
-{
-    if account_count == 0 {
-        return;
-    }
-    match tokio::time::timeout(timeout, cleanup).await {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
-            logger::log_warn(&format!(
-                "[Codex Delete] 删除前移除 API 服务账号池引用失败，继续删除本地账号: scope={}, account_count={}, error={}",
-                scope,
-                account_count,
-                error
-            ));
-        }
-        Err(_) => {
-            logger::log_warn(&format!(
-                "[Codex Delete] 删除前移除 API 服务账号池引用超时，继续删除本地账号: scope={}, account_count={}",
-                scope,
-                account_count
-            ));
-        }
-    }
-}
-
-async fn cleanup_accounts_from_api_service_best_effort(scope: &str, account_ids: &[String]) {
-    run_account_pool_cleanup_best_effort(
-        scope,
-        account_ids.len(),
-        Duration::from_secs(5),
-        codex_local_access::remove_deleted_accounts_from_local_access_pool(account_ids),
-    )
-    .await;
-}
-
-fn spawn_accounts_cleanup_from_api_service(scope: String, account_ids: Vec<String>) {
-    if account_ids.is_empty() {
-        return;
-    }
-    tauri::async_runtime::spawn(async move {
-        cleanup_accounts_from_api_service_best_effort(&scope, &account_ids).await;
-    });
-}
-
-async fn run_codex_batch_delete_job(job_id: String) {
-    let antigravity = job_id.starts_with(ANTIGRAVITY_BATCH_DELETE_PREFIX);
-    loop {
-        let (next_account_id, cleanup_ids, notify) = {
-            let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(job) = jobs.get_mut(&job_id) else {
-                return;
-            };
-            let notify = antigravity && job.completed > job.failed;
-            if job.status == "paused" {
-                job.updated_at = now_unix_seconds();
-                job.worker_running = false;
-                (None, None, notify)
-            } else if job.next_index >= job.account_ids.len() {
-                job.status = if job.failed > 0 {
-                    "failed".to_string()
-                } else {
-                    "completed".to_string()
-                };
-                job.updated_at = now_unix_seconds();
-                job.worker_running = false;
-                let cleanup_ids = if antigravity || job.api_service_cleaned {
-                    None
-                } else {
-                    job.api_service_cleaned = true;
-                    let failed_ids = job
-                        .errors
-                        .iter()
-                        .map(|error| error.account_id.as_str())
-                        .collect::<HashSet<_>>();
-                    Some(
-                        job.account_ids
-                            .iter()
-                            .filter(|account_id| !failed_ids.contains(account_id.as_str()))
-                            .cloned()
-                            .collect(),
-                    )
-                };
-                (None, cleanup_ids, notify)
-            } else {
-                (Some(job.account_ids[job.next_index].clone()), None, false)
-            }
-        };
-
-        let Some(next_account_id) = next_account_id else {
-            persist_batch_delete_progress(&job_id).await;
-            if notify {
-                crate::modules::websocket::broadcast_data_changed("accounts_deleted");
-            }
-            if let Some(account_ids) = cleanup_ids {
-                spawn_accounts_cleanup_from_api_service(format!("batch_job:{job_id}"), account_ids);
-            }
-            return;
-        };
-        let remove_account_id = next_account_id.clone();
-        let result = tauri::async_runtime::spawn_blocking(move || {
-            if antigravity {
-                account::delete_accounts(&[remove_account_id])
-            } else {
-                codex_account::remove_account(&remove_account_id)
-            }
-        })
-        .await
-        .map_err(|error| format!("批量删除后台任务失败: {}", error))
-        .and_then(|result| result);
-
-        if result.is_ok() && !antigravity {
-            let account_id = next_account_id.clone();
-            if let Err(error) =
-                codex_wakeup::remove_deleted_accounts_from_tasks(std::slice::from_ref(&account_id))
-                    .await
-            {
-                logger::log_warn(&format!(
-                    "[Codex Batch Delete] 清理唤醒任务账号引用失败: job_id={}, account_id={}, error={}",
-                    job_id, account_id, error
-                ));
-            }
-        }
-
-        {
-            let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(job) = jobs.get_mut(&job_id) else {
-                return;
-            };
-            job.completed += 1;
-            job.next_index += 1;
-            if let Err(error) = result {
-                job.failed += 1;
-                job.errors.push(CodexBatchDeleteError {
-                    account_id: next_account_id,
-                    error,
-                });
-            }
-            job.updated_at = now_unix_seconds();
-        }
-        persist_batch_delete_progress(&job_id).await;
-        tokio::task::yield_now().await;
-    }
-}
-
-fn persist_current_batch_delete_job(job_id: &str) {
-    // Serialize snapshot writes with removal and read the latest state after
-    // acquiring the disk lock, so a queued writer cannot undo pause or clear.
-    let _snapshot_lock = BATCH_DELETE_SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let snapshot = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner()).get(job_id).cloned();
-    if let Some(snapshot) = snapshot {
-        save_codex_batch_delete_job_snapshot_best_effort(job_id, &snapshot);
-    }
-}
-
-async fn persist_batch_delete_progress(job_id: &str) {
-    let job_id = job_id.to_owned();
-    let _ = tauri::async_runtime::spawn_blocking(move || persist_current_batch_delete_job(&job_id)).await;
-}
-
-pub(super) fn start_account_batch_delete_job(
-    account_ids: Vec<String>,
-    antigravity: bool,
-) -> Result<CodexBatchDeleteJobStatus, String> {
-    let mut seen = HashSet::new();
-    let normalized_ids: Vec<String> = account_ids
-        .into_iter()
-        .map(|id| id.trim().to_string())
-        .filter(|id| !id.is_empty() && (!antigravity || seen.insert(id.clone())))
-        .collect();
-    if normalized_ids.is_empty() {
-        return Ok(CodexBatchDeleteJobStatus {
-            job_id: String::new(),
-            status: "completed".to_string(),
-            total: 0,
-            completed: 0,
-            failed: 0,
-            errors: Vec::new(),
-        });
-    }
-
-    let platform = if antigravity { "antigravity" } else { "codex" };
-    let job_id = format!("{platform}-delete-{}", uuid::Uuid::new_v4());
-    let now = now_unix_seconds();
-    let job = CodexBatchDeleteJob {
-        status: "running".to_string(),
-        total: normalized_ids.len(),
-        completed: 0,
-        failed: 0,
-        errors: Vec::new(),
-        account_ids: normalized_ids,
-        next_index: 0,
-        api_service_cleaned: false,
-        created_at: now,
-        updated_at: now,
-        worker_running: true,
-    };
-    // 任务快照用于崩溃恢复，但不能阻断实际删除。某些 Windows 数据目录位于
-    // junction/reparse point 下时，创建新目录可能返回 ERROR_UNTRUSTED_MOUNT_POINT。
-    {
-        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
-        jobs.insert(job_id.clone(), job);
-    }
-    persist_current_batch_delete_job(&job_id);
-    let task_job_id = job_id.clone();
-    tauri::async_runtime::spawn(async move {
-        run_codex_batch_delete_job(task_job_id).await;
-    });
-
-    get_codex_batch_delete_job_status(&job_id)
-}
-
-fn resume_codex_batch_delete_job(job_id: &str) -> Result<CodexBatchDeleteJobStatus, String> {
-    ensure_codex_batch_delete_job_loaded(job_id)?;
-    let should_spawn = {
-        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
-        let job = jobs
-            .get_mut(job_id)
-            .ok_or_else(|| "批量删除任务不存在".to_string())?;
-        if matches!(job.status.as_str(), "completed" | "failed" | "running") {
-            return Ok(codex_batch_delete_status(job_id, job));
-        }
-        job.status = "running".to_string();
-        job.updated_at = now_unix_seconds();
-        let should_spawn = !job.worker_running;
-        job.worker_running = true;
-        should_spawn
-    };
-    persist_current_batch_delete_job(job_id);
-    if should_spawn {
-        let task_job_id = job_id.to_string();
-        tauri::async_runtime::spawn(async move {
-            run_codex_batch_delete_job(task_job_id).await;
-        });
-    }
-    get_codex_batch_delete_job_status(job_id)
-}
-
-fn pause_codex_batch_delete_job(job_id: &str) -> Result<CodexBatchDeleteJobStatus, String> {
-    ensure_codex_batch_delete_job_loaded(job_id)?;
-    let snapshot = {
-        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
-        let job = jobs
-            .get_mut(job_id)
-            .ok_or_else(|| "批量删除任务不存在".to_string())?;
-        if job.status == "running" {
-            job.status = "paused".to_string();
-            job.updated_at = now_unix_seconds();
-        }
-        job.clone()
-    };
-    persist_current_batch_delete_job(job_id);
-    Ok(codex_batch_delete_status(job_id, &snapshot))
-}
-
-fn retry_failed_codex_batch_delete_job(job_id: &str) -> Result<CodexBatchDeleteJobStatus, String> {
-    ensure_codex_batch_delete_job_loaded(job_id)?;
-    let should_spawn = {
-        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
-        let job = jobs
-            .get_mut(job_id)
-            .ok_or_else(|| "批量删除任务不存在".to_string())?;
-        if job.worker_running || job.status == "running" || job.errors.is_empty() {
-            return Ok(codex_batch_delete_status(job_id, job));
-        }
-        let mut retry_ids = Vec::new();
-        for error in &job.errors {
-            if !retry_ids.contains(&error.account_id) {
-                retry_ids.push(error.account_id.clone());
-            }
-        }
-        job.account_ids = retry_ids;
-        job.total = job.account_ids.len();
-        job.completed = 0;
-        job.failed = 0;
-        job.errors = Vec::new();
-        job.next_index = 0;
-        job.api_service_cleaned = false;
-        job.status = "running".to_string();
-        job.worker_running = true;
-        job.updated_at = now_unix_seconds();
-        !job.account_ids.is_empty()
-    };
-    persist_current_batch_delete_job(job_id);
-    if should_spawn {
-        let task_job_id = job_id.to_string();
-        tauri::async_runtime::spawn(async move {
-            run_codex_batch_delete_job(task_job_id).await;
-        });
-    }
-    get_codex_batch_delete_job_status(job_id)
-}
-
-fn clear_codex_batch_delete_job(job_id: &str) {
-    let _snapshot_lock = BATCH_DELETE_SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    {
-        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
-        jobs.remove(job_id);
-    }
-    remove_codex_batch_delete_job_snapshot(job_id);
-}
-
-#[derive(Clone)]
-struct CodexLaunchCredentialSnapshot {
-    kind: String,
-    source: String,
-}
-
-fn codex_launch_credential_kind_for_account(account: &CodexAccount) -> &'static str {
-    if account.is_api_key_auth() {
-        "api"
-    } else {
-        "account"
-    }
-}
-
-fn codex_launch_credential_snapshot_for_account(
-    account: &CodexAccount,
-    source_prefix: &str,
-) -> CodexLaunchCredentialSnapshot {
-    CodexLaunchCredentialSnapshot {
-        kind: codex_launch_credential_kind_for_account(account).to_string(),
-        source: format!("{}{}", source_prefix, account.id),
-    }
-}
-
-fn codex_launch_credential_snapshot_for_account_id(
-    account_id: &str,
-    source_prefix: &str,
-) -> Option<CodexLaunchCredentialSnapshot> {
-    let account_id = account_id.trim();
-    if account_id.is_empty() {
-        return None;
-    }
-
-    if crate::modules::codex_instance::is_api_service_bind_account_id(account_id)
-        || crate::modules::codex_instance::parse_provider_gateway_bind_account_id(account_id)
-            .is_some()
-        || codex_local_access::is_local_access_runtime_account_id(account_id)
-    {
-        return Some(CodexLaunchCredentialSnapshot {
-            kind: "api".to_string(),
-            source: format!("{}{}", source_prefix, account_id),
-        });
-    }
-
-    codex_account::load_account(account_id)
-        .map(|account| codex_launch_credential_snapshot_for_account(&account, source_prefix))
-}
-
-fn read_codex_launch_credential_snapshot_for_dir(
-    base_dir: &Path,
-    bind_account_id: Option<&str>,
-    include_current_index: bool,
-) -> Option<CodexLaunchCredentialSnapshot> {
-    if let Some(account_id) = codex_account::read_managed_projection_account_id_from_dir(base_dir) {
-        if let Some(snapshot) =
-            codex_launch_credential_snapshot_for_account_id(&account_id, "profile:")
-        {
-            return Some(snapshot);
-        }
-    }
-
-    // The official client may keep the current OAuth snapshot in Keychain or its
-    // profile auth store even when the managed projection marker is missing.
-    // Prefer that runtime evidence before falling back to the instance binding.
-    if let Some(account_id) = codex_account::oauth_account_id_for_runtime_dir(base_dir) {
-        if let Some(snapshot) =
-            codex_launch_credential_snapshot_for_account_id(&account_id, "runtime-oauth:")
-        {
-            return Some(snapshot);
-        }
-    }
-
-    if let Some(bind_account_id) = bind_account_id {
-        if let Some(snapshot) =
-            codex_launch_credential_snapshot_for_account_id(bind_account_id, "bind:")
-        {
-            return Some(snapshot);
-        }
-    }
-
-    include_current_index
-        .then(codex_account::get_current_account)
-        .flatten()
-        .map(|account| codex_launch_credential_snapshot_for_account(&account, "current-index:"))
-}
-
-fn read_current_codex_launch_credential_snapshot() -> Option<CodexLaunchCredentialSnapshot> {
-    let codex_home = codex_account::get_codex_home();
-    let bind_account_id = crate::modules::codex_instance::load_default_settings()
-        .ok()
-        .and_then(|settings| settings.bind_account_id);
-    read_codex_launch_credential_snapshot_for_dir(&codex_home, bind_account_id.as_deref(), true)
-}
-
 fn repair_codex_session_visibility_after_credential_kind_change(
     context: &str,
-    before: Option<CodexLaunchCredentialSnapshot>,
-    after: Option<CodexLaunchCredentialSnapshot>,
+    before: Option<identity::Snapshot>,
+    after: Option<identity::Snapshot>,
     auto_repair_mode: Option<codex_session_visibility::CodexSessionVisibilityAutoRepairMode>,
 ) {
     let (Some(before), Some(after)) = (before, after) else {
         return;
     };
-    if before.kind == after.kind {
+    let Some((from, to)) = identity::change(Some(before.kind), Some(after.kind)) else {
         return;
-    }
+    };
 
     let auto_repair_mode = auto_repair_mode.unwrap_or_default();
     logger::log_info(&format!(
         "[Codex Session Visibility] {}: credential kind changed, defer quick repair to frontend notice, mode={}, from_kind={}, to_kind={}, from_source={}, to_source={}",
         context,
         auto_repair_mode.label(),
-        before.kind,
-        after.kind,
+        from.label(),
+        to.label(),
         before.source,
         after.source
     ));
@@ -879,6 +200,7 @@ pub async fn get_codex_account(account_id: String) -> Result<Option<CodexAccount
 }
 
 /// 获取当前激活的 Codex 账号（显示用，绝不向前端暴露凭据）
+#[cfg(test)]
 fn match_local_codex_oauth_account_id(
     identity: &codex_account::CodexOfficialOAuthIdentity,
     accounts: &[CodexAccount],
@@ -915,6 +237,7 @@ fn match_local_codex_oauth_account_id(
         .then(|| first.id.clone())
 }
 
+#[cfg(test)]
 fn match_local_codex_api_key_account_id(
     api_key: &str,
     accounts: &[CodexAccount],
@@ -1571,7 +894,7 @@ async fn switch_codex_account_internal(
         }),
     );
 
-    let previous_credential = read_current_codex_launch_credential_snapshot();
+    let previous_credential = identity::current_snapshot();
     logger::log_info(&format!(
         "[Codex Switch][Backend] previous credential resolved: account_id={}, elapsed_ms={}",
         account_id,
@@ -1918,10 +1241,7 @@ async fn switch_codex_account_internal(
     repair_codex_session_visibility_after_credential_kind_change(
         "after-account-switch",
         previous_credential,
-        Some(codex_launch_credential_snapshot_for_account(
-            &account,
-            "target-account:",
-        )),
+        Some(identity::snapshot(&account, "target-account")),
         auto_repair_mode,
     );
     logger::log_info(&format!(
@@ -2131,10 +1451,6 @@ fn require_current_auto_switch_selection(
     }
 }
 
-fn is_deferred_auto_switch(error: &str) -> bool {
-    matches!(error, CODEX_AUTO_SWITCH_WAITING_FOR_IDLE | CODEX_AUTO_SWITCH_SELECTION_CHANGED)
-}
-
 async fn default_runtime_auto_switch_block_reason() -> Option<&'static str> {
     use crate::modules::codex_app_injection::{default_desktop_activity, DesktopActivity};
 
@@ -2181,7 +1497,7 @@ pub(crate) fn run_codex_post_refresh_checks(
     app: &AppHandle,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
     Box::pin(async move {
-        let Some(run) = CodexPostRefreshRun::request(&CODEX_POST_REFRESH_STATE) else {
+        let Some(run) = request_post_refresh() else {
             return;
         };
         let app = app.clone();
@@ -2280,7 +1596,7 @@ pub async fn delete_codex_account(account_id: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || codex_account::remove_account(&delete_id))
         .await.map_err(|error| error.to_string())??;
     if let Err(error) =
-        codex_wakeup::remove_deleted_accounts_from_tasks(std::slice::from_ref(&account_id)).await
+        crate::modules::wakeup_rules::remove_deleted_accounts_from_tasks(std::slice::from_ref(&account_id)).await
     {
         logger::log_warn(&format!(
             "[Codex] 清理唤醒任务账号引用失败: account_id={}, error={}",
@@ -2289,7 +1605,7 @@ pub async fn delete_codex_account(account_id: String) -> Result<(), String> {
     }
     // 本地删除成功后立即返回；API 服务账号池持久化与网关重载在后台完成，
     // 避免外部进程延迟让用户误以为账号没有删除。
-    spawn_accounts_cleanup_from_api_service("single_delete".to_string(), vec![account_id]);
+    account_batch_delete::cleanup_after_delete("single_delete".to_string(), vec![account_id]);
     Ok(())
 }
 
@@ -2316,7 +1632,7 @@ pub async fn delete_codex_accounts(account_ids: Vec<String>) -> Result<(), Strin
         tokio::task::yield_now().await;
     }
     if !deleted_ids.is_empty() {
-        if let Err(error) = codex_wakeup::remove_deleted_accounts_from_tasks(&deleted_ids).await {
+        if let Err(error) = crate::modules::wakeup_rules::remove_deleted_accounts_from_tasks(&deleted_ids).await {
             logger::log_warn(&format!(
                 "[Codex] 批量清理唤醒任务账号引用失败: count={}, error={}",
                 deleted_ids.len(),
@@ -2324,7 +1640,7 @@ pub async fn delete_codex_accounts(account_ids: Vec<String>) -> Result<(), Strin
             ));
         }
         // Also clean up successful records when a later record failed.
-        spawn_accounts_cleanup_from_api_service("multi_delete".to_string(), deleted_ids);
+        account_batch_delete::cleanup_after_delete("multi_delete".to_string(), deleted_ids);
     }
     result
 }
@@ -2332,15 +1648,15 @@ pub async fn delete_codex_accounts(account_ids: Vec<String>) -> Result<(), Strin
 #[tauri::command]
 pub async fn start_codex_batch_delete(
     account_ids: Vec<String>,
-) -> Result<CodexBatchDeleteJobStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || start_account_batch_delete_job(account_ids, false))
+) -> Result<account_batch_delete::BatchDeleteStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || account_batch_delete::start(account_ids, account_batch_delete::Platform::Codex))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub async fn get_codex_batch_delete(job_id: String) -> Result<CodexBatchDeleteJobStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || get_codex_batch_delete_job_status(&job_id))
+pub async fn get_codex_batch_delete(job_id: String) -> Result<account_batch_delete::BatchDeleteStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || account_batch_delete::status(&job_id))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -2348,15 +1664,15 @@ pub async fn get_codex_batch_delete(job_id: String) -> Result<CodexBatchDeleteJo
 #[tauri::command]
 pub async fn resume_codex_batch_delete(
     job_id: String,
-) -> Result<CodexBatchDeleteJobStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || resume_codex_batch_delete_job(&job_id))
+) -> Result<account_batch_delete::BatchDeleteStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || account_batch_delete::resume(&job_id))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub async fn pause_codex_batch_delete(job_id: String) -> Result<CodexBatchDeleteJobStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || pause_codex_batch_delete_job(&job_id))
+pub async fn pause_codex_batch_delete(job_id: String) -> Result<account_batch_delete::BatchDeleteStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || account_batch_delete::pause(&job_id))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -2364,15 +1680,15 @@ pub async fn pause_codex_batch_delete(job_id: String) -> Result<CodexBatchDelete
 #[tauri::command]
 pub async fn retry_failed_codex_batch_delete(
     job_id: String,
-) -> Result<CodexBatchDeleteJobStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || retry_failed_codex_batch_delete_job(&job_id))
+) -> Result<account_batch_delete::BatchDeleteStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || account_batch_delete::retry_failed(&job_id))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 pub async fn clear_codex_batch_delete(job_id: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || clear_codex_batch_delete_job(&job_id))
+    tauri::async_runtime::spawn_blocking(move || account_batch_delete::clear(&job_id))
         .await
         .map_err(|error| error.to_string())
 }
@@ -3406,7 +2722,7 @@ pub fn close_codex_oauth_port() -> Result<u32, String> {
     Ok(killed as u32)
 }
 
-// codex_wakeup_* commands archived to legacy-bak/ for Privacy Cockpit.
+// 预热命令、规则和 CLI 路径由 account_warmup 入口处理。
 
 /// 启动时根据配置自动恢复可见模型目录与代理接管状态
 #[tauri::command]

@@ -1,3 +1,5 @@
+use super::CodexAccount;
+
 // Specific upstream revocation is terminal for this credential. Generic
 // 401/403, proxy errors and refresh-token ownership conflicts are not revocation.
 pub(crate) fn account_has_known_access_token_revocation(account: &CodexAccount) -> bool {
@@ -35,7 +37,7 @@ pub(crate) fn observe_known_access_token_revocation(account: &mut CodexAccount) 
     }
 }
 
-fn reject_known_access_token_revocation(account: &CodexAccount) -> Result<(), String> {
+pub(super) fn reject_known_access_token_revocation(account: &CodexAccount) -> Result<(), String> {
     if account_has_known_access_token_revocation(account) {
         return Err(crate::modules::i18n::translate(
             &crate::modules::config::get_user_config().language,

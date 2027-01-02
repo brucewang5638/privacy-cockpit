@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useWindowsOperationDialogStore } from "../stores/useWindowsOperationDialogStore";
+import { useWindowsOperationDialogStore } from "../stores/shell/useWindowsOperationDialogStore";
 import { parseWindowsOperationError } from "./windowsOperationError";
-import type { PresentWindowsOperationErrorOptions } from "../stores/useWindowsOperationDialogStore";
+import type { PresentWindowsOperationErrorOptions } from "../stores/shell/useWindowsOperationDialogStore";
 
 /**
  * 商店版 Codex 路径失效（如商店包更新后旧目录残留）时，重新探测一次路径并重试。

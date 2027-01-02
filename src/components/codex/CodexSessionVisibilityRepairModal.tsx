@@ -11,7 +11,7 @@ import {
 } from "../SingleSelectDropdown";
 import { useModalFocusTrap } from "../../hooks/useModalFocusTrap";
 import { useEscCloseTopmost } from "../../hooks/useEscClose";
-import { useCodexInstanceStore } from "../../stores/useCodexInstanceStore";
+import { useCodexInstanceStore } from "../../stores/accounts/useCodexInstanceStore";
 import type {
   CodexSessionVisibilityRepairMode,
   CodexSessionVisibilityRepairInstanceList,

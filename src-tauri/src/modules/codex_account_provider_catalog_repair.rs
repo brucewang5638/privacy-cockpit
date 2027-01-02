@@ -80,7 +80,7 @@ fn repair_provider_slots(
     };
     let mut doc = crate::modules::codex_config_format::read_codex_config_doc_from_str(&before)
         .map_err(|e| e.to_string())?;
-    if doc.get("model_catalog_json").and_then(Item::as_str)
+    if doc.get("model_catalog_json").and_then(toml_edit::Item::as_str)
         != Some(CODEX_MANAGED_MODEL_CATALOG_FILE)
     {
         return Ok(false);
@@ -133,7 +133,7 @@ fn repair_provider_slots(
             continue;
         }
         changed = true;
-        if doc.get("model").and_then(Item::as_str) == Some(old) {
+        if doc.get("model").and_then(toml_edit::Item::as_str) == Some(old) {
             selection = Some(new);
         }
         row["slug"] = serde_json::Value::String(new.to_owned());

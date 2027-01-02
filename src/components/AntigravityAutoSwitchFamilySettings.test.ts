@@ -10,6 +10,7 @@ function inputs(node: any): any[] {
 }
 
 async function openQuickSettings(loadWakeup = async () => false, hooks: {
+  initialConfig?: Record<string, unknown>;
   beforeInvoke?: (command: string) => void;
   listAccounts?: () => Promise<unknown[]>;
 } = {}) {
@@ -22,7 +23,7 @@ async function openQuickSettings(loadWakeup = async () => false, hooks: {
     ['./t3code/T3codeNativeSettings', 'T3codeNativeSettingsPanel'], ['./orca/OrcaNativeSettings', 'OrcaNativeSettingsPanel'],
     ['./codex/CodexAppEnhancementSettings', 'CodexAppEnhancementSettings'],
     ['./codex/CodexSessionSettings', 'CodexSessionSettings'],
-    ['./CodexRefreshPlanScopeControl', 'CodexRefreshPlanScopeControl'], ['./codex/CodexRequestPayloadSetting', 'CodexRequestPayloadSetting'],
+    ['./CodexRefreshPlanScopeControl', 'CodexRefreshPlanScopeControl'],
     ['./codex/CodexConfigMaintenance', 'CodexConfigMaintenance'],
     ['./codex/CodexQuotaRecoverySettings', 'CodexQuotaRecoverySettings'], ['./codex/CodexQuotaHistorySettings', 'CodexQuotaHistorySettings'],
     ['./codex/CodexProxyDirectHosts', 'CodexProxyDirectHosts'], ['./SingleSelectDropdown', 'SingleSelectDropdown'],
@@ -30,10 +31,13 @@ async function openQuickSettings(loadWakeup = async () => false, hooks: {
     ['./AutoSwitchAccountScopeSelector', 'AutoSwitchAccountScopeSelector'], ['./codex/CodexAccountPlanBadge', 'CodexAccountPlanBadge'],
     ['./AntigravityMenuBarQuotaSelect', 'AntigravityMenuBarQuotaSelect'], ['./codex/CodexSshSyncSettingsControl', 'CodexSshSyncSettingsControl'],
     ['./antigravity/AntigravitySshSyncSettingsControl', 'AntigravitySshSyncSettingsControl'],
-    ['./codex/CodexContextManagementControl', 'CodexContextManagementControl'], ['./codex/CodexExperimentalModelEditor', 'CodexExperimentalModelEditor'],
+    ['./QuickSwitchRow', 'QuickSwitchRow'],
+    ['./codex/CodexQuickGeneralSettings', 'CodexQuickGeneralSettings'],
+    ['./GrokQuickGeneralSettings', 'GrokQuickGeneralSettings'],
   ].map(([path, name]) => [path, { [name]: Empty }]));
   const stored: Record<string, unknown> = { auto_switch_enabled: true, auto_switch_threshold: 20, auto_refresh_minutes: 5,
     auto_switch_claude_enabled: true, auto_switch_claude_threshold: null, auto_switch_antigravity_enabled: true, auto_switch_antigravity_threshold: null };
+  Object.assign(stored, hooks.initialConfig);
   const patches: unknown[] = [];
   const t = (key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key;
   Object.assign(imports, {
@@ -65,7 +69,7 @@ async function openQuickSettings(loadWakeup = async () => false, hooks: {
     '../services/accountGroupService': { getAccountGroups: async () => [] },
     '../services/codexAccountGroupService': {},
     '../services/groupService': { getDisplayGroups: async () => [] },
-    '../stores/useRemoteConfigStore': { useRemoteConfigStore: () => null },
+    '../stores/shell/useRemoteConfigStore': { useRemoteConfigStore: () => null },
     '../hooks/usePlatformRuntimeSupport': { usePlatformRuntimeSupport: () => false },
     '../hooks/useAntigravityQuotaCapsuleSyncStatus': { useAntigravityQuotaCapsuleSyncStatus: () => null },
     '../hooks/useEscClose': { useEscCloseTopmost: () => {} },
@@ -303,5 +307,15 @@ test('config load failure can be retried and a failed optimistic save stays visi
   assert.equal(stored.auto_switch_claude_enabled, true);
   assert.ok(byRole('alert'));
   assert.equal(find(h.flush(), Family).props.config.auto_switch_claude_enabled, true);
+  assert.deepEqual(patches, []);
+});
+
+test('打开全部账号范围的快捷设置不会静默重写旧的账号选择', async t => {
+  const { h, patches } = await openQuickSettings(undefined, {
+    initialConfig: { auto_switch_account_scope_mode: 'all_accounts', auto_switch_selected_account_ids: ['prior'] },
+  });
+  t.after(h.unmount);
+  h.flush();
+  await settlePromises();
   assert.deepEqual(patches, []);
 });

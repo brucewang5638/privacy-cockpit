@@ -106,49 +106,6 @@ fn is_refresh_grant_only_failure(reason: &str) -> bool {
         .any(|code| reason.contains(code))
 }
 
-/// Refresh transport and local storage errors do not prove a lost authorization.
-pub(crate) fn api_refresh_requires_reauth(error: &str) -> bool {
-    is_reauth_required_refresh_error(error)
-        || is_server_revoked_refresh_error(error)
-        || error == CODEX_MISSING_REFRESH_TOKEN_REAUTH_REASON
-}
-
-/// Keep the refresh failure recorded. Only the current access token can still
-/// serve requests, and only until it expires or the API rejects it.
-pub(crate) fn api_account_auth_allows_routing(account: &CodexAccount) -> bool {
-    if account_has_remote_api_auth_rejection(account) {
-        return false;
-    }
-    if !account.requires_reauth {
-        return true;
-    }
-    let reason = account.reauth_reason.as_deref().unwrap_or_default();
-    if account.is_api_key_auth()
-        || account.is_agent_identity_auth()
-        || account.is_web_session_auth()
-        || is_pending_oauth_account(account)
-        || !is_refresh_grant_only_failure(reason)
-        || codex_oauth::is_token_expired(&account.tokens.access_token)
-    {
-        return false;
-    }
-    // A refresh error may also contain a recorded API denial. Match the
-    // account UI's explicit API statuses, never a 401 from the refresh itself.
-    static REJECTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(concat!(
-            r"(?i)api 返回错误\s+(?:401|403)\b|",
-            r"(?:api|quota|usage)[^\n]{0,80}\b(?:401|403)\s+(?:unauthorized|forbidden)\b|",
-            r"\b(?:refresh_token_invalidated|token_invalidated|token_revoked|invalid_token)\b"
-        ))
-        .expect("valid API rejection pattern")
-    });
-    !REJECTION.is_match(reason)
-        && !account.quota_error.as_ref().is_some_and(|error| {
-            REJECTION.is_match(&error.message)
-                || error.code.as_deref().is_some_and(|code| REJECTION.is_match(code))
-        })
-}
-
 fn format_refresh_error_for_user(raw: &str) -> String {
     match classify_refresh_error(raw) {
         CodexRefreshErrorKind::RefreshTokenReused => format!(
@@ -698,16 +655,6 @@ pub fn is_pending_oauth_account(account: &CodexAccount) -> bool {
             .unwrap_or(false)
 }
 
-fn is_standard_oauth_account(account: &CodexAccount) -> bool {
-    !account.is_api_key_auth()
-        && account.agent_identity.is_none()
-        && !is_pending_oauth_account(account)
-        && account.token_source_mode.trim() != CODEX_TOKEN_SOURCE_WEB_SESSION
-        && !account.tokens.access_token.trim().is_empty()
-        && !account.tokens.access_token.trim().starts_with("at-")
-        && (!account.tokens.id_token.trim().is_empty() || account_has_refresh_token(account))
-}
-
 fn clear_stale_missing_refresh_token_reauth(account: &mut CodexAccount) -> Result<(), String> {
     let is_missing_refresh_token_reauth = account
         .reauth_reason
@@ -764,15 +711,6 @@ fn clear_retired_app_server_preflight_reauth(account: &mut CodexAccount) -> bool
     account.requires_reauth = false;
     account.reauth_reason = None;
     true
-}
-
-pub fn mark_access_token_only_account_requires_reauth(account_id: &str) -> Result<(), String> {
-    let mut account =
-        load_account(account_id).ok_or_else(|| format!("账号不存在: {}", account_id))?;
-    if account.is_api_key_auth() || account_has_refresh_token(&account) {
-        return Ok(());
-    }
-    mark_account_requires_reauth(&mut account, CODEX_MISSING_REFRESH_TOKEN_REAUTH_REASON)
 }
 
 fn retain_existing_refresh_token_if_missing(

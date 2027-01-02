@@ -14,6 +14,7 @@ pub struct ModelQuota {
     pub display_name: Option<String>,
     pub percentage: i32, // 剩余百分比 0-100
     pub reset_time: String,
+    /// Exact exhaustion from the quota summary, before integer rounding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_exhausted: Option<bool>,
 }
@@ -33,12 +34,16 @@ pub struct CreditInfo {
 pub struct QuotaData {
     pub models: Vec<ModelQuota>,
     pub last_updated: i64,
-    /// Entire snapshot retained after an empty refresh, including models and credits.
-    #[serde(default)]
-    pub quota_data_stale: bool,
+    /// Absent for previously saved quota and snapshots from the desktop client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queried_with_agy: Option<bool>,
     /// Account plan/OAuth flow does not support quota queries (e.g. Workspace/Team/Enterprise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_unsupported: Option<bool>,
+    /// Entire snapshot retained after an empty refresh, including models and credits.
+    #[serde(default)]
+    pub quota_data_stale: bool,
+    /// Window summary failed; model-level data may still be current.
     #[serde(default)]
     pub quota_summary_stale: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,8 +61,10 @@ pub struct QuotaData {
     /// 账号层级 ID（如 free-tier、g1-pro-tier）
     #[serde(default)]
     pub tier_id: Option<String>,
+    /// 是否使用 GCP ToS
     #[serde(default)]
     pub is_gcp_tos: Option<bool>,
+    /// GCP / Enterprise 项目 ID
     #[serde(default)]
     pub project_id: Option<String>,
 }
@@ -67,8 +74,9 @@ impl QuotaData {
         Self {
             models: Vec::new(),
             last_updated: chrono::Utc::now().timestamp(),
-            quota_data_stale: false,
+            queried_with_agy: None,
             quota_unsupported: None,
+            quota_data_stale: false,
             quota_summary_stale: false,
             quota_summary_updated_at: None,
             quota_summary_groups: None,
@@ -101,5 +109,22 @@ impl QuotaData {
 impl Default for QuotaData {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod compatibility {
+    use super::*;
+
+    #[test]
+    fn preserves_desktop_query_source_without_changing_old_snapshots() {
+        let mut value = serde_json::to_value(QuotaData::new()).unwrap();
+        assert!(value.get("queried_with_agy").is_none());
+        let legacy: QuotaData = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(legacy.queried_with_agy, None);
+        value["queried_with_agy"] = true.into();
+        let desktop: QuotaData = serde_json::from_value(value).unwrap();
+        assert_eq!(desktop.queried_with_agy, Some(true));
+        assert_eq!(serde_json::to_value(desktop).unwrap()["queried_with_agy"], true);
     }
 }

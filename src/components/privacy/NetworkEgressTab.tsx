@@ -57,7 +57,7 @@ import { defaultProxySelections } from '../../utils/codexProxySelection';
 import { testCodexAccountProxy } from '../../services/codexAccountProxyService';
 import { antigravityProxyApi, type AntigravityProxyView } from '../../services/antigravityProxyService';
 import { providerAccountProxyApi } from '../../services/platformAccountProxyApi';
-import { useCodexAccountStore } from '../../stores/useCodexAccountStore';
+import { useCodexAccountStore } from '../../stores/accounts/useCodexAccountStore';
 import { useVaultAccounts } from '../../services/songsongVaultService';
 import {
   isProviderProxyPlatform,
@@ -294,6 +294,9 @@ export function NetworkEgressTab({
       onObserveUpdated?.(obs);
       onNotice(obs.summary, obs.telemetryDomainHits.length > 0);
     } catch (err) {
+      // 表读取失败时不能保留上一轮线索，更不能用空结果表示没有连接。
+      setEgressObserve(null);
+      onObserveUpdated?.(null);
       onNotice(`查看失败：${displayError(err)}`, true);
     } finally {
       setDiagBusy(null);
@@ -883,7 +886,7 @@ export function NetworkEgressTab({
                           <code className="dt-row-mono">PID {conn.pid} → {conn.remoteAddr}:{conn.remotePort}</code>
                         </span>
                         <span className="ps-badge is-muted">
-                          {conn.classification === 'via_local_proxy' ? '走本机端口' : conn.classification === 'local_ipc' ? '本机通信' : '远端线索'}
+                          {conn.classification === 'via_local_proxy' ? '匹配代理端口，出口未确认' : conn.classification === 'local_ipc' ? '本机连接' : '远端线索'}
                         </span>
                       </div>
                     ))}

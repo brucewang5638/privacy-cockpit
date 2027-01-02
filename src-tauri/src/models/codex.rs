@@ -1,3 +1,4 @@
+pub use cockpit_core::models::codex::{CodexAccountIndex, CodexAccountSummary, CodexAppSpeed, CodexExperimentalModelDefinition};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -35,26 +36,6 @@ impl Default for CodexApiProviderMode {
     fn default() -> Self {
         Self::OpenaiBuiltin
     }
-}
-
-/// Cockpit 管理的 Codex 模型目录条目
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CodexExperimentalModelDefinition {
-    pub model_id: String,
-    pub display_name: String,
-    /// None 表示跟随官方推理强度；Some 表示用户自定义可选推理强度集合。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_efforts: Option<Vec<String>>,
-    /// None preserves the official catalog default; explicit values must be supported.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_reasoning_effort: Option<String>,
-    /// Request effort used when the client selects Ultra. None inherits the model.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ultra_reasoning_effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_window: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_compact_token_limit: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -143,39 +124,6 @@ pub struct CodexQuickConfig {
     /// 官方 Codex 实验性上下文管理开关；缺失时严格按官方默认关闭处理。
     #[serde(default)]
     pub context_management_experimental_mode: bool,
-}
-
-/// Codex 官方 App 推理速度
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum CodexAppSpeed {
-    Standard,
-    Fast,
-    Ultrafast,
-}
-
-impl CodexAppSpeed {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Standard => "standard",
-            Self::Fast => "fast",
-            Self::Ultrafast => "ultrafast",
-        }
-    }
-
-    pub fn service_tier(&self) -> Option<&'static str> {
-        match self {
-            Self::Standard => None,
-            Self::Fast => Some("priority"),
-            Self::Ultrafast => Some("ultrafast"),
-        }
-    }
-}
-
-impl Default for CodexAppSpeed {
-    fn default() -> Self {
-        Self::Standard
-    }
 }
 
 /// Codex 官方 App 推理速度配置
@@ -408,13 +356,7 @@ pub struct CodexAccount {
 }
 
 /// Codex Token 数据
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CodexTokens {
-    pub id_token: String,
-    pub access_token: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub refresh_token: Option<String>,
-}
+pub use cockpit_core::models::codex::CodexTokens;
 
 /// Codex Agent Identity credentials from the official auth.json format.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -635,48 +577,6 @@ pub struct CodexAuthTokens {
     pub refresh_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
-}
-
-/// Codex 账号索引（存储多账号）
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CodexAccountIndex {
-    pub version: String,
-    #[serde(default)]
-    pub detail_schema_version: u32,
-    pub accounts: Vec<CodexAccountSummary>,
-    pub current_account_id: Option<String>,
-    #[serde(skip)]
-    pub(crate) storage_revision: Option<u64>,
-}
-
-/// 账号摘要信息
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CodexAccountSummary {
-    pub id: String,
-    pub email: String,
-    pub plan_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subscription_active_until: Option<String>,
-    pub created_at: i64,
-    pub last_used: i64,
-}
-
-impl CodexAccountIndex {
-    pub fn new() -> Self {
-        Self {
-            version: "1.0".to_string(),
-            detail_schema_version: 2,
-            accounts: Vec::new(),
-            current_account_id: None,
-            storage_revision: None,
-        }
-    }
-}
-
-impl Default for CodexAccountIndex {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 /// JWT Payload 中的用户信息

@@ -428,18 +428,3 @@ async fn launch_models(source: Source, root: &Path, wait: Duration) -> Option<La
         refresh: Some(receiver),
     })
 }
-
-pub(crate) async fn apply_cached(account: &mut CodexAccount) {
-    if let Some(source) = Source::for_account(account) {
-        let fingerprint = source.fingerprint();
-        let path = cache_path(&super::config::get_shared_dir(), &fingerprint);
-        if let Some(models) = cached_models(path).await {
-            LaunchModels {
-                source: fingerprint,
-                cached: models,
-                refresh: None,
-            }
-            .apply_to(account);
-        }
-    }
-}

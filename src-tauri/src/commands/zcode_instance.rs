@@ -95,29 +95,6 @@ fn read_instance_list() -> Result<Vec<InstanceProfileView>, String> {
 }
 
 #[tauri::command]
-pub async fn zcode_create_instance(
-    name: String,
-    user_data_dir: String,
-    working_dir: Option<String>,
-    extra_args: Option<String>,
-    bind_account_id: Option<String>,
-    copy_source_instance_id: Option<String>,
-    init_mode: Option<String>,
-) -> Result<InstanceProfileView, String> {
-    let profile =
-        modules::zcode_instance::create_instance(modules::zcode_instance::CreateInstanceParams {
-            name,
-            user_data_dir,
-            working_dir,
-            extra_args: extra_args.unwrap_or_default(),
-            bind_account_id,
-            copy_source_instance_id,
-            init_mode,
-        })?;
-    Ok(to_view(profile, None))
-}
-
-#[tauri::command]
 pub async fn zcode_update_instance(
     instance_id: String,
     name: Option<String>,
@@ -147,28 +124,6 @@ pub async fn zcode_update_instance(
         profile.last_pid,
     );
     Ok(to_view(profile, pid))
-}
-
-#[tauri::command]
-pub async fn zcode_delete_instance(instance_id: String) -> Result<(), String> {
-    if instance_id == DEFAULT_INSTANCE_ID {
-        return Err("默认实例不可删除".to_string());
-    }
-    let store = modules::zcode_instance::load_instance_store()?;
-    let profile = store
-        .instances
-        .iter()
-        .find(|profile| profile.id == instance_id)
-        .ok_or_else(|| "ZCode 实例不存在".to_string())?;
-    if modules::zcode_instance::resolve_pid(
-        Some(Path::new(&profile.user_data_dir)),
-        profile.last_pid,
-    )
-    .is_some()
-    {
-        return Err("请先停止 ZCode 实例再删除".to_string());
-    }
-    modules::zcode_instance::delete_instance(&instance_id)
 }
 
 #[tauri::command]

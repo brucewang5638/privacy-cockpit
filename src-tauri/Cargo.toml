@@ -20,12 +20,13 @@ json-patch = "3"
 swift-rs = { version = "1.0.7", features = ["build"] }
 
 [dev-dependencies]
-dotenvy = "0.15.7"
 hyper = { version = "1", features = ["server", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio = { version = "1", features = ["test-util"] }
 
 [dependencies]
+cockpit-core = { path = "../crates/cockpit-core", default-features = false }
+cockpit-profiling = { path = "../crates/cockpit-profiling" }
 privacy-cockpit-core = { path = "../crates/privacy-cockpit-core" }
 # Inspect reqwest's typed HTTP/2 keepalive failures without parsing error text.
 hyper = { version = "1", features = ["client", "http2"] }
@@ -97,7 +98,6 @@ futures = "0.3"
 sysinfo = "0.33"
 libc = "0.2"
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
-yawc = { version = "0.5", default-features = false, features = ["axum", "zlib"] }
 brotli = "8"
 async-compression = { version = "0.4", features = ["tokio", "gzip", "zlib", "deflate", "brotli", "zstd"] }
 tokio-util = { version = "0.7", features = ["io"] }
@@ -118,8 +118,6 @@ pbkdf2 = "0.12"
 sha1 = "0.10"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-dotenvy = "0.15.7"
-age = { version = "0.11", default-features = false }
 keyring = { version = "3.6", features = ["windows-native"] }
 socket2 = "0.6"
 webview2-com = "0.38.2"

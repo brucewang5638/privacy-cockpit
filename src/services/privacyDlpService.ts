@@ -43,7 +43,7 @@ export const DLP_TIER_META: Record<DlpRiskTier, { label: string; tone: 'risk' | 
 
 export const DLP_ACTION_LABELS: Record<DlpAction, string> = {
   block: '直接拦住（不让发）',
-  warn: '只提醒（原文照常发）',
+  warn: '只提醒（原文放行）',
   off: '关闭这项检查',
 };
 

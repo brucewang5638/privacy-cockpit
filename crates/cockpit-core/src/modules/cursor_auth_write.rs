@@ -1,3 +1,6 @@
+use super::{extract_auth_id_from_access_token, CursorAccount};
+use rusqlite::Connection;
+
 fn upsert_vscdb_item(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
     conn.execute(
         "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?1, ?2)",
@@ -9,7 +12,7 @@ fn upsert_vscdb_item(conn: &Connection, key: &str, value: &str) -> Result<(), St
 
 // Cursor 3.27 owns membership caches by the JWT subject. Both entry points
 // replace the complete session in one transaction, including absent fields.
-fn write_cursor_auth(conn: &mut Connection, account: &CursorAccount) -> Result<(), String> {
+pub fn write_cursor_auth(conn: &mut Connection, account: &CursorAccount) -> Result<(), String> {
     conn.busy_timeout(std::time::Duration::from_secs(3))
         .map_err(|e| e.to_string())?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -17,7 +20,7 @@ fn write_cursor_auth(conn: &mut Connection, account: &CursorAccount) -> Result<(
     tx.commit().map_err(|e| e.to_string())
 }
 
-fn write_cursor_auth_fields(
+pub fn write_cursor_auth_fields(
     tx: &rusqlite::Transaction<'_>,
     account: &CursorAccount,
 ) -> Result<(), String> {

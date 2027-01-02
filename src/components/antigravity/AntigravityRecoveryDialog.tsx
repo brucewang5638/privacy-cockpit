@@ -3,7 +3,7 @@ import { AntigravityErrorMessage } from './AntigravityErrorDialog';
 import { agyRenewalDetail, parseAntigravityFailure } from '../../utils/antigravityCliError';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useAccountStore } from '../../stores/useAccountStore';
+import { useAccountStore } from '../../stores/accounts/useAccountStore';
 import { recoveryKind, useAntigravityRecovery, type RecoveryRequest } from '../../services/antigravityRecovery';
 import { type AntigravityLoginMode, cancelOAuthLogin, completeOAuthLogin, prepareOAuthUrl, submitOAuthCallbackUrl } from '../../services/accountService';
 import { openAuthorizationLink } from '../../services/authorizationBrowserService';

@@ -6,7 +6,7 @@ import {
 } from '../../utils/durableUiSettings';
 import { useSideNavEntries } from '../layout/useSideNavEntries';
 import { isAccountPlatform, type PlatformId } from '../../types/platform';
-import { LOCAL_ENVIRONMENT_ID, useRemoteEnvironmentStore } from '../../stores/useRemoteEnvironmentStore';
+import { LOCAL_ENVIRONMENT_ID, useRemoteEnvironmentStore } from '../../stores/shell/useRemoteEnvironmentStore';
 import { recordWorkspaceVisit, type VisitScope } from './workspaceVisits';
 import { toggleWorkspacePin, type WorkspaceDestinationId } from './workspaceNavigation';
 import type { WorkspaceFilter } from './workspaceAccountModel';

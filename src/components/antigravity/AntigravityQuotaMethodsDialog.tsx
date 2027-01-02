@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { setAntigravityDirectQuota } from '../../services/accountService';
-import { useAccountStore } from '../../stores/useAccountStore';
+import { useAccountStore } from '../../stores/accounts/useAccountStore';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { ExternalLink } from 'lucide-react';
 import { useTranslation } from 'react-i18next';

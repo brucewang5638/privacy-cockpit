@@ -23,7 +23,7 @@ function renderControl(platform: string, userAgent: string) {
     const h = loadHookModule(new URL('./AntigravitySshSyncSettingsControl.tsx', import.meta.url), {
       'lucide-react': { Server: () => null, Settings2: () => null },
       'react-i18next': { useTranslation: () => ({ t: (key: string) => key }) },
-      '../../stores/useAntigravitySshSyncStore': {
+      '../../stores/shell/useAntigravitySshSyncStore': {
         useAntigravitySshSyncStore: () => ({
           config: { enabled: false, revision: '1', targets: [] },
           loading: false,

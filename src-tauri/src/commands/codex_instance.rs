@@ -1,6 +1,5 @@
-use std::collections::HashSet;
+use crate::modules::codex_launch_identity as identity;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -8,7 +7,7 @@ use tauri::{AppHandle, Emitter};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::models::codex::{
-    CodexAccount, CodexAppSpeed, CodexExperimentalModelDefinition, CodexQuickConfig,
+    CodexAppSpeed, CodexExperimentalModelDefinition, CodexQuickConfig,
 };
 use crate::models::{
     CodexInstanceModelRouting, DefaultInstanceSettings, InstanceLaunchMode, InstanceProfile,
@@ -40,40 +39,13 @@ pub(crate) mod cli_resume;
 
 pub(crate) const DEFAULT_INSTANCE_ID: &str = "__default__";
 const CODEX_INSTANCE_LAUNCH_PROGRESS_EVENT: &str = "codex:instance-launch-progress";
-static CODEX_INSTANCE_STARTS_IN_PROGRESS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-static CODEX_INSTANCE_START_CANCEL_REQUESTS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-
-fn request_codex_instance_start_cancel(instance_id: &str) {
-    CODEX_INSTANCE_START_CANCEL_REQUESTS
-        .get_or_init(|| Mutex::new(HashSet::new()))
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .insert(instance_id.to_string());
-}
-
-fn clear_codex_instance_start_cancel(instance_id: &str) {
-    CODEX_INSTANCE_START_CANCEL_REQUESTS
-        .get_or_init(|| Mutex::new(HashSet::new()))
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(instance_id);
-}
-
-pub(crate) fn codex_instance_start_cancelled(instance_id: &str) -> bool {
-    CODEX_INSTANCE_START_CANCEL_REQUESTS
-        .get_or_init(|| Mutex::new(HashSet::new()))
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .contains(instance_id)
-}
-
-fn ensure_codex_instance_start_not_cancelled(instance_id: &str) -> Result<(), String> {
-    if codex_instance_start_cancelled(instance_id) {
-        Err("CODEX_START_CANCELLED".to_string())
-    } else {
-        Ok(())
-    }
-}
+pub(crate) use modules::codex_instance_lifecycle::{
+    codex_instance_start_cancelled, codex_instance_start_in_progress,
+};
+use modules::codex_instance_lifecycle::{
+    clear_codex_instance_start_cancel, ensure_codex_instance_start_not_cancelled,
+    request_codex_instance_start_cancel, CodexInstanceStartGuard,
+};
 
 async fn check_cancelled_desktop_launch(
     instance_id: &str,
@@ -102,45 +74,6 @@ async fn check_cancelled_desktop_launch(
 
 fn should_skip_launch_step(skip_failed_step: Option<&str>, step: &str) -> bool {
     skip_failed_step.is_some_and(|value| value == step || value == "all")
-}
-
-#[derive(Debug)]
-struct CodexInstanceStartGuard {
-    instance_id: String,
-}
-
-impl CodexInstanceStartGuard {
-    fn acquire(instance_id: &str) -> Result<Self, String> {
-        let starts = CODEX_INSTANCE_STARTS_IN_PROGRESS.get_or_init(|| Mutex::new(HashSet::new()));
-        let mut starts = starts.lock().unwrap_or_else(|error| error.into_inner());
-        if !starts.insert(instance_id.to_string()) {
-            return Err("该 Codex 实例正在启动，请稍候".to_string());
-        }
-        Ok(Self {
-            instance_id: instance_id.to_string(),
-        })
-    }
-}
-
-impl Drop for CodexInstanceStartGuard {
-    fn drop(&mut self) {
-        let starts = CODEX_INSTANCE_STARTS_IN_PROGRESS.get_or_init(|| Mutex::new(HashSet::new()));
-        starts
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&self.instance_id);
-    }
-}
-
-/// 该实例是否正在启动流程中。
-///
-/// 启动过程内部会先停止旧网关再重新接管，后台监控不能在这段时间释放网关。
-pub(crate) fn codex_instance_start_in_progress(instance_id: &str) -> bool {
-    CODEX_INSTANCE_STARTS_IN_PROGRESS
-        .get_or_init(|| Mutex::new(HashSet::new()))
-        .lock()
-        .map(|starts| starts.contains(instance_id))
-        .unwrap_or(false)
 }
 
 #[derive(Debug, Clone)]
@@ -587,31 +520,6 @@ fn resolve_local_account_id() -> Option<String> {
     Some(account.id)
 }
 
-fn launch_credential_kind_for_account(account: &CodexAccount) -> String {
-    if account.is_api_key_auth() {
-        "api".to_string()
-    } else {
-        "account".to_string()
-    }
-}
-
-fn launch_credential_kind_for_bind_account_id(account_id: &str) -> Option<String> {
-    if modules::codex_instance::is_api_service_bind_account_id(account_id)
-        || modules::codex_instance::parse_provider_gateway_bind_account_id(account_id).is_some()
-        || modules::codex_local_access::is_local_access_runtime_account_id(account_id)
-    {
-        return Some("api".to_string());
-    }
-
-    modules::codex_account::load_account(account_id)
-        .map(|account| launch_credential_kind_for_account(&account))
-}
-
-fn read_applied_launch_credential_kind_for_dir(data_dir: &Path) -> Option<String> {
-    let account_id = modules::codex_account::read_managed_projection_account_id_from_dir(data_dir)?;
-    launch_credential_kind_for_bind_account_id(&account_id)
-}
-
 // Older automatic launches could store a gateway binding for an otherwise direct account.
 fn effective_provider_bind_account_id(bind_account_id: &str) -> std::borrow::Cow<'_, str> {
     let Some(account_id) =
@@ -995,7 +903,7 @@ async fn apply_bound_account_to_initialized_profile(
         modules::codex_account::preserve_profile_oauth_before_replacement(profile_dir, None).await?;
     }
     restore_mixed_model_gateway_when_disabled(profile_dir, model_routing).await?;
-    let previous_kind = read_applied_launch_credential_kind_for_dir(profile_dir);
+    let previous_kind = identity::applied_kind(profile_dir);
     if let Some(account_id) = bind_account_id {
         // 已初始化 profile 的绑定变更也可能立即被官方客户端读取。
         // 先刷新实际 OAuth 账号，再写入目标 profile，避免投影旧凭据。
@@ -1026,12 +934,11 @@ async fn apply_bound_account_to_initialized_profile(
     }
     let launch_credential_change = build_launch_credential_change(
         previous_kind,
-        bind_account_id.and_then(launch_credential_kind_for_bind_account_id),
+        bind_account_id.and_then(identity::bound_kind),
     );
     log_launch_credential_change(context, &launch_credential_change);
     Ok(())
 }
-
 
 async fn created_instance_view_after_binding<F, Fut>(
     instance: InstanceProfile,
@@ -1068,16 +975,14 @@ fn sanitize_codex_config_before_launch(data_dir: &Path) -> Result<(), String> {
 }
 
 fn build_launch_credential_change(
-    before: Option<String>,
-    after: Option<String>,
+    before: Option<identity::Kind>,
+    after: Option<identity::Kind>,
 ) -> Option<CodexLaunchCredentialChange> {
-    let (Some(from), Some(to)) = (before, after) else {
-        return None;
-    };
-    if from == to {
-        return None;
-    }
-    Some(CodexLaunchCredentialChange { from, to })
+    let (from, to) = identity::change(before, after)?;
+    Some(CodexLaunchCredentialChange {
+        from: from.label().into(),
+        to: to.label().into(),
+    })
 }
 
 fn log_launch_credential_change(
@@ -1280,7 +1185,7 @@ fn build_launch_command(
 ) -> Result<String, String> {
     let profile_dir = Path::new(&context.user_data_dir);
     sanitize_codex_config_before_launch(profile_dir)?;
-    let runtime = modules::codex_wakeup::resolve_cli_runtime()?;
+    let runtime = modules::codex_cli_runtime::resolve_cli_runtime()?;
     if prepare_api_service_catalog {
         if let Err(error) = modules::codex_model_catalog_capabilities::prepare_dynamic_api_service_catalog(
             profile_dir,
@@ -2591,7 +2496,7 @@ async fn codex_start_instance_internal(
     if instance_id == DEFAULT_INSTANCE_ID {
         let prepare_started = Instant::now();
         let default_dir = modules::codex_instance::get_default_codex_home()?;
-        let previous_kind = read_applied_launch_credential_kind_for_dir(&default_dir);
+        let previous_kind = identity::applied_kind(&default_dir);
         let mut default_settings = modules::codex_instance::load_default_settings()?;
         if let Some(pending) = &launch_target.pending_switch {
             pending.apply_to_default(&mut default_settings)?;
@@ -2776,7 +2681,7 @@ async fn codex_start_instance_internal(
             previous_kind,
             default_bind_account_id
                 .as_deref()
-                .and_then(launch_credential_kind_for_bind_account_id),
+                .and_then(identity::bound_kind),
         );
         log_launch_credential_change("before-start-default", &launch_credential_change);
         let sanitize_started = Instant::now();
@@ -2969,7 +2874,7 @@ async fn codex_start_instance_internal(
     )?;
     modules::codex_instance::ensure_instance_shared_skills(Path::new(&instance.user_data_dir))?;
     let instance_dir = Path::new(&instance.user_data_dir);
-    let previous_kind = read_applied_launch_credential_kind_for_dir(instance_dir);
+    let previous_kind = identity::applied_kind(instance_dir);
     modules::logger::log_info(&format!(
         "[Codex Start] instance prepare phase finished: instance_id={}, bind_account_id={:?}, launch_mode={:?}, elapsed_ms={}, total_ms={}",
         instance.id,
@@ -3138,7 +3043,7 @@ async fn codex_start_instance_internal(
         instance
             .bind_account_id
             .as_deref()
-            .and_then(launch_credential_kind_for_bind_account_id),
+            .and_then(identity::bound_kind),
     );
     log_launch_credential_change("before-start-instance", &launch_credential_change);
     let sanitize_started = Instant::now();
@@ -3421,73 +3326,6 @@ pub(crate) async fn codex_start_default_with_prepared_profile(
         );
     }
     clear_codex_instance_start_cancel(DEFAULT_INSTANCE_ID);
-    result
-}
-
-/// 启动已经由 API Service 激活流程准备好 profile 的非默认实例。
-/// 调用方必须在整个“凭据写入 + 实例启动”期间持有目标 profile 写入租约。
-/// 调用前必须成功停止目标运行态。
-pub(crate) async fn codex_start_instance_with_prepared_profile(
-    app: AppHandle,
-    instance_id: String,
-    emit_launch_progress: bool,
-    launch_operation: Option<&str>,
-    skip_failed_step: Option<&str>,
-    prepared: Option<PreparedDesktopSwitch>,
-) -> Result<CodexInstanceProfileView, String> {
-    let mut launch_target = resolve_codex_instance_start_target(&instance_id)?;
-    launch_target.expected_switch_binding = Some(modules::codex_instance::CODEX_API_SERVICE_BIND_ACCOUNT_ID.to_owned());
-    let result = codex_start_instance_internal(
-        app.clone(),
-        launch_target.clone(),
-        true,
-        false,
-        skip_failed_step,
-        emit_launch_progress,
-        launch_operation,
-        Some(modules::codex_instance::CODEX_API_SERVICE_BIND_ACCOUNT_ID),
-        StartRuntimeState::Stopped,
-        prepared,
-    )
-    .await;
-    let result = match result {
-        Ok(profile) => Ok(profile),
-        Err(error) => {
-            let auth_account_id = if launch_target
-                .bind_account_id
-                .as_deref()
-                .is_some_and(modules::codex_instance::is_api_service_bind_account_id)
-            {
-                modules::codex_local_access::bound_oauth_account_id_for_instance_start()
-                    .await
-                    .ok()
-                    .flatten()
-            } else {
-                modules::codex_local_access::profile_binding_oauth(launch_target.bind_account_id.as_deref(), &launch_target.user_data_dir)
-            };
-            Err(auth_account_id
-                .as_deref()
-                .map(|account_id| {
-                    modules::codex_account::format_account_switch_error(account_id, error.clone())
-                })
-                .unwrap_or(error))
-        }
-    };
-    if let Err(error) = &result {
-        let cancelled = error == "CODEX_START_CANCELLED";
-        emit_codex_instance_launch_progress(
-            &app,
-            emit_launch_progress,
-            &launch_target,
-            serde_json::json!({
-                "type": if cancelled { "cancelled" } else { "error" },
-                "error": error,
-                "cancelled": cancelled,
-                "canRetry": !cancelled && !error.starts_with("CODEX_SWITCH_AUTH_REQUIRED:"),
-            }),
-        );
-    }
-    clear_codex_instance_start_cancel(&instance_id);
     result
 }
 

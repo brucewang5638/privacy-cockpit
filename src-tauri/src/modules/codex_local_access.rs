@@ -1013,48 +1013,6 @@ pub(crate) async fn migrate_legacy_official_member(
     Ok(())
 }
 
-pub(crate) async fn chatgpt_plan_pool_snapshot(
-) -> Result<(CodexLocalAccessGatewayMode, Vec<String>), String> {
-    Err(SERVICE_ENABLE_REQUIRED.to_string())
-}
-
-pub(crate) async fn chatgpt_plan_selected_bindings() -> Result<HashMap<String, String>, String> {
-    Ok(HashMap::new())
-}
-
-pub(crate) async fn chatgpt_plan_state_snapshot() -> Result<CodexLocalAccessState, String> {
-    Err(SERVICE_ENABLE_REQUIRED.to_string())
-}
-
-pub(crate) async fn pause_chatgpt_plan_service_endpoint(
-    _id: &str,
-) -> Result<CodexLocalAccessState, String> {
-    Err(SERVICE_ENABLE_REQUIRED.to_string())
-}
-
-pub(crate) async fn pause_official_service_binding(
-    _source: &str,
-    _registration: &str,
-) -> Result<(), String> {
-    Ok(())
-}
-
-pub(crate) fn remember_chatgpt_plan_service_origin(_id: &str, _source: &str) -> Result<(), String> {
-    Ok(())
-}
-
-pub(crate) async fn switch_chatgpt_plan_service_member_intent(
-    _source_id: &str,
-    _projection_id: Option<&str>,
-    _official: bool,
-    _binding_snapshot: Option<crate::modules::chatgpt_plan::SourceBindingSnapshot>,
-    _association_snapshot: Option<crate::modules::chatgpt_plan::SourceAssociationSnapshot>,
-    _require_existing: bool,
-    _paused: bool,
-) -> Result<CodexLocalAccessState, String> {
-    Err(SERVICE_ENABLE_REQUIRED.to_string())
-}
-
 pub async fn acp_preview(
     _platform: AcpLaunchPlatform,
     _source_id: String,

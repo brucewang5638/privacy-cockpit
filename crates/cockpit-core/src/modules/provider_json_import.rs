@@ -5,7 +5,7 @@ use serde_json::{value::RawValue, Value};
 use std::time::{Duration, Instant};
 
 #[derive(Serialize, Clone)]
-pub(crate) struct Progress {
+pub struct Progress {
     current: usize,
     total: usize,
 }
@@ -42,7 +42,7 @@ fn records(content: &str) -> Result<Vec<&RawValue>, String> {
     serde_json::from_str(array.get()).map_err(|error| error.to_string())
 }
 
-pub(crate) fn save_rows<A: DeserializeOwned>(
+pub fn save_rows<A: DeserializeOwned>(
     content: &str,
     mut report: impl FnMut(Progress),
     save_record: impl Fn(A) -> Result<A, String>,

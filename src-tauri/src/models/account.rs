@@ -2,9 +2,9 @@ use super::{quota::QuotaData, token::TokenData};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-#[path = "../../../crates/cockpit-core/src/models/antigravity_agy_quota.rs"]
-mod agy_quota;
-pub(crate) use agy_quota::{AgyCliDiagnostic, AgyProxySource, AgyQuotaCheck, AgyQuotaError};
+pub(crate) use cockpit_core::models::account::{
+    AgyCliDiagnostic, AgyProxySource, AgyQuotaCheck, AgyQuotaError,
+};
 
 /// 账号数据结构
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,39 +203,8 @@ pub struct QuotaErrorInfo {
     pub timestamp: i64,
 }
 
-/// 账号索引数据（accounts.json）
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AccountIndex {
-    pub version: String,
-    pub accounts: Vec<AccountSummary>,
-    pub current_account_id: Option<String>,
-}
-
-/// 账号摘要信息
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AccountSummary {
-    pub id: String,
-    pub email: String,
-    pub name: Option<String>,
-    pub created_at: i64,
-    pub last_used: i64,
-}
-
-impl AccountIndex {
-    pub fn new() -> Self {
-        Self {
-            version: "2.0".to_string(),
-            accounts: Vec::new(),
-            current_account_id: None,
-        }
-    }
-}
-
-impl Default for AccountIndex {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+// 索引只存摘要，登录凭据继续由桌面端详情模型管理。
+pub use cockpit_core::models::account::{AccountIndex, AccountSummary};
 
 #[cfg(test)]
 mod antigravity_login_tests {

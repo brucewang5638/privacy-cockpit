@@ -3,7 +3,7 @@ import { ReleaseMarkdown } from './ReleaseMarkdown';
 import { useState, useMemo, useCallback, useEffect } from 'react';
 import { X, Download, Sparkles, RefreshCw, Check, XCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { invoke } from '@tauri-apps/api/core';
+import { relaunchAfterUpdate } from '../services/updateService';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { prependUpdaterReleaseHighlights } from '../utils/updaterReleaseNotes';
 import { debInstallCommand } from '../utils/linuxUpdateProgress';
@@ -89,7 +89,7 @@ export const UpdateNotification: React.FC<UpdateNotificationProps> = ({
       if (onRestartUpdate) {
         await onRestartUpdate();
       } else {
-        await invoke('relaunch_after_update');
+        await relaunchAfterUpdate();
       }
     } catch (error) {
       console.error('Failed to relaunch after update:', error);

@@ -117,25 +117,6 @@ pub fn resolve_grok_cli_path() -> Result<(PathBuf, &'static str), String> {
         .ok_or_else(|| "未检测到 Grok CLI，请先通过官方安装脚本安装".to_string())
 }
 
-pub(crate) fn parse_grok_client_version(value: &str) -> Option<String> {
-    value
-        .split_whitespace()
-        .map(|part| part.trim_start_matches(['v', 'V']))
-        .find(|part| {
-            !part.is_empty()
-                && part.chars().next().is_some_and(|ch| ch.is_ascii_digit())
-                && part
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '+' | '_'))
-        })
-        .map(str::to_string)
-}
-
-pub(crate) async fn detect_grok_client_version() -> Option<String> {
-    let (path, _) = resolve_grok_cli_path_in_background().await.ok()?;
-    detect_grok_client_version_at_path(&path).await
-}
-
 async fn resolve_grok_cli_path_in_background() -> Result<(PathBuf, &'static str), String> {
     tokio::time::timeout(std::time::Duration::from_secs(3), tokio::task::spawn_blocking(resolve_grok_cli_path))
         .await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())?
@@ -166,12 +147,6 @@ async fn run_grok_version(path: &Path) -> Option<std::process::Output> {
             None
         }
     }
-}
-
-async fn detect_grok_client_version_at_path(path: &Path) -> Option<String> {
-    let output = run_grok_version(path).await?;
-    parse_grok_client_version(&String::from_utf8_lossy(&output.stdout))
-        .or_else(|| parse_grok_client_version(&String::from_utf8_lossy(&output.stderr)))
 }
 
 #[tauri::command]

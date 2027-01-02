@@ -13,10 +13,10 @@ use std::{
     time::Instant,
 };
 
-pub(crate) use super::query_identity::fingerprint;
+pub use super::query_identity::fingerprint;
 pub use super::query_identity::QueryIdentity;
 
-pub(crate) trait IdentitySummary {
+pub trait IdentitySummary {
     fn id(&self) -> &str;
     fn identity(&self) -> Option<&QueryIdentity>;
 }
@@ -36,12 +36,12 @@ summary_impl!(
 );
 
 #[derive(Default)]
-pub(crate) struct BackfillCursor {
+pub struct BackfillCursor {
     after: Option<i64>,
     unreadable: usize,
 }
 
-pub(crate) enum BackfillStatus {
+pub enum BackfillStatus {
     Inactive,
     Pending,
     Done { revision: u64, version: u32 },
@@ -52,7 +52,7 @@ impl BackfillCursor {
     /// every missing row on every save while holding both writer locks.
     /// Use the same bounded, revision-checked batches as background maintenance.
     /// On contention stop at once and let the normal lookup resolve the rest.
-    pub(crate) fn prepare_import<I: IndexDocument, S: IdentitySummary + Serialize>(
+    pub fn prepare_import<I: IndexDocument, S: IdentitySummary + Serialize>(
         store: &IndexStore<I>,
         lock: &Mutex<()>,
         path: impl Fn(&str) -> Result<PathBuf, String>,
@@ -73,7 +73,7 @@ impl BackfillCursor {
         }
     }
 
-    pub(crate) fn step<I: IndexDocument, S: IdentitySummary + Serialize>(
+    pub fn step<I: IndexDocument, S: IdentitySummary + Serialize>(
         &mut self,
         store: &IndexStore<I>,
         lock: &Mutex<()>,
@@ -185,7 +185,7 @@ fn file_stamp(path: &Path) -> std::io::Result<FileStamp> {
     })
 }
 
-pub(crate) fn backup_duplicate(path: &Path) -> Result<[u8; 32], String> {
+pub fn backup_duplicate(path: &Path) -> Result<[u8; 32], String> {
     let file = fs::File::open(path).map_err(|error| error.to_string())?;
     let mut content = String::new();
     file.take(BATCH_BYTES + 1)
@@ -215,7 +215,7 @@ pub(crate) fn backup_duplicate(path: &Path) -> Result<[u8; 32], String> {
 
 /// Generate only identity-compatible buckets. A missing identity component is
 /// a wildcard *only* where the existing platform matching rules permit it.
-pub(crate) fn duplicate_keys(identity: &QueryIdentity) -> Vec<String> {
+pub fn duplicate_keys(identity: &QueryIdentity) -> Vec<String> {
     if identity.platform == "windsurf" {
         let subject = identity.subject.as_deref().unwrap_or("");
         return match &identity.credential_digest {
@@ -242,19 +242,19 @@ pub(crate) fn duplicate_keys(identity: &QueryIdentity) -> Vec<String> {
 }
 
 #[derive(Default)]
-pub(crate) struct DedupScan {
+pub struct DedupScan {
     revision: Option<u64>,
     position: usize,
     candidate: usize,
     buckets: std::collections::HashMap<String, Vec<usize>>,
 }
-pub(crate) enum ScanResult {
+pub enum ScanResult {
     Pending,
     Complete,
     Pair(usize, usize),
 }
 impl DedupScan {
-    pub(crate) fn step<S: IdentitySummary>(
+    pub fn step<S: IdentitySummary>(
         &mut self,
         rows: &[S],
         revision: u64,

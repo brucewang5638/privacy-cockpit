@@ -252,6 +252,16 @@ fn route_for_check(
     })
 }
 include!("codex_proxy_country_reports.rs");
+/// 临时预热目录不持有桌面代理文件，只校验子进程实际采用的账号出口。
+pub(crate) async fn check_warmup_route(
+    account: &str,
+    home: &Path,
+    proxy: &CodexLaunchProxy,
+) -> Result<(), String> {
+    run_check(None, Some(account), home, "launch", Some(proxy), None).await?;
+    Ok(())
+}
+
 pub async fn check_projected_launch(
     app: &tauri::AppHandle,
     account: Option<&str>,

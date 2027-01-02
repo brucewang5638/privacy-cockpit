@@ -1134,6 +1134,7 @@ fn remap_catalog_database_user_id(
     Ok(updated)
 }
 
+#[cfg(test)]
 pub(crate) fn remap_session_database_user_id(
     db_path: &Path,
     source_uid: &str,

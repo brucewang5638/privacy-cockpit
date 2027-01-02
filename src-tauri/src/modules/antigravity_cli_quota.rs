@@ -576,22 +576,6 @@ pub(super) async fn profile_command(
     Ok((home, cmd))
 }
 
-pub(super) async fn list_models(account: Account) -> Result<Vec<u8>, String> {
-    let _slot = CLI_SLOTS
-        .acquire()
-        .await
-        .map_err(|_| QuotaError::Io.code())?;
-    let (_home, mut cmd) = profile_command(account).await?;
-    cmd.arg("models");
-    let (status, stdout, _) = run(cmd, Duration::from_secs(25))
-        .await
-        .map_err(|e| e.code())?;
-    if !status.success() {
-        return Err("WAKEUP_ACP_PROCESS_FAILED".into());
-    }
-    Ok(stdout)
-}
-
 pub(super) async fn fetch(
     account: &Account,
     launch_proxy: &LaunchProxy,

@@ -8,7 +8,7 @@ const EXECUTABLES: [&str; 3] = [
     "Grok Build.app/Contents/MacOS/Cursor",
 ];
 
-pub(crate) fn detect_in(applications: &Path) -> Option<PathBuf> {
+pub fn detect_in(applications: &Path) -> Option<PathBuf> {
     EXECUTABLES
         .iter()
         .map(|relative| applications.join(relative))
@@ -16,7 +16,7 @@ pub(crate) fn detect_in(applications: &Path) -> Option<PathBuf> {
 }
 
 // This prefilter is followed by the existing exact configured executable check.
-pub(crate) fn is_main_process(command: &str) -> bool {
+pub fn is_main_process(command: &str) -> bool {
     let lower = command.to_ascii_lowercase();
     let Some((bundle, rest)) = lower.split_once(".app/contents/macos/") else {
         return false;

@@ -89,7 +89,7 @@ pub fn get_latest_app_log_file() -> Result<PathBuf, String> {
 }
 
 #[path = "log_tail.rs"]
-mod log_tail;
+pub mod log_tail;
 
 pub fn read_log_tail_lines(log_file: &Path, line_limit: usize) -> Result<String, String> {
     let line_limit = line_limit.max(1);
@@ -224,7 +224,7 @@ pub fn log_error(message: &str) {
 }
 
 #[path = "log_credentials.rs"]
-mod log_credentials;
+pub mod log_credentials;
 
 fn sanitize_message(message: &str) -> String {
     let safe = log_credentials::redact(message);

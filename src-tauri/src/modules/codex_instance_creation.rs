@@ -78,6 +78,7 @@ impl CreateInstanceParams {
     }
 }
 
+#[cfg(test)]
 pub fn create_instance(params: CreateInstanceParams) -> Result<InstanceProfile, String> {
     create_instance_with_cancellation(
         params,

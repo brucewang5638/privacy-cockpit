@@ -35,7 +35,6 @@ function setup(t: TestContext, preview: typeof previewCodexModelConfigImport = a
     '../../hooks/useEscClose': { useEscCloseTopmost() {} },
     '../../hooks/useModalFocusTrap': { useModalFocusTrap() {} },
     '../../hooks/useModalScrollLock': { useModalScrollLock() {} },
-    '../../services/codexLocalAccessService': {},
     '../../services/codexService': {
       previewCodexModelConfigImport: preview,
       importCodexModelConfig: async (input: Parameters<typeof importCodexModelConfig>[0]) => {

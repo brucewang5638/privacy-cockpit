@@ -75,3 +75,33 @@ test('verified macOS bundle uses the supplied CLI and never silently rebuilds a 
     assert.equal(builds, 2);
   }
 });
+
+test('正式 Windows 构建在分发前签署 CLI，缺少证书指纹立即失败', t => {
+  const repoRoot = fixture(t);
+  const target = 'x86_64-pc-windows-msvc';
+  const release = path.join(repoRoot, 'target', target, 'release');
+  fs.mkdirSync(release, { recursive: true });
+  const cli = path.join(release, 'cockpit-cli.exe');
+  const env = { RELEASE_PUBLISH: 'true', WINDOWS_SIGNTOOL: 'signtool.exe' };
+  const input = {
+    args: ['build', '--target', target], platform: 'win32', repoRoot,
+    toolchainOptions: { env },
+    run(command, args) {
+      if (command === 'cargo') return fs.writeFileSync(cli, 'current build');
+      assert.equal(command, 'signtool.exe');
+      assert.equal(args[args.indexOf('/sha1') + 1], env.CERT_THUMBPRINT);
+      assert.equal(args[args.indexOf('/fd') + 1], 'sha256');
+      assert.equal(args[args.indexOf('/td') + 1], 'sha256');
+      assert.equal(args.at(-1), cli);
+      fs.appendFileSync(cli, ' signed');
+    },
+  };
+  assert.throws(() => prepareCockpitCliBundle(input), /CERT_THUMBPRINT/);
+  env.CERT_THUMBPRINT = 'D'.repeat(40);
+  prepareCockpitCliBundle(input);
+  const copied = path.join(repoRoot, '.tmp/cockpit-cli/release/cockpit-cli-bundled-' + target + '.exe');
+  assert.equal(fs.readFileSync(copied, 'utf8'), 'current build signed');
+  env.RELEASE_PUBLISH = 'false';
+  prepareCockpitCliBundle(input);
+  assert.equal(fs.readFileSync(copied, 'utf8'), 'current build');
+});

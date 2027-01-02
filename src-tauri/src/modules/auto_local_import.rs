@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
@@ -28,6 +28,7 @@ const ANTIGRAVITY_STARTUP_RECONCILE_DELAY_SECONDS: u64 = 1;
 const IDENTITY_SCAN_TIMEOUT: Duration = Duration::from_secs(15);
 
 static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
+static IMPORT_GENERATION: AtomicUsize = AtomicUsize::new(0);
 static CONFIG_CHANGED: LazyLock<Notify> = LazyLock::new(Notify::new);
 static LAST_IDENTITIES: LazyLock<Mutex<HashMap<String, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -104,6 +105,7 @@ pub fn wake_powertools_sync() {
 }
 
 pub fn notify_config_changed(enabled: bool) {
+    IMPORT_GENERATION.fetch_add(1, Ordering::SeqCst);
     logger::log_info(&format!(
         "[AutoLocalImport] 本机账号自动导入设置已{}",
         if enabled { "启用" } else { "停用" }
@@ -814,7 +816,7 @@ async fn run_watch_cycle(app_handle: &AppHandle) {
     if user_config.auto_import_from_local_enabled {
         let _ = run_watch_cycle_with_mode(app_handle, WatchMode::PollOnChange).await;
     }
-    if user_config.antigravity_powertools_auto_sync {
+    if config::get_user_config().antigravity_powertools_auto_sync {
         match tokio::task::spawn_blocking(crate::modules::agy_powertools_sync::sync_accounts).await
         {
             Ok(Ok(report)) => {
@@ -848,11 +850,32 @@ struct PeekDecision {
 }
 
 /// Sync peek + identity baseline updates (SQLite/fs/keychain). Must not run on async workers.
-fn collect_peek_decisions(mode: WatchMode) -> (u32, Vec<PeekDecision>) {
+// 关闭后立即重开也不能复用上一批扫描。保留用户主动执行的单次导入。
+fn scan_allowed(mode: WatchMode, started: usize, current: usize, enabled: bool) -> bool {
+    mode == WatchMode::FullScanImport || (enabled && started == current)
+}
+
+fn scan_still_allowed(mode: WatchMode, started: usize) -> bool {
+    scan_allowed(mode, started, IMPORT_GENERATION.load(Ordering::SeqCst),
+        config::auto_import_from_local_enabled())
+}
+
+#[test]
+fn disabling_import_invalidates_queued_scans_but_not_manual_requests() {
+    assert!(scan_allowed(WatchMode::PollOnChange, 3, 3, true));
+    assert!(!scan_allowed(WatchMode::PollOnChange, 3, 3, false));
+    assert!(!scan_allowed(WatchMode::PollOnChange, 3, 5, true));
+    assert!(scan_allowed(WatchMode::FullScanImport, 3, 4, false));
+}
+
+fn collect_peek_decisions(mode: WatchMode, started: usize) -> (u32, Vec<PeekDecision>) {
     let mut scanned = 0u32;
     let mut pending = Vec::new();
 
     for watcher in platform_watchers() {
+        if !scan_still_allowed(mode, started) {
+            break;
+        }
         let enabled = if watcher.platform == "antigravity" {
             is_antigravity_watch_enabled()
         } else {
@@ -903,6 +926,7 @@ async fn run_watch_cycle_with_mode(
     app_handle: &AppHandle,
     mode: WatchMode,
 ) -> AutoLocalImportScanResult {
+    let started = IMPORT_GENERATION.load(Ordering::SeqCst);
     let _cycle_guard = match mode {
         WatchMode::FullScanImport => WATCH_CYCLE_LOCK.lock().await,
         WatchMode::PollOnChange => match WATCH_CYCLE_LOCK.try_lock() {
@@ -916,7 +940,7 @@ async fn run_watch_cycle_with_mode(
     }
     let task = tauri::async_runtime::spawn_blocking(move || {
         let _in_flight_guard = IdentityScanInFlightGuard;
-        collect_peek_decisions(mode)
+        collect_peek_decisions(mode, started)
     });
     let (scanned, pending) = match tokio::time::timeout(IDENTITY_SCAN_TIMEOUT, task).await {
         Ok(Ok(result)) => result,
@@ -939,6 +963,10 @@ async fn run_watch_cycle_with_mode(
     let mut imported_any = false;
 
     for decision in pending.into_iter().filter(|item| item.should_import) {
+        // 读取本机登录和导入之间可能等待多次异步调用，每次开始前重新核实。
+        if !scan_still_allowed(mode, started) {
+            break;
+        }
         match (decision.import_account)().await {
             Ok(true) => {
                 if let Ok(mut state) = LAST_IDENTITIES.lock() {

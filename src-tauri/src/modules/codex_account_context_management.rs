@@ -1,3 +1,8 @@
+use std::{fs, path::Path};
+use super::{CODEX_ACCOUNT_MUTATION_LOCK, get_config_toml_path, try_acquire_profile_mutation_lease};
+use super::{CodexQuickConfig, read_quick_config_from_config_toml};
+use toml_edit::Document;
+
 // Codex 账号模块：官方实验性上下文管理开关。
 // 仅修改 config.toml 中的 features.context_management.experimental_mode，
 // 不参与模型目录、API Service 网关或上下文窗口/压缩阈值的配置。
@@ -70,7 +75,7 @@ fn set_context_management_experimental_mode(
     }
     context_management.insert(
         CODEX_CONTEXT_MANAGEMENT_EXPERIMENTAL_MODE_KEY,
-        value(enabled),
+        toml_edit::value(enabled),
     );
     Ok(true)
 }

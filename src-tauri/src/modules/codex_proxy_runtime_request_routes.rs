@@ -1,21 +1,4 @@
-/// Read only the account's prepared stable entry; never start engines or perform I/O.
-pub(crate) fn prepared_request_route_observer(
-    account: &CodexAccount,
-    proxy_url: &str,
-) -> Option<codex_proxy_engine::RequestRouteObserver> {
-    if super::codex_proxy_desktop_router::prepared_url(&account.id)
-        .ok()?
-        .as_str()
-        != proxy_url
-    {
-        return None;
-    }
-    let mut observer = super::codex_proxy_desktop_router::request_route_observer(proxy_url)?;
-    if let Some(binding) = codex_account_proxy::configured_url(account).ok()? {
-        decorate_request_route_observer(&mut observer, binding.as_ref());
-    }
-    Some(observer)
-}
+
 
 pub(crate) fn decorate_request_route_observer(
     observer: &mut codex_proxy_engine::RequestRouteObserver,

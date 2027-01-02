@@ -5,35 +5,9 @@
 
 const ZCODE_API_KEY_PROVIDER_KIND: &str = "zcode_api_key";
 const ZCODE_OAUTH_PROVIDER_KIND: &str = "zcode_oauth";
-pub(crate) const ZCODE_NATIVE_PROVIDER: &str = "zcode";
+
 use crate::modules::zcode_account::ZCODE_PLAN_API_BASE_URL;
 pub(crate) const ZCODE_PROVIDER_MODEL_CATALOG: &[&str] = &["GLM-5.2", "glm-5-turbo"];
-
-pub(crate) fn is_zcode_upstream_provider(account: &CodexAccount) -> bool {
-    account.is_api_key_auth()
-        && matches!(
-            account.api_credential_kind.as_deref(),
-            Some(kind) if kind == ZCODE_API_KEY_PROVIDER_KIND || kind == ZCODE_OAUTH_PROVIDER_KIND
-        )
-        && account
-            .api_credential_ref
-            .as_deref()
-            .is_some_and(|value| !value.trim().is_empty())
-}
-
-pub(crate) fn is_zcode_oauth_upstream_provider(account: &CodexAccount) -> bool {
-    is_zcode_upstream_provider(account)
-        && account.api_credential_kind.as_deref() == Some(ZCODE_OAUTH_PROVIDER_KIND)
-}
-
-pub(crate) fn zcode_upstream_account(
-    account: &CodexAccount,
-) -> Option<crate::models::zcode::ZcodeAccount> {
-    let id = account.api_credential_ref.as_deref()?.trim();
-    (!id.is_empty())
-        .then(|| crate::modules::zcode_account::load_account(id))
-        .flatten()
-}
 
 pub(crate) fn build_zcode_provider_account_id(zcode_account_id: &str) -> String {
     format!(

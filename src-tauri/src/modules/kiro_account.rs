@@ -157,7 +157,6 @@ fn save_account_file_indexed(account: &KiroAccount, index: &mut KiroAccountIndex
     save_account_file(account)
 }
 
-
 // Record credential-switch success separately from refresh activity.
 pub fn touch_last_used(account_id: &str) -> Result<(), String> {
     let _lock = KIRO_ACCOUNT_INDEX_LOCK.lock().map_err(|_| "获取账号写入锁失败")?;
@@ -334,46 +333,6 @@ fn account_matches_payload_identity(
     false
 }
 
-fn accounts_are_duplicates(left: &KiroAccount, right: &KiroAccount) -> bool {
-    let left_user = normalize_user_identity(left.user_id.as_deref());
-    let right_user = normalize_user_identity(right.user_id.as_deref());
-    let left_email = normalize_email_identity(Some(left.email.as_str()));
-    let right_email = normalize_email_identity(Some(right.email.as_str()));
-    let left_refresh = normalize_token_identity(left.refresh_token.as_deref());
-    let right_refresh = normalize_token_identity(right.refresh_token.as_deref());
-
-    let user_conflict = matches!(
-        (left_user.as_ref(), right_user.as_ref()),
-        (Some(left), Some(right)) if left != right
-    );
-    let email_conflict = matches!(
-        (left_email.as_ref(), right_email.as_ref()),
-        (Some(left), Some(right)) if left != right
-    );
-    if user_conflict || email_conflict {
-        return false;
-    }
-
-    let user_match = matches!(
-        (left_user.as_ref(), right_user.as_ref()),
-        (Some(left), Some(right)) if left == right
-    );
-    let email_same = matches!(
-        (left_email.as_ref(), right_email.as_ref()),
-        (Some(left), Some(right)) if left == right
-    );
-    // 一方有 user_id 另一方无时，不单凭邮箱合并（按唯一标识区分）
-    let email_match = email_same
-        && !((left_user.is_some() && right_user.is_none())
-            || (left_user.is_none() && right_user.is_some()));
-    let refresh_match = matches!(
-        (left_refresh.as_ref(), right_refresh.as_ref()),
-        (Some(left), Some(right)) if left == right
-    );
-
-    user_match || email_match || refresh_match
-}
-
 fn merge_string_list(
     primary: Option<Vec<String>>,
     secondary: Option<Vec<String>>,
@@ -455,36 +414,33 @@ fn merge_duplicate_account(primary: &mut KiroAccount, duplicate: &KiroAccount) {
     primary.last_switched_at = primary.last_switched_at.max(duplicate.last_switched_at);
 }
 
-fn choose_primary_account_index(
-    group: &[usize],
-    accounts: &[KiroAccount],
-    preferred_bound_id: Option<&str>,
-) -> usize {
-    if let Some(bound_id) = preferred_bound_id.and_then(|value| normalize_non_empty(Some(value))) {
-        if let Some(found) = group
-            .iter()
-            .copied()
-            .find(|idx| accounts[*idx].id == bound_id)
-        {
-            return found;
-        }
-    }
+use cockpit_core::modules::kiro_account::{identity_job, query_identity, summary_matches_payload, IdentityHost};
 
-    group
-        .iter()
-        .copied()
-        .max_by(|left, right| {
-            let left_account = &accounts[*left];
-            let right_account = &accounts[*right];
-            left_account
-                .last_used
-                .cmp(&right_account.last_used)
-                .then_with(|| right_account.created_at.cmp(&left_account.created_at))
-        })
-        .unwrap_or(group[0])
+pub(crate) fn schedule_identity_maintenance() {
+    if cfg!(test) {
+        return;
+    } // Fixture tests drive migration steps explicitly.
+    let Ok(store) = index_store() else {
+        return;
+    };
+    let host = IdentityHost {
+        lock: &KIRO_ACCOUNT_INDEX_LOCK,
+        path: resolve_account_file_path,
+        load: load_account,
+        instances: crate::modules::kiro_instance::load_instance_store,
+        merge: merge_duplicate_account,
+        save_detail: |account, index| {
+            save_account_file_indexed(account, index)?;
+            refresh_summary(index, account);
+            Ok(())
+        },
+        save_index: save_account_index,
+    };
+    crate::modules::schedule_identity_job(
+        format!("kiro-identity:{}", store.legacy_path().display()),
+        identity_job(store, host),
+    );
 }
-
-include!("../../../crates/cockpit-core/src/modules/kiro_account_identity.rs");
 
 pub fn list_accounts() -> Vec<KiroAccount> {
     schedule_identity_maintenance();
@@ -569,6 +525,7 @@ pub fn upsert_account(payload: KiroOAuthCompletePayload) -> Result<KiroAccount, 
         .iter()
         .find(|summary| {
             summary_matches_payload(
+                load_account,
                 summary,
                 incoming_user_id.as_ref(),
                 incoming_email.as_ref(),

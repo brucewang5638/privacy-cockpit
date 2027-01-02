@@ -21,7 +21,7 @@ fn text(value: &Value, keys: &[&str]) -> Option<String> {
     })
 }
 
-pub(crate) fn millis(value: Option<&Value>) -> Option<i64> {
+pub fn millis(value: Option<&Value>) -> Option<i64> {
     let value = value?;
     let n = value.as_i64().or_else(|| value.as_str()?.parse().ok());
     if let Some(n) = n {
@@ -37,7 +37,7 @@ pub(crate) fn millis(value: Option<&Value>) -> Option<i64> {
 }
 
 /// Converts a decrypted client profile into a snapshot stamped for `channel`.
-pub(crate) fn from_client(value: &Value, channel: Channel) -> Result<Value, String> {
+pub fn from_client(value: &Value, channel: Channel) -> Result<Value, String> {
     let token = text(
         value,
         &[
@@ -105,7 +105,7 @@ pub(crate) fn from_client(value: &Value, channel: Channel) -> Result<Value, Stri
 }
 
 /// Builds the client profile for one client generation from stored credentials.
-pub(crate) fn for_client(info: &Value, desktop: bool) -> Result<Value, String> {
+pub fn for_client(info: &Value, desktop: bool) -> Result<Value, String> {
     let uid = text(info, &["id", "uid", "user_id"]).ok_or("QODER_NATIVE_IDENTITY_MISSING")?;
     let token = text(info, &["token", "securityOauthToken"]).ok_or("QODER_NATIVE_TOKEN_MISSING")?;
     let refresh = text(info, &["refreshToken"]).ok_or("QODER_REAUTH_REQUIRED")?;
@@ -177,7 +177,7 @@ pub(crate) fn for_client(info: &Value, desktop: bool) -> Result<Value, String> {
 
 /// Validates the whole payload before the first account is saved. The channel
 /// the user picked may fill a legacy omission, never override a scope.
-pub(crate) fn prepare_import(value: &mut Value, channel: Channel) -> Result<(), String> {
+pub fn prepare_import(value: &mut Value, channel: Channel) -> Result<(), String> {
     if let Some(items) = value.as_array_mut() {
         for item in items {
             prepare_import(item, channel)?;

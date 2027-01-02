@@ -150,8 +150,3 @@ export interface CodexWakeupProgressPayload {
   current_account_id?: string;
   item?: CodexWakeupHistoryItem;
 }
-
-export interface CodexWakeupOverview {
-  runtime: CodexCliStatus;
-  state: CodexWakeupState;
-}

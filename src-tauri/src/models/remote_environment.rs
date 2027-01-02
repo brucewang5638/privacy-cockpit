@@ -9,22 +9,6 @@ pub enum RemoteAgentKind {
     Antigravity,
 }
 
-impl RemoteAgentKind {
-    pub const ALL: [RemoteAgentKind; 3] = [
-        RemoteAgentKind::Codex,
-        RemoteAgentKind::Claude,
-        RemoteAgentKind::Antigravity,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            RemoteAgentKind::Codex => "codex",
-            RemoteAgentKind::Claude => "claude",
-            RemoteAgentKind::Antigravity => "antigravity",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RemoteSshAuth {

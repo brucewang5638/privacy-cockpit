@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildOverviewInput, privacySummary, type PrivacyEvidence } from './privacyOverview';
-import type { AccountPrivacyProfile } from '../stores/useAccountPrivacyStore';
+import type { AccountPrivacyProfile } from '../stores/privacy/useAccountPrivacyStore';
 
 function baseEvidence(overrides: Partial<PrivacyEvidence> = {}): PrivacyEvidence {
   return {

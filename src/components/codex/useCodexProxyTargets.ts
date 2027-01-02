@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useCodexAccountStore } from '../../stores/useCodexAccountStore';
+import { useCodexAccountStore } from '../../stores/accounts/useCodexAccountStore';
 import type { CodexAccount } from '../../types/codex';
 import { getCodexProxyTarget, isCodexProxyTarget, peekCodexProxyTarget, subscribeCodexProxyTargets, type CodexProxyTargetAccount } from '../../services/codexProxyTargetService';
 

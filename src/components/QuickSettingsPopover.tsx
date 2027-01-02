@@ -1,10 +1,10 @@
-import { Switch, type SwitchProps } from './ui/Switch';
+import { QuickSwitchRow } from './QuickSwitchRow';
 import { DialogSectionNav } from './DialogSectionNav';
 import { PlatformSettingsFind } from './PlatformSettingsFind';
 import { getPlatformLabel, renderPlatformIcon } from '../utils/platformMeta';
 import { AccountRefreshSettings } from './AccountRefreshSettings';
 import { LaunchPathSettingsButton } from './LaunchPathSettingsButton';
-import { CodexSwitchRules, type CodexSwitchOrder } from './codex/CodexSwitchRules';
+import { CodexSwitchRules } from './codex/CodexSwitchRules';
 import { CodexConfigMaintenance } from './codex/CodexConfigMaintenance';
 import { AntigravityAutoSwitchFamilySettings } from './AntigravityAutoSwitchFamilySettings';
 import { GeminiDesktopSettingsPanel } from './gemini/GeminiDesktopSettingsPanel';
@@ -17,30 +17,26 @@ import { CodexAppEnhancementSettings } from './codex/CodexAppEnhancementSettings
 import { CodexSessionSettings } from './codex/CodexSessionSettings';
 import { resolveCodexAccountDisplayName } from "../utils/codexAccountDisplayName";
 import { CodexRefreshPlanScopeControl } from './CodexRefreshPlanScopeControl';
-import { CodexRequestPayloadSetting } from './codex/CodexRequestPayloadSetting';
 import { CodexQuotaRecoverySettings } from './codex/CodexQuotaRecoverySettings';
 import { CodexQuotaHistorySettings } from './codex/CodexQuotaHistorySettings';
 import { CodexProxyDirectHosts } from './codex/CodexProxyDirectHosts';
 import { getPlatformProxyId, PlatformProxySettings } from './PlatformProxySettings';
 import { SingleSelectDropdown } from './SingleSelectDropdown';
-import { AntigravityCommonSettingsVisibility, AntigravityDesktopSettingsFields, readAntigravityDesktopSettings, type AntigravityDesktopSettings } from './antigravity/AntigravityDesktopSettings';
+import { AntigravityCommonSettingsVisibility, AntigravityDesktopSettingsFields, readAntigravityDesktopSettings } from './antigravity/AntigravityDesktopSettings';
 import { AntigravitySshSyncSettingsControl } from './antigravity/AntigravitySshSyncSettingsControl';
 import { MenuBarLeftClickSetting } from './MenuBarLeftClickSetting';
-import { useState, useEffect, useRef, useCallback, useMemo, useId, type CSSProperties, type ReactNode } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
-import { confirm as confirmDialog, open } from '@tauri-apps/plugin-dialog';
+import { open } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import { dirname } from '@tauri-apps/api/path';
 import {
   Settings,
   RefreshCw,
   FolderOpen,
-  Gauge,
-  Terminal,
   Zap,
   X,
-  Wallet,
   LockKeyhole,
 } from 'lucide-react';
 import { useEscCloseTopmost } from '../hooks/useEscClose';
@@ -96,13 +92,14 @@ import {
   loadAntigravityWakeupState,
   WAKEUP_TASKS_UPDATED,
 } from '../services/antigravityWakeupStateService';
-import type {
-  CodexAutomaticSessionRepair,
-  CodexExperimentalModelDefinition,
-  CodexQuickConfig,
-} from '../types/codex';
+import {
+  getAppPathKeyForTarget, quickSettingsPlatform,
+  type AppPathTarget, type GeneralConfig, type QuickSettingsType, type StandardQuickSettingsType,
+} from './quickSettingsPlatform';
+import type { AppLaunchCandidate } from '../app/navigation/pageRouting';
+export type { QuickSettingsType } from './quickSettingsPlatform';
 import { getDisplayGroups } from '../services/groupService';
-import { useRemoteConfigStore } from '../stores/useRemoteConfigStore';
+import { useRemoteConfigStore } from '../stores/shell/useRemoteConfigStore';
 import { usePlatformRuntimeSupport } from '../hooks/usePlatformRuntimeSupport';
 import { useAntigravityQuotaCapsuleSyncStatus } from '../hooks/useAntigravityQuotaCapsuleSyncStatus';
 import { AntigravityMenuBarQuotaSelect } from './AntigravityMenuBarQuotaSelect';
@@ -111,228 +108,9 @@ import {
   resolveAccountsOverviewScopeFromQuickSettingsType,
   setAccountsOverviewFilterPersistenceEnabled,
 } from '../utils/accountsOverviewFilterPersistence';
-import { CodexSshSyncSettingsControl } from './codex/CodexSshSyncSettingsControl';
-import { CodexContextManagementControl } from './codex/CodexContextManagementControl';
-import { getCodexExperimentalModelErrorMessage } from '../utils/codexExperimentalModel';
-import { CodexExperimentalModelEditor } from './codex/CodexExperimentalModelEditor';
+import { CodexQuickGeneralSettings } from './codex/CodexQuickGeneralSettings';
+import { GrokQuickGeneralSettings } from './GrokQuickGeneralSettings';
 import './QuickSettingsPopover.css';
-
-/** GeneralConfig from backend */
-interface GeneralConfig extends AntigravityDesktopSettings {
-  language: string;
-  theme: string;
-  ui_scale: number;
-  auto_refresh_minutes: number;
-  codex_auto_refresh_minutes: number;
-  codex_auto_refresh_plan_types?: string[];
-  claude_auto_refresh_minutes: number;
-  codex_sync_wsl: boolean;
-  codex_app_ui_injection_enabled?: boolean;
-  codex_oauth_app_version?: string;
-  codex_wsl_config_dir: string;
-  ghcp_auto_refresh_minutes: number;
-  windsurf_auto_refresh_minutes: number;
-  kiro_auto_refresh_minutes: number;
-  cursor_auto_refresh_minutes: number;
-  grok_auto_refresh_minutes: number;
-  grok_sync_official_auth_on_switch: boolean;
-  grok_opencode_sync_on_switch?: boolean;
-  grok_opencode_auth_overwrite_on_switch?: boolean;
-  codebuddy_auto_refresh_minutes: number;
-  codebuddy_cn_auto_refresh_minutes: number;
-  qoder_auto_refresh_minutes: number;
-  qoder_cn_auto_refresh_minutes: number;
-  zcode_auto_refresh_minutes: number;
-  t3code_auto_refresh_minutes: number;
-  t3code_app_ui_injection_enabled?: boolean;
-  trae_auto_refresh_minutes: number;
-  trae_solo_auto_refresh_minutes: number;
-  trae_cn_auto_refresh_minutes: number;
-  trae_solo_cn_auto_refresh_minutes: number;
-  workbuddy_auto_refresh_minutes: number;
-  workbuddy_ai_auto_refresh_minutes: number;
-  minimax_code_auto_refresh_minutes: number;
-  zed_auto_refresh_minutes: number;
-  close_behavior: string;
-  minimize_behavior?: 'dock_and_tray' | 'tray_only';
-  hide_dock_icon?: boolean;
-  show_tray_icon?: boolean;
-  tray_icon_style?: 'template' | 'color';
-  menu_bar_left_click_opens_main_window?: boolean;
-  menu_bar_antigravity_metric?: string;
-  opencode_app_path: string;
-  antigravity_app_path: string;
-  antigravity_legacy_app_path: string;
-  codex_app_path: string;
-  claude_app_path: string;
-  claude_app_scan_roots: string;
-  codex_specified_app_path: string;
-  vscode_app_path: string;
-  windsurf_app_path: string;
-  kiro_app_path: string;
-  cursor_app_path: string;
-  codebuddy_app_path: string;
-  codebuddy_share_sessions_on_switch: boolean;
-  codebuddy_cn_app_path: string;
-  codebuddy_cn_share_sessions_on_switch: boolean;
-  qoder_app_path: string;
-  qoder_cn_app_path: string;
-  zcode_app_path: string;
-  t3code_app_path: string;
-  orca_app_path: string;
-  trae_app_path: string;
-  trae_solo_app_path: string;
-  trae_cn_app_path: string;
-  trae_solo_cn_app_path: string;
-  trae_share_sessions_on_switch: boolean;
-  trae_solo_share_sessions_on_switch: boolean;
-  trae_cn_share_sessions_on_switch: boolean;
-  trae_solo_cn_share_sessions_on_switch: boolean;
-  trae_app_scan_roots: string;
-  trae_solo_app_scan_roots: string;
-  trae_cn_app_scan_roots: string;
-  trae_solo_cn_app_scan_roots: string;
-  workbuddy_app_path: string;
-  workbuddy_share_sessions_on_switch: boolean;
-  workbuddy_ai_share_sessions_on_switch: boolean;
-  minimax_code_app_path: string;
-  zed_app_path: string;
-  opencode_sync_on_switch: boolean;
-  opencode_auth_overwrite_on_switch: boolean;
-  ghcp_opencode_sync_on_switch: boolean;
-  ghcp_opencode_auth_overwrite_on_switch: boolean;
-  ghcp_launch_on_switch: boolean;
-  openclaw_auth_overwrite_on_switch: boolean;
-  hermes_auth_overwrite_on_switch?: boolean;
-  codex_launch_on_switch: boolean;
-  codex_cli_auto_refresh_on_switch?: boolean;
-  codex_automatic_session_repair?: CodexAutomaticSessionRepair;
-  codex_auto_restore_takeover_on_launch: boolean;
-  antigravity_launch_on_switch: boolean;
-  codex_restart_specified_app_on_switch: boolean;
-  codex_local_access_entry_visible: boolean;
-  codex_hide_relay_quota?: boolean;
-  antigravity_dual_switch_no_restart_enabled: boolean;
-  antigravity_powertools_auto_sync?: boolean;
-  auto_switch_claude_enabled?: boolean;
-  auto_switch_claude_threshold?: number | null;
-  auto_switch_antigravity_enabled?: boolean;
-  auto_switch_antigravity_threshold?: number | null;
-  auto_switch_enabled: boolean;
-  auto_switch_weekly_reset_first?: boolean;
-  auto_switch_threshold: number;
-  auto_switch_credits_enabled: boolean;
-  auto_switch_credits_threshold: number;
-  auto_switch_window_thresholds_enabled?: boolean;
-  auto_switch_five_hour_threshold?: number;
-  auto_switch_weekly_threshold?: number;
-  auto_switch_scope_mode: string;
-  auto_switch_selected_group_ids: string[];
-  auto_switch_account_scope_mode?: string;
-  auto_switch_selected_account_ids?: string[];
-  codex_auto_switch_enabled: boolean;
-  codex_auto_switch_while_running?: boolean;
-  codex_auto_switch_order?: CodexSwitchOrder;
-  codex_auto_switch_primary_threshold: number;
-  codex_auto_switch_secondary_threshold: number;
-  codex_auto_switch_account_scope_mode?: string;
-  codex_auto_switch_selected_account_ids?: string[];
-  quota_alert_enabled: boolean;
-  quota_alert_threshold: number;
-  codex_quota_alert_enabled: boolean;
-  codex_quota_alert_threshold: number;
-  codex_quota_alert_primary_threshold: number;
-  codex_quota_alert_secondary_threshold: number;
-  ghcp_quota_alert_enabled: boolean;
-  ghcp_quota_alert_threshold: number;
-  windsurf_quota_alert_enabled: boolean;
-  windsurf_quota_alert_threshold: number;
-  kiro_quota_alert_enabled: boolean;
-  kiro_quota_alert_threshold: number;
-  cursor_quota_alert_enabled: boolean;
-  cursor_quota_alert_threshold: number;
-  grok_quota_alert_enabled: boolean;
-  grok_quota_alert_threshold: number;
-  claude_quota_alert_enabled: boolean;
-  claude_quota_alert_threshold: number;
-  claude_quota_display_remaining?: boolean;
-  claude_share_code_sessions_on_switch?: boolean;
-  codebuddy_quota_alert_enabled: boolean;
-  codebuddy_quota_alert_threshold: number;
-  codebuddy_cn_quota_alert_enabled: boolean;
-  codebuddy_cn_quota_alert_threshold: number;
-  qoder_quota_alert_enabled: boolean;
-  qoder_quota_alert_threshold: number;
-  qoder_cn_quota_alert_enabled: boolean;
-  qoder_cn_quota_alert_threshold: number;
-  trae_quota_alert_enabled: boolean;
-  trae_quota_alert_threshold: number;
-  trae_solo_quota_alert_enabled: boolean;
-  trae_solo_quota_alert_threshold: number;
-  trae_cn_quota_alert_enabled: boolean;
-  trae_cn_quota_alert_threshold: number;
-  trae_solo_cn_quota_alert_enabled: boolean;
-  trae_solo_cn_quota_alert_threshold: number;
-  workbuddy_quota_alert_enabled: boolean;
-  workbuddy_ai_quota_alert_enabled: boolean;
-  workbuddy_quota_alert_threshold: number;
-  workbuddy_ai_quota_alert_threshold: number;
-  minimax_code_quota_alert_enabled: boolean;
-  minimax_code_quota_alert_threshold: number;
-  zed_quota_alert_enabled: boolean;
-  zed_quota_alert_threshold: number;
-}
-
-export type QuickSettingsType = StandardQuickSettingsType | 'gemini_desktop';
-
-type StandardQuickSettingsType =
-  | 'antigravity'
-  | 'codex'
-  | 'claude'
-  | 'github_copilot'
-  | 'windsurf'
-  | 'kiro'
-  | 'cursor'
-  | 'grok'
-  | 'codebuddy'
-  | 'codebuddy_cn'
-  | 'qoder'
-  | 'qoder_cn'
-  | 'zcode'
-  | 't3code'
-  | 'orca'
-  | 'trae'
-  | 'trae_solo'
-  | 'trae_cn'
-  | 'trae_solo_cn'
-  | 'workbuddy'
-  | 'workbuddy_ai'
-  | 'minimaxcode'
-  | 'zed';
-
-type AppPathTarget =
-  | 'antigravity'
-  | 'antigravity_legacy'
-  | 'codex'
-  | 'claude'
-  | 'vscode'
-  | 'windsurf'
-  | 'kiro'
-  | 'cursor'
-  | 'codebuddy'
-  | 'codebuddy_cn'
-  | 'qoder'
-  | 'qoder_cn'
-  | 'zcode'
-  | 't3code'
-  | 'orca'
-  | 'trae'
-  | 'trae_solo'
-  | 'trae_cn'
-  | 'trae_solo_cn'
-  | 'workbuddy'
-  | 'minimaxcode'
-  | 'zed';
 
 type CodexWindowThresholdKey =
   | 'codex_auto_switch_primary_threshold'
@@ -341,63 +119,6 @@ type CodexWindowThresholdKey =
   | 'codex_quota_alert_secondary_threshold'
   | 'auto_switch_five_hour_threshold'
   | 'auto_switch_weekly_threshold';
-
-type AppLaunchCandidate = {
-  target_type: string;
-  label: string;
-  target: string;
-  source: string;
-  supports_multi_instance: boolean;
-};
-
-const getAppPathKeyForTarget = (target: AppPathTarget): keyof GeneralConfig => {
-  switch (target) {
-    case 'antigravity':
-      return 'antigravity_app_path';
-    case 'antigravity_legacy':
-      return 'antigravity_legacy_app_path';
-    case 'codex':
-      return 'codex_app_path';
-    case 'claude':
-      return 'claude_app_path';
-    case 'vscode':
-      return 'vscode_app_path';
-    case 'windsurf':
-      return 'windsurf_app_path';
-    case 'kiro':
-      return 'kiro_app_path';
-    case 'cursor':
-      return 'cursor_app_path';
-    case 'codebuddy':
-      return 'codebuddy_app_path';
-    case 'codebuddy_cn':
-      return 'codebuddy_cn_app_path';
-    case 'qoder':
-      return 'qoder_app_path';
-    case 'qoder_cn':
-      return 'qoder_cn_app_path';
-    case 'zcode':
-      return 'zcode_app_path';
-    case 't3code':
-      return 't3code_app_path';
-    case 'orca':
-      return 'orca_app_path';
-    case 'trae':
-      return 'trae_app_path';
-    case 'trae_solo':
-      return 'trae_solo_app_path';
-    case 'trae_cn':
-      return 'trae_cn_app_path';
-    case 'trae_solo_cn':
-      return 'trae_solo_cn_app_path';
-    case 'workbuddy':
-      return 'workbuddy_app_path';
-    case 'minimaxcode':
-      return 'minimax_code_app_path';
-    case 'zed':
-      return 'zed_app_path';
-  }
-};
 
 interface QuickSettingsPopoverProps {
   type: QuickSettingsType;
@@ -420,25 +141,6 @@ const normalizeAutoSwitchAccountScopeMode = (
   value === AUTO_SWITCH_SCOPE_SELECTED_ACCOUNTS
     ? AUTO_SWITCH_SCOPE_SELECTED_ACCOUNTS
     : AUTO_SWITCH_SCOPE_ALL_ACCOUNTS;
-
-type QuickSwitchProps = Pick<SwitchProps, 'checked' | 'disabled' | 'onChange' | 'aria-label'> & {
-  children: ReactNode;
-  style?: CSSProperties;
-  top?: boolean;
-};
-
-function QuickSwitchRow({ children, style, top, ...control }: QuickSwitchProps) {
-  const label = useId();
-  return (
-    <div className={top ? 'qs-row qs-row--top' : 'qs-row'} style={style}>
-      <div id={label} className="qs-row-label">{children}</div>
-      <div className="qs-row-control">
-        <Switch {...control} aria-labelledby={control['aria-label'] ? undefined : label}
-          labelClassName="qs-switch" sliderClassName="qs-switch-slider" />
-      </div>
-    </div>
-  );
-}
 
 export function QuickSettingsPopover(props: QuickSettingsPopoverProps) {
   if (props.type === 'gemini_desktop') return isPlatformAvailable('gemini_desktop') ? <GeminiQuickSettings /> : null;
@@ -547,19 +249,7 @@ function StandardQuickSettingsPopover({
     if (!isOpen) setPathClient(undefined);
   }, [isOpen]);
   const [openingCodexConfig, setOpeningCodexConfig] = useState<'file' | 'folder' | null>(null);
-  const [codexModelManagementConfig, setCodexModelManagementConfig] =
-    useState<CodexQuickConfig | null>(null);
-  const [codexModelManagementLoading, setCodexModelManagementLoading] = useState(false);
-  const [codexModelManagementSaving, setCodexModelManagementSaving] = useState(false);
-  const [codexModelManagementError, setCodexModelManagementError] = useState<string | null>(null);
-  const [codexModelManagementNotice, setCodexModelManagementNotice] = useState<string | null>(null);
-  const [codexModelManagementModels, setCodexModelManagementModels] = useState<
-    CodexExperimentalModelDefinition[]
-  >([]);
-  const [codexModelManagementDefaultModelId, setCodexModelManagementDefaultModelId] =
-    useState<string | null>(null);
-  const [codexModelManagementModelsError, setCodexModelManagementModelsError] =
-    useState<string | null>(null);
+  const [catalogRevision, setCatalogRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [refreshEditing, setRefreshEditing] = useState(false);
   const [resetWakeup, setResetWakeup] = useState<boolean | null>(null);
@@ -667,126 +357,6 @@ function StandardQuickSettingsPopover({
       })),
     [codexAccountGroups],
   );
-  const loadCodexModelManagement = useCallback(async () => {
-    if (type !== 'codex') return;
-    setCodexModelManagementLoading(true);
-    setCodexModelManagementError(null);
-    setCodexModelManagementNotice(null);
-    try {
-      const loaded = await codexService.getCodexQuickConfig();
-      setCodexModelManagementConfig(loaded);
-      setCodexModelManagementModels(loaded.experimental_model_catalog_models);
-      setCodexModelManagementDefaultModelId(
-        loaded.experimental_model_catalog_default_model_id ?? null,
-      );
-      setCodexModelManagementModelsError(null);
-    } catch (loadError) {
-      setCodexModelManagementError(
-        t('quickSettings.codex.quickConfig.loadFailed', {
-          error: String(loadError),
-        }),
-      );
-    } finally {
-      setCodexModelManagementLoading(false);
-    }
-  }, [t, type]);
-
-  const toggleCodexModelManagement = useCallback(async () => {
-    if (!codexModelManagementConfig || codexModelManagementSaving) return;
-    const enabled = !codexModelManagementConfig.experimental_model_catalog_enabled;
-    if (enabled) {
-      const confirmed = await confirmDialog(
-        t('codex.modelManagement.enableConfirmDescription'),
-        {
-          title: t('codex.modelManagement.enableConfirmTitle'),
-          okLabel: t('codex.modelManagement.enable'),
-          cancelLabel: t('common.cancel'),
-          kind: 'warning',
-        },
-      );
-      if (!confirmed) return;
-    }
-    setCodexModelManagementSaving(true);
-    setCodexModelManagementError(null);
-    setCodexModelManagementNotice(null);
-    try {
-      const saved = await codexService.saveCodexModelCatalog(
-        enabled,
-        codexModelManagementModels,
-        codexModelManagementDefaultModelId,
-      );
-      setCodexModelManagementConfig(saved);
-      setCodexModelManagementModels(saved.experimental_model_catalog_models);
-      setCodexModelManagementDefaultModelId(
-        saved.experimental_model_catalog_default_model_id ?? null,
-      );
-      setCodexModelManagementModelsError(null);
-      setCodexModelManagementNotice(t('quickSettings.codex.quickConfig.saveSuccess'));
-      window.dispatchEvent(new Event('config-updated'));
-    } catch (saveError) {
-      setCodexModelManagementError(
-        getCodexExperimentalModelErrorMessage(t, saveError) ??
-          t('quickSettings.codex.quickConfig.saveFailed', {
-            error: String(saveError),
-          }),
-      );
-    } finally {
-      setCodexModelManagementSaving(false);
-    }
-  }, [
-    codexModelManagementConfig,
-    codexModelManagementDefaultModelId,
-    codexModelManagementModels,
-    codexModelManagementSaving,
-    t,
-  ]);
-
-  const saveCodexManagedModels = useCallback(async () => {
-    if (
-      !codexModelManagementConfig?.experimental_model_catalog_enabled ||
-      codexModelManagementSaving
-    ) {
-      return;
-    }
-    if (codexModelManagementModelsError) {
-      setCodexModelManagementError(codexModelManagementModelsError);
-      return;
-    }
-    setCodexModelManagementSaving(true);
-    setCodexModelManagementError(null);
-    setCodexModelManagementNotice(null);
-    try {
-      const saved = await codexService.saveCodexModelCatalog(
-        true,
-        codexModelManagementModels,
-        codexModelManagementDefaultModelId,
-      );
-      setCodexModelManagementConfig(saved);
-      setCodexModelManagementModels(saved.experimental_model_catalog_models);
-      setCodexModelManagementDefaultModelId(
-        saved.experimental_model_catalog_default_model_id ?? null,
-      );
-      setCodexModelManagementNotice(t('quickSettings.codex.quickConfig.saveSuccess'));
-      window.dispatchEvent(new Event('config-updated'));
-    } catch (saveError) {
-      setCodexModelManagementError(
-        getCodexExperimentalModelErrorMessage(t, saveError) ??
-          t('quickSettings.codex.quickConfig.saveFailed', {
-            error: String(saveError),
-          }),
-      );
-    } finally {
-      setCodexModelManagementSaving(false);
-    }
-  }, [
-    codexModelManagementConfig,
-    codexModelManagementDefaultModelId,
-    codexModelManagementModels,
-    codexModelManagementModelsError,
-    codexModelManagementSaving,
-    t,
-  ]);
-
   const handleOverviewFilterPersistenceToggle = useCallback(
     (checked: boolean) => {
       setOverviewFilterPersistenceEnabledState(checked);
@@ -799,7 +369,6 @@ function StandardQuickSettingsPopover({
   useEffect(() => {
     if (isOpen) {
       loadConfig();
-      if (type === 'codex') void loadCodexModelManagement();
       setCodexShowCodeReviewQuota(isCodexCodeReviewQuotaVisibleByDefault());
       setAntigravitySeamlessSwitchUnlocked(isAntigravitySeamlessSwitchFeatureUnlocked());
       setOverviewFilterPersistenceEnabledState(
@@ -810,7 +379,7 @@ function StandardQuickSettingsPopover({
       configRef.current = null;
       setConfig(null);
     }
-  }, [isOpen, loadCodexModelManagement, overviewFilterScope, type]);
+  }, [isOpen, overviewFilterScope, type]);
 
   useEffect(() => {
     if (!isOpen || type !== 'antigravity') {
@@ -1124,114 +693,10 @@ function StandardQuickSettingsPopover({
     }
   };
 
-  // These names must match the persisted fields used by general platform settings.
-  const owner = type === 'github_copilot' ? 'ghcp' : type === 'minimaxcode' ? 'minimax_code' : type;
-  const refreshKey = owner === 'antigravity' || owner === 'orca'
-    ? 'auto_refresh_minutes' : `${owner}_auto_refresh_minutes` as const;
-  const alertPrefix = owner === 'antigravity' || owner === 't3code' || owner === 'orca' || owner === 'zcode'
-    ? '' : `${owner}_` as const;
-  const quotaAlertEnabledKey = `${alertPrefix}quota_alert_enabled` as const;
-  const quotaAlertThresholdKey = `${alertPrefix}quota_alert_threshold` as const;
-
-  const getRefreshLabel = () => {
-    switch (type) {
-      case 'antigravity':
-        return t('quickSettings.refreshInterval', '配额自动刷新');
-      case 'codex':
-        return t('quickSettings.codexRefreshInterval', '配额自动刷新');
-      case 'claude':
-        return t('quickSettings.claudeRefreshInterval', '配额自动刷新');
-      case 'github_copilot':
-        return t('quickSettings.ghcpRefreshInterval', '配额自动刷新');
-      case 'windsurf':
-        return t('quickSettings.windsurfRefreshInterval', '配额自动刷新');
-      case 'kiro':
-        return t('quickSettings.kiroRefreshInterval', '配额自动刷新');
-      case 'cursor':
-        return t('quickSettings.cursorRefreshInterval', '配额自动刷新');
-      case 'grok':
-        return t('quickSettings.refreshInterval', '配额自动刷新');
-      case 'codebuddy':
-        return t('quickSettings.refreshInterval', '配额自动刷新');
-      case 'codebuddy_cn':
-        return t('quickSettings.refreshInterval', '配额自动刷新');
-      case 'qoder':
-      case 'qoder_cn':
-        return t('quickSettings.refreshInterval', '配额自动刷新');
-      case 'zcode':
-      case 't3code':
-      case 'orca':
-        return t('quickSettings.refreshInterval', '配额自动刷新');
-      case 'trae':
-      case 'trae_solo':
-      case 'trae_cn':
-      case 'trae_solo_cn':
-        return t('quickSettings.refreshInterval', '配额自动刷新');
-      case 'workbuddy':
-      case 'workbuddy_ai':
-        return t('quickSettings.refreshInterval', '配额自动刷新');
-      case 'minimaxcode':
-        return t('quickSettings.refreshInterval', '配额自动刷新');
-      case 'zed':
-        return t('quickSettings.refreshInterval', '配额自动刷新');
-    }
-  };
-
+  const { appTarget, refreshKey, refreshLabel, quotaAlertEnabledKey, quotaAlertThresholdKey } =
+    quickSettingsPlatform(type, antigravityPathTarget);
+  const appPath = appTarget ? config?.[getAppPathKeyForTarget(appTarget)] ?? '' : '';
   const antigravityLaunchOnSwitch = config?.antigravity_launch_on_switch ?? true;
-
-  const getAppPath = (): string => {
-    if (!config) return '';
-    switch (type) {
-      case 'antigravity':
-        return antigravityPathTarget === 'antigravity'
-          ? config.antigravity_legacy_app_path
-          : config.antigravity_app_path;
-      case 'codex':
-        return config.codex_app_path;
-      case 'claude':
-        return config.claude_app_path;
-      case 'github_copilot':
-        return config.vscode_app_path;
-      case 'windsurf':
-        return config.windsurf_app_path;
-      case 'kiro':
-        return config.kiro_app_path;
-      case 'cursor':
-        return config.cursor_app_path;
-      case 'grok':
-        return '';
-      case 'codebuddy':
-        return config.codebuddy_app_path;
-      case 'codebuddy_cn':
-        return config.codebuddy_cn_app_path;
-      case 'qoder':
-        return config.qoder_app_path;
-      case 'qoder_cn':
-        return config.qoder_cn_app_path;
-      case 'zcode':
-        return config.zcode_app_path || '';
-      case 't3code':
-        return config.t3code_app_path || '';
-      case 'orca':
-        return config.orca_app_path || '';
-      case 'trae':
-        return config.trae_app_path;
-      case 'trae_solo':
-        return config.trae_solo_app_path;
-      case 'trae_cn':
-        return config.trae_cn_app_path;
-      case 'trae_solo_cn':
-        return config.trae_solo_cn_app_path;
-      case 'workbuddy':
-        return config.workbuddy_app_path;
-      case 'minimaxcode':
-        return config.minimax_code_app_path;
-      case 'zed':
-        return config.zed_app_path;
-      default:
-        return '';
-    }
-  };
 
   const getAppPathLabel = () => {
     switch (type) {
@@ -1281,58 +746,6 @@ function StandardQuickSettingsPopover({
         return t('quickSettings.zed.appPath', 'Zed 路径');
     }
   };
-
-  const getAppTarget = (): AppPathTarget | undefined => {
-    switch (type) {
-      case 'antigravity':
-        return antigravityAppPathTarget(antigravityPathTarget);
-      case 'codex':
-        return 'codex';
-      case 'claude':
-        return 'claude';
-      case 'github_copilot':
-        return 'vscode';
-      case 'windsurf':
-        return 'windsurf';
-      case 'kiro':
-        return 'kiro';
-      case 'cursor':
-        return 'cursor';
-      case 'grok':
-      case 'workbuddy_ai':
-        return undefined;
-      case 'codebuddy':
-        return 'codebuddy';
-      case 'codebuddy_cn':
-        return 'codebuddy_cn';
-      case 'qoder':
-        return 'qoder';
-      case 'qoder_cn':
-        return 'qoder_cn';
-      case 'zcode':
-        return 'zcode';
-      case 't3code':
-        return 't3code';
-      case 'orca':
-        return 'orca';
-      case 'trae':
-        return 'trae';
-      case 'trae_solo':
-        return 'trae_solo';
-      case 'trae_cn':
-        return 'trae_cn';
-      case 'trae_solo_cn':
-        return 'trae_solo_cn';
-      case 'workbuddy':
-        return 'workbuddy';
-      case 'minimaxcode':
-        return 'minimaxcode';
-      case 'zed':
-        return 'zed';
-    }
-  };
-
-  const appTarget = getAppTarget();
 
   const workbuddySessionSharing = type === 'workbuddy_ai'
     ? {
@@ -1413,34 +826,7 @@ function StandardQuickSettingsPopover({
   );
   const codexAutoSwitchSelectedAccountIds = config?.codex_auto_switch_selected_account_ids ?? [];
 
-  // Drop stale selected-ID lists when scope is "all accounts" (runtime already ignores them).
-  useEffect(() => {
-    if (!config) return;
-    if (
-      type === 'codex' &&
-      codexAutoSwitchAccountScopeMode === AUTO_SWITCH_SCOPE_ALL_ACCOUNTS &&
-      codexAutoSwitchSelectedAccountIds.length > 0
-    ) {
-      void saveConfig({ codex_auto_switch_selected_account_ids: [] });
-      return;
-    }
-    if (
-      type === 'antigravity' &&
-      autoSwitchAccountScopeMode === AUTO_SWITCH_SCOPE_ALL_ACCOUNTS &&
-      autoSwitchSelectedAccountIds.length > 0
-    ) {
-      void saveConfig({ auto_switch_selected_account_ids: [] });
-    }
-  }, [
-    autoSwitchAccountScopeMode,
-    autoSwitchSelectedAccountIds.length,
-    codexAutoSwitchAccountScopeMode,
-    codexAutoSwitchSelectedAccountIds.length,
-    config,
-    saveConfig,
-    type,
-  ]);
-
+  // 打开面板只展示配置。切换到全部账号时，在用户操作的回调内一并清空旧选择。
   const handleRefreshSelectChange = (val: string) => {
     if (checkingWakeup || !isAntigravityRefreshOptionAllowed(val, hasActiveResetWakeup)) {
       return;
@@ -1890,288 +1276,23 @@ function StandardQuickSettingsPopover({
               </div>
             )}
             {type === 'grok' && (
-              <div className="qs-section">
-                <QuickSwitchRow
-                  checked={config.grok_sync_official_auth_on_switch}
-                  onChange={(event) =>
-                    saveConfig({
-                      grok_sync_official_auth_on_switch: event.target.checked,
-                    })
-                  }
-                >
-                  <span>
-                    {t(
-                      'quickSettings.grok.syncOfficialAuthOnSwitch',
-                      '切号同步官方登录',
-                    )}
-                  </span>
-                </QuickSwitchRow>
-                <div className="qs-hint">
-                  {t(
-                    'quickSettings.grok.syncOfficialAuthOnSwitchDesc',
-                    '开启后，默认实例切换 OAuth 账号会写入官方 ~/.grok/auth.json；关闭时使用独立 GROK_HOME。API Key 和多开实例不改写官方登录。',
-                  )}
-                </div>
-                <QuickSwitchRow
-                  style={{ marginTop: 8 }}
-                  checked={Boolean(config.grok_opencode_auth_overwrite_on_switch)}
-                  onChange={(event) =>
-                    saveConfig(
-                      event.target.checked
-                        ? { grok_opencode_auth_overwrite_on_switch: true }
-                        : {
-                            grok_opencode_auth_overwrite_on_switch: false,
-                            grok_opencode_sync_on_switch: false,
-                          },
-                    )
-                  }
-                >
-                  <span>
-                    {t(
-                      'settings.general.grokOpencodeAuthOverwrite',
-                      '切换 Grok 时覆盖 OpenCode 登录信息',
-                    )}
-                  </span>
-                </QuickSwitchRow>
-                <QuickSwitchRow
-                  checked={Boolean(config.grok_opencode_sync_on_switch)}
-                  disabled={!config.grok_opencode_auth_overwrite_on_switch}
-                  onChange={(event) =>
-                    saveConfig({ grok_opencode_sync_on_switch: event.target.checked })
-                  }
-                >
-                  <span>
-                    {t(
-                      'settings.general.grokOpencodeRestart',
-                      '切换 Grok 时自动重启 OpenCode',
-                    )}
-                  </span>
-                </QuickSwitchRow>
-              </div>
+              <GrokQuickGeneralSettings config={config} saveConfig={saveConfig} />
             )}
             {type === 'codex' && config && (
               <div className="qs-section" data-dialog-section={t('codex.localAccess.title')}>
-                <CodexRequestPayloadSetting />
                 <CodexProxyDirectHosts />
                 <CodexAppEnhancementSettings variant="quick" onError={setError} />
               </div>
             )}
             {type === 'codex' && (
-              <div className="qs-section" data-dialog-section={t('settings.tabs.general')}>
-                <QuickSwitchRow
-                  checked={config.codex_local_access_entry_visible}
-                  onChange={(e) =>
-                    saveConfig({ codex_local_access_entry_visible: e.target.checked })
-                  }
-                >
-                  <FolderOpen size={15} />
-                  <span>
-                    {t(
-                      'settings.general.codexLocalAccessEntryVisible',
-                      '显示 API 服务入口',
-                    )}
-                  </span>
-                </QuickSwitchRow>
-                <div className="qs-hint">
-                  {t(
-                    'settings.general.codexLocalAccessEntryVisibleDesc',
-                    '仅控制 Codex 总览中的 API 服务入口显示，不会停止本地 API 服务；关闭后可在这里重新打开。',
-                  )}
-                </div>
-                <QuickSwitchRow
-                  style={{ marginTop: 8 }}
-                  checked={Boolean(config.codex_app_ui_injection_enabled)}
-                  onChange={(event) =>
-                    saveConfig({
-                      codex_app_ui_injection_enabled: event.target.checked,
-                    })
-                  }
-                >
-                  <Gauge size={15} />
-                  <span>
-                    {t('settings.general.codexAppUiInjection')}
-                  </span>
-                </QuickSwitchRow>
-                <div className="qs-hint">
-                  {t('settings.general.codexAppUiInjectionDesc')}
-                </div>
-                <div className="qs-row" style={{ marginTop: 8 }}>
-                  <div className="qs-row-label">
-                    <span>{t('settings.general.codexOAuthAppVersion', 'OAuth 客户端版本')}</span>
-                  </div>
-                  <div className="qs-row-control">
-                    <input
-                      type="text"
-                      className="qs-path-input"
-                      value={config.codex_oauth_app_version || ''}
-                      placeholder={t('settings.general.codexOAuthAppVersionPlaceholder', {
-                        defaultValue: '留空使用 {{version}}',
-                        version: remoteCodexOAuthAppVersion || '26.820.60940',
-                      })}
-                      onChange={(event) =>
-                        saveConfig({ codex_oauth_app_version: event.target.value })
-                      }
-                    />
-                  </div>
-                </div>
-                <div className="qs-hint">
-                  {t('settings.general.codexOAuthAppVersionDesc', {
-                    defaultValue: '留空跟随远端默认值 {{version}}；填写后仅覆盖 OAuth 授权链接中的版本字段。',
-                    version: remoteCodexOAuthAppVersion || '26.820.60940',
-                  })}
-                </div>
-                <div className="qs-codex-experimental-model">
-                  <div className="qs-row qs-row--top">
-                    <div className="qs-row-label">
-                      <Zap size={15} />
-                      <span>{t('codex.modelManagement.title')}</span>
-                    </div>
-                    <div className="qs-row-control">
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${
-                          codexModelManagementConfig?.experimental_model_catalog_enabled
-                            ? 'btn-outline'
-                            : 'btn-primary'
-                        }`}
-                        onClick={() => void toggleCodexModelManagement()}
-                        disabled={
-                          codexModelManagementLoading ||
-                          codexModelManagementSaving ||
-                          !codexModelManagementConfig ||
-                          (!codexModelManagementConfig.experimental_model_catalog_enabled &&
-                            !codexModelManagementConfig.experimental_model_catalog_available)
-                        }
-                      >
-                        {codexModelManagementSaving
-                          ? t('common.saving')
-                          : codexModelManagementConfig?.experimental_model_catalog_enabled
-                            ? t('codex.modelManagement.disable')
-                            : t('codex.modelManagement.enable')}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="qs-hint">
-                    {codexModelManagementConfig?.experimental_model_catalog_enabled
-                      ? t('codex.modelManagement.enabledDescription')
-                      : t('codex.modelManagement.disabledDescription')}
-                  </div>
-                  {!codexModelManagementConfig?.experimental_model_catalog_enabled &&
-                    codexModelManagementConfig?.experimental_model_catalog_unavailable_reason ===
-                      'catalog_conflict' && (
-                      <div className="qs-codex-quick-status error">
-                        {t('codex.experimentalModelCatalog.unavailable.catalogConflict')}
-                      </div>
-                    )}
-                  {codexModelManagementConfig?.experimental_model_catalog_enabled && (
-                    <>
-                      <CodexExperimentalModelEditor
-                        models={codexModelManagementModels}
-                        defaultModelId={codexModelManagementDefaultModelId}
-                        mode="summary"
-                        onChange={(models) => {
-                          setCodexModelManagementModels(models);
-                          setCodexModelManagementError(null);
-                          setCodexModelManagementNotice(null);
-                        }}
-                        onDefaultModelChange={(modelId) => {
-                          setCodexModelManagementDefaultModelId(modelId);
-                          setCodexModelManagementError(null);
-                          setCodexModelManagementNotice(null);
-                        }}
-                        onValidationChange={setCodexModelManagementModelsError}
-                        disabled={codexModelManagementSaving}
-                      />
-                      <div className="qs-codex-model-management-actions">
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          onClick={() => void saveCodexManagedModels()}
-                          disabled={
-                            codexModelManagementSaving ||
-                            Boolean(codexModelManagementModelsError)
-                          }
-                        >
-                          {codexModelManagementSaving
-                            ? t('common.saving')
-                            : t('common.save')}
-                        </button>
-                      </div>
-                    </>
-                  )}
-                  {codexModelManagementError && (
-                    <div className="qs-codex-quick-status error">
-                      {codexModelManagementError}
-                    </div>
-                  )}
-                  {codexModelManagementNotice && (
-                    <div className="qs-codex-quick-status success">
-                      {codexModelManagementNotice}
-                    </div>
-                  )}
-                </div>
-                {isWindows && (
-                  <>
-                    <QuickSwitchRow
-                      style={{ marginTop: 8 }}
-                      checked={config.codex_sync_wsl}
-                      onChange={(e) =>
-                        saveConfig({ codex_sync_wsl: e.target.checked })
-                      }
-                    >
-                      <Terminal size={15} />
-                      <span>{t('settings.general.codexSyncWsl', '同步 Codex 到 WSL')}</span>
-                    </QuickSwitchRow>
-                    <div className="qs-hint">
-                      {t(
-                        'settings.general.codexSyncWslDesc',
-                        '切换默认 Codex 账号后，同时写入 WSL 的 Codex 配置目录。',
-                      )}
-                    </div>
-                    {config.codex_sync_wsl && (
-                      <div className="qs-path-control" style={{ marginTop: 8 }}>
-                        <input
-                          type="text"
-                          className="qs-path-input"
-                          value={config.codex_wsl_config_dir}
-                          placeholder={t(
-                            'settings.general.codexWslConfigDirPlaceholder',
-                            '\\\\wsl.localhost\\Ubuntu-24.04\\home\\user\\.codex',
-                          )}
-                          onChange={(e) =>
-                            saveConfig({ codex_wsl_config_dir: e.target.value })
-                          }
-                        />
-                      </div>
-                    )}
-                  </>
-                )}
-                <CodexSshSyncSettingsControl variant="quick" />
-                <CodexContextManagementControl variant="quick" active={isOpen && type === 'codex'} />
-                <QuickSwitchRow
-                  style={{ marginTop: 8 }}
-                  checked={!config.codex_hide_relay_quota}
-                  onChange={(e) =>
-                    saveConfig({
-                      codex_hide_relay_quota: !e.target.checked,
-                    })
-                  }
-                >
-                  <Wallet size={15} />
-                  <span>
-                    {t(
-                      'settings.general.codexHideRelayQuota',
-                      '余额开关',
-                    )}
-                  </span>
-                </QuickSwitchRow>
-                <div className="qs-hint">
-                  {t(
-                    'settings.general.codexHideRelayQuotaDesc',
-                    '关闭后，隐藏 Codex 中转站余额，并停止自动和手动余额查询。',
-                  )}
-                </div>
-              </div>
+              <CodexQuickGeneralSettings
+                config={config}
+                saveConfig={saveConfig}
+                isWindows={isWindows}
+                active={isOpen}
+                catalogRevision={catalogRevision}
+                remoteCodexOAuthAppVersion={remoteCodexOAuthAppVersion}
+              />
             )}
 
             {type === 't3code' && (
@@ -2196,7 +1317,7 @@ function StandardQuickSettingsPopover({
             {/* ─── Refresh Interval ─── */}
             <div className="qs-section qs-refresh-row" data-dialog-section={t('quickSettings.sections.refresh')}>
               <div className="qs-section-header">
-                <span>{getRefreshLabel()}</span>
+                <span>{t(refreshLabel, '配额自动刷新')}</span>
               </div>
               <div className="qs-field-group">
                 {showRefreshInput ? (
@@ -2223,7 +1344,7 @@ function StandardQuickSettingsPopover({
                   <SingleSelectDropdown
                     className="qs-dropdown"
                     value={String(refreshValue)}
-                    ariaLabel={getRefreshLabel()}
+                    ariaLabel={t(refreshLabel, '配额自动刷新')}
                     disabled={checkingWakeup}
                     options={[
                       ...(!isPreset
@@ -2469,7 +1590,7 @@ function StandardQuickSettingsPopover({
                   <input
                     type="text"
                     className="qs-path-input"
-                    value={getAppPath()}
+                    value={appPath}
                     placeholder={
                       type === 'claude' && isWindows
                         ? t(
@@ -2491,7 +1612,7 @@ function StandardQuickSettingsPopover({
                           setAppLaunchCandidates([]);
                           saveConfig({ zcode_app_path: '' });
                         }}
-                        disabled={pathDetecting || !getAppPath().trim()}
+                        disabled={pathDetecting || !appPath.trim()}
                         title={t('common.clear', '清除')}
                       >
                         {t('common.clear', '清除')}
@@ -2504,7 +1625,7 @@ function StandardQuickSettingsPopover({
                           setAppLaunchCandidates([]);
                           saveConfig({ t3code_app_path: '' });
                         }}
-                        disabled={pathDetecting || !getAppPath().trim()}
+                        disabled={pathDetecting || !appPath.trim()}
                         title={t('common.clear', '清除')}
                       >
                         {t('common.clear', '清除')}
@@ -2517,7 +1638,7 @@ function StandardQuickSettingsPopover({
                           setAppLaunchCandidates([]);
                           saveConfig({ orca_app_path: '' });
                         }}
-                        disabled={pathDetecting || !getAppPath().trim()}
+                        disabled={pathDetecting || !appPath.trim()}
                         title={t('common.clear', '清除')}
                       >
                         {t('common.clear', '清除')}
@@ -2571,7 +1692,7 @@ function StandardQuickSettingsPopover({
                             key={`${candidate.target_type}:${candidate.target}`}
                             type="button"
                             className={`qs-claude-candidate-item${
-                              getAppPath().trim() === candidate.target ? ' selected' : ''
+                              appPath.trim() === candidate.target ? ' selected' : ''
                             }`}
                             onClick={() => handleSelectAppLaunchCandidate(appTarget, candidate)}
                           >
@@ -2777,7 +1898,7 @@ function StandardQuickSettingsPopover({
                   {t('quickSettings.codex.openConfigHint', '快速打开当前使用的 Codex config.toml 文件。')}
                 </div>
 
-                <CodexConfigMaintenance onChanged={loadCodexModelManagement} />
+                <CodexConfigMaintenance onChanged={() => setCatalogRevision(value => value + 1)} />
                 <QuickSwitchRow
                   checked={config.openclaw_auth_overwrite_on_switch}
                   onChange={(e) =>

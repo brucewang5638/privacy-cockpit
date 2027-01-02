@@ -564,67 +564,6 @@ pub(crate) async fn ensure_account_proxy_state(account: &CodexAccount) -> Result
     Ok(())
 }
 
-/// Synchronous manifest builders consume a PREPARED tunnel. Never start or wait here.
-pub async fn prepare_accounts(account_ids: Vec<String>) -> Result<(), String> {
-    use futures::{StreamExt, TryStreamExt};
-    let stored = tauri::async_runtime::spawn_blocking(move || {
-        account_ids
-            .into_iter()
-            .filter_map(|id| codex_account::load_account(&id))
-            .collect::<Vec<_>>()
-    })
-    .await
-    .map_err(|_| "PROXY_RUNTIME_FAILED")?;
-    let mut accounts = Vec::new();
-    for account in stored {
-        ensure_account_proxy_state(&account).await?;
-        if codex_account_proxy::configured_url(&account)?.is_some() {
-            accounts.push(account.id);
-        }
-    }
-    tokio::time::timeout(
-        Duration::from_secs(25),
-        futures::stream::iter(accounts)
-            .map(|id| async move { ensure_sidecar(&id).await.map(|_| ()) })
-            .buffer_unordered(4)
-            .try_collect::<Vec<_>>(),
-    )
-    .await
-    .map_err(|_| "PROXY_ENGINE_TIMEOUT")??;
-    Ok(())
-}
-
-/// Manifest reads never start a listener or engine. Bound accounts fail closed until prepared.
-pub fn prepared_url(account: &CodexAccount) -> Result<Option<String>, String> {
-    let Some(value) = codex_account_proxy::configured_url(account)? else {
-        return Ok(None);
-    };
-    if !is_direct(value.as_ref()) {
-        let shared = RUNTIMES
-            .lock()
-            .map_err(|_| "PROXY_RUNTIME_FAILED")?
-            .get(&account.id)
-            .cloned()
-            .ok_or("PROXY_RUNTIME_NOT_READY")?;
-        let state = shared.try_lock().map_err(|_| "PROXY_RUNTIME_NOT_READY")?;
-        if state.signature != signature(value.as_ref()) {
-            return Err("PROXY_RUNTIME_NOT_READY".into());
-        }
-        if !state
-            .tunnel
-            .as_ref()
-            .is_some_and(|tunnel| tunnel.is_running())
-        {
-            return Err("PROXY_ENGINE_STOPPED".into());
-        }
-    }
-    super::codex_proxy_desktop_router::prepared_url(&account.id).map(Some)
-}
-
-pub fn prepared_sidecar_url(account: &CodexAccount) -> Result<Option<String>, String> {
-    prepared_url(account)
-}
-
 /// Account HTTP clients and sidecars use the same stable entry as the desktop.
 pub async fn ensure(account_id: &str) -> Result<Option<String>, String> {
     if desktop_target(account_id).await?.is_none() {
@@ -633,10 +572,6 @@ pub async fn ensure(account_id: &str) -> Result<Option<String>, String> {
     super::codex_proxy_desktop_router::ensure_account_entry(account_id)
         .await
         .map(Some)
-}
-
-pub async fn ensure_sidecar(account_id: &str) -> Result<Option<String>, String> {
-    ensure(account_id).await
 }
 
 /// This resolves the upstream, never the entry itself (which would form a loop).
@@ -770,16 +705,6 @@ pub(crate) async fn publish_client_binding(id: &str, value: Option<&str>, candid
     Ok(())
 }
 
-/// A new node must start before durable binding replaces the old one. On failure,
-/// dropping the candidate kills it and the previous binding/runtime stays intact.
-/// Saving does not require an external probe; connectivity is checked explicitly.
-pub async fn save_binding(
-    account_id: String,
-    input: Option<String>,
-) -> Result<CodexAccount, String> {
-    save_binding_with_mode(account_id, input, false).await
-}
-
 /// Blocking writes outlive cancellation of their caller. Keep the account lock
 /// with the write, then return it so publication stays in the same transaction.
 async fn persist_binding_mutation<T: Send + 'static>(
@@ -799,12 +724,6 @@ pub async fn save_binding_with_mode(
     disabled: bool,
 ) -> Result<CodexAccount, String> {
     save_binding_with_policy(account_id, input, disabled, false, false).await
-}
-
-/// Explicit pool allocation must not overwrite a manual binding made while a
-/// candidate engine was starting. Recheck under the durable account token lock.
-pub(crate) async fn save_binding_if_unbound(account_id: String, input: String) -> Result<CodexAccount, String> {
-    save_binding_with_policy(account_id, Some(input), false, true, false).await
 }
 
 pub async fn save_client_defaults(account_id: String) -> Result<CodexAccount, String> {

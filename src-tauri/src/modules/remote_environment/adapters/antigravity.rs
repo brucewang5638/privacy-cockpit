@@ -2,7 +2,7 @@ use super::join_remote_path;
 use crate::models::remote_environment::{RemoteAgentState, RemoteEnvironment};
 use crate::models::Account;
 use crate::modules::remote_environment::transport;
-use crate::modules::{account, antigravity_credential, codex_ssh, import};
+use crate::modules::{account, antigravity_credential, ssh_shell, import};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -138,8 +138,8 @@ pub(crate) async fn switch_account(
     let remote_script = transport::normalize_remote_script_newlines(REMOTE_SWITCH_SCRIPT);
     let cmd = format!(
         "python3 -I -c {} {}",
-        codex_ssh::shell_single_quote(&remote_script),
-        codex_ssh::shell_single_quote(&env.agent_paths.antigravity_home),
+        ssh_shell::shell_single_quote(&remote_script),
+        ssh_shell::shell_single_quote(&env.agent_paths.antigravity_home),
     );
     let output = transport::run_ssh(
         env,

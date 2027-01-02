@@ -18,10 +18,10 @@ import { PLATFORM_PAGE_MAP, type PlatformId } from '../types/platform';
 import { getPlatformLabel } from '../utils/platformMeta';
 import { useVaultAccounts, useVaultProviders } from '../services/songsongVaultService';
 import { useExtensionCoverage } from '../services/extensionCoverageService';
-import { usePrivacyOverview } from '../stores/usePrivacyOverviewStore';
-import { useAgentTreeStore } from '../stores/useAgentTreeStore';
-import { useSelfPrivacyStore } from '../stores/useSelfPrivacyStore';
-import { useReturnTaskStore } from '../stores/useReturnTaskStore';
+import { usePrivacyOverview } from '../stores/privacy/usePrivacyOverviewStore';
+import { useAgentTreeStore } from '../stores/shell/useAgentTreeStore';
+import { useSelfPrivacyStore } from '../stores/privacy/useSelfPrivacyStore';
+import { useReturnTaskStore } from '../stores/shell/useReturnTaskStore';
 import { isTauriRuntime } from '../services/privacyShieldService';
 import { SongsongMascot } from '../components/mascot/SongsongMascot';
 import type { MascotQuickActionId } from '../components/mascot/mascotContext';
@@ -37,7 +37,7 @@ import {
   emitMascotFeedback,
   emitMascotIdle,
 } from '../components/mascot/mascotStore';
-import { requestOpenVaultAddModal } from './SongsongAccountVaultPage';
+import { requestOpenVaultAddModal } from '../app/navigation/vaultAddRequest';
 import {
   buildWorkbenchModel,
   type WorkbenchActionTarget,
@@ -50,7 +50,7 @@ interface SongsongHomePageProps {
 
 export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
   const { t } = useTranslation();
-  const [loading, setLoading] = useState(true);
+  const [starting, setStarting] = useState(true);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const checkerButton = useRef<HTMLButtonElement>(null);
   const [textCheckerOpen, setTextCheckerOpen] = useState(false);
@@ -58,7 +58,8 @@ export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
   const accountsApi = useVaultAccounts('all');
   const providersApi = useVaultProviders('all');
   const extensionCoverage = useExtensionCoverage();
-  const { privacy, refresh: refreshOverview } = usePrivacyOverview(accountsApi.items);
+  const { privacy, checking, refresh: refreshOverview } = usePrivacyOverview(accountsApi.items);
+  const loading = starting || checking;
   const setSelectedAgent = useAgentTreeStore((s) => s.setSelectedAgent);
   const dlpCategoryActions = useSelfPrivacyStore((s) => s.dlpCategoryActions);
   const setReturnTask = useReturnTaskStore((s) => s.setReturnTask);
@@ -77,11 +78,12 @@ export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
 
 
   const loadSnapshot = useCallback(async (withFeedback = false) => {
-    setLoading(true);
+    if (withFeedback) setNotice(null);
     if (withFeedback) emitMascotBusy('正在重新检查隐私防护…');
     try {
-      await refreshOverview();
-      if (withFeedback) {
+      const report = await refreshOverview(undefined, !withFeedback);
+      if (withFeedback && !report) emitMascotIdle();
+      if (withFeedback && report) {
         emitMascotFeedback(
           isTauriRuntime() ? 'nod' : 'attention',
           isTauriRuntime()
@@ -93,7 +95,7 @@ export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
       setNotice({ text: `检查失败：${displayError(err)}`, error: true });
       if (withFeedback) emitMascotIdle();
     } finally {
-      setLoading(false);
+      setStarting(false);
     }
   }, [refreshOverview]);
 
@@ -176,14 +178,17 @@ export function SongsongHomePage({ onNavigate }: SongsongHomePageProps) {
         title: '选择要检查的项目目录',
       });
       if (typeof picked === 'string' && picked.trim()) {
-        setLoading(true);
-        await refreshOverview(picked.trim());
-        setNotice({ text: `已按项目目录更新检查：${picked.trim()}` });
+        setNotice(null);
+        const report = await refreshOverview(picked.trim());
+        if (!report) return;
+        if (!report.backendConnected || !report.workspace.workspaceSelected) {
+          setNotice({ text: '未能读取项目，请确认桌面应用已连接并重新选择目录。', error: true });
+          return;
+        }
+        setNotice({ text: `已按项目目录更新检查：${report.workspace.workspacePath}` });
       }
     } catch (err) {
       setNotice({ text: `打开项目目录失败：${displayError(err)}`, error: true });
-    } finally {
-      setLoading(false);
     }
   };
 

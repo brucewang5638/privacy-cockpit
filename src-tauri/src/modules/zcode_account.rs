@@ -646,18 +646,6 @@ fn settings_path_for_home(home: &Path) -> PathBuf {
     home.join(".zcode/v2").join(SETTINGS_FILE)
 }
 
-pub(super) fn default_settings_path() -> Result<PathBuf, String> {
-    let home = dirs::home_dir().ok_or_else(|| "无法获取用户主目录".to_string())?;
-    Ok(settings_path_for_home(&home))
-}
-
-pub fn default_data_root_dir() -> Result<PathBuf, String> {
-    resolve_default_v2_dir()?
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "ZCode 数据目录无效".to_string())
-}
-
 pub fn credentials_path_for_instance_root(root: &Path) -> PathBuf {
     root.join("data/.zcode/v2").join(CREDENTIALS_FILE)
 }
@@ -1278,88 +1266,6 @@ fn should_preserve_account_family_domain(account: &ZcodeAccount, settings_path: 
     }
 }
 
-fn has_oauth_access_token(credentials: &Map<String, Value>, provider: &str) -> bool {
-    credentials
-        .get(&format!("oauth:{}:access_token", provider))
-        .and_then(Value::as_str)
-        .is_some_and(|value| !value.trim().is_empty())
-}
-
-fn has_linked_bigmodel(credentials: &Map<String, Value>) -> bool {
-    credentials
-        .get("oauth:linked_bigmodel")
-        .and_then(Value::as_str)
-        .is_some_and(|value| !value.trim().is_empty())
-}
-
-fn credentials_use_v2(credentials: &Map<String, Value>) -> bool {
-    credentials.values().any(|value| {
-        value
-            .as_str()
-            .is_some_and(|text| text.trim_start().starts_with(CREDENTIAL_V2_PREFIX))
-    })
-}
-
-/// 复制默认/其他实例后，凭据只剩单一 OAuth family 时把 setting.json 的 domain 收敛过去。
-/// v2 密文的 keyring 条目按 credentials 路径生成，复制后无法解密，只能跳过并交由绑定账号注入修复。
-pub(crate) fn normalize_instance_family_domain_after_copy(root: &Path) -> Result<(), String> {
-    let settings_path = settings_path_for_instance_root(root);
-    if !settings_path.exists() {
-        return Ok(());
-    }
-    let credentials = read_json_map(&credentials_path_for_instance_root(root))?;
-    if credentials_use_v2(&credentials) {
-        return Ok(());
-    }
-    let has_zai = has_oauth_access_token(&credentials, "zai");
-    let has_bigmodel = has_oauth_access_token(&credentials, "bigmodel");
-    // 中国区 Z.ai 登录（zai_cn）在 ZCode 里归属 bigmodel family。
-    let has_bigmodel_family =
-        has_bigmodel || has_oauth_access_token(&credentials, ZAI_CN_PROVIDER_ID);
-    if has_zai == has_bigmodel_family {
-        return Ok(());
-    }
-    let target = if has_bigmodel_family {
-        "bigmodel"
-    } else {
-        "zai"
-    };
-    // linked_bigmodel 只为 bigmodel 提供 material；只有 direct token 是 zai 时才可能两个 family 都可用。
-    if target == "zai" && has_linked_bigmodel(&credentials) {
-        return Ok(());
-    }
-    let mut settings = read_json_map(&settings_path)?;
-    let Some(domain) = settings_family_domain(&settings) else {
-        return Ok(());
-    };
-    if domain == target
-        || (domain != "zai" && domain != "bigmodel")
-        || settings_family_mode_is_api_key(&settings, domain)
-    {
-        return Ok(());
-    }
-    let next_updated_at = now_ms().max(
-        settings
-            .get("providerFamilyDomainUpdatedAt")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            .saturating_add(1),
-    );
-    settings.insert(
-        "providerFamilyDomain".to_string(),
-        Value::String(target.to_string()),
-    );
-    settings.insert(
-        "providerFamilyDomainUpdatedAt".to_string(),
-        Value::Number(next_updated_at.into()),
-    );
-    settings.insert(
-        "providerFamilyDomainMigrated".to_string(),
-        Value::Bool(true),
-    );
-    write_json_map(&settings_path, settings, SETTINGS_FILE)
-}
-
 /// BigModel 账号切换后，保存的 team 选择可能仍指向上一个账号的 org/project。
 /// 个人账号不能继承 team 选择；team 身份不匹配时移除选择，避免向错误项目发请求。
 fn reconcile_bigmodel_team_selection(
@@ -1582,14 +1488,6 @@ fn zcode_source_headers(app_version: &str) -> HeaderMap {
         headers.insert(HeaderName::from_static("x-request-id"), value);
     }
     headers
-}
-
-/// ZCode 官方客户端会随请求附带的稳定客户端身份头。
-///
-/// 供本地 Provider Gateway 的 OAuth 路径复用，避免用 Cockpit 内部账号 ID
-/// 捏造 `x-device-mid` / `x-session-id` 等设备或会话身份。
-pub(crate) fn zcode_client_headers() -> HeaderMap {
-    zcode_source_headers(&detect_app_version())
 }
 
 fn balance_number(value: Option<&Value>) -> Option<f64> {

@@ -193,6 +193,7 @@ export async function runAutoWarmupPass(
   accounts: UnifiedVaultAccount[],
   deps?: {
     nowMs?: number;
+    shouldContinue?: () => boolean;
     warmup?: (items: UnifiedVaultAccount[]) => Promise<VaultWarmupSummary>;
     refreshAccount?: (account: UnifiedVaultAccount) => Promise<void>;
   },
@@ -211,12 +212,16 @@ export async function runAutoWarmupPass(
     }
   }
 
+  let triggered = 0;
   let succeeded = 0;
   let failed = 0;
   const labels: string[] = [];
   const errors: string[] = [];
 
   for (const { account } of due) {
+    // 开关在上一个请求期间可能已经关闭。已发出的请求照实记账，不能继续发送或刷新。
+    if (deps?.shouldContinue && !deps.shouldContinue()) break;
+    triggered += 1;
     const key = `${account.platformId}:${account.id}`;
     try {
       const summary = await warmupFn([account]);
@@ -227,7 +232,7 @@ export async function runAutoWarmupPass(
           ...stateMap[key],
           lastWarmupAtMs: nowMs,
         };
-        if (deps?.refreshAccount) {
+        if (deps?.refreshAccount && (!deps.shouldContinue || deps.shouldContinue())) {
           await deps.refreshAccount(account).catch(() => {});
         }
       } else {
@@ -241,7 +246,7 @@ export async function runAutoWarmupPass(
   }
 
   saveStateMap(stateMap);
-  if (due.length > 0) {
+  if (triggered > 0) {
     saveLastAutoWarmupRun({
       timestampMs: nowMs,
       count: succeeded,
@@ -253,7 +258,7 @@ export async function runAutoWarmupPass(
 
   return {
     checked: accounts.length,
-    triggered: due.length,
+    triggered,
     succeeded,
     failed,
     labels,

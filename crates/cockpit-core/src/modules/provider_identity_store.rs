@@ -26,7 +26,7 @@ pub(super) struct RetiredProviderDetail {
 impl<T: IndexDocument> IndexStore<T> {
     // Check before starting another pair. A crash after the index commit may
     // leave the detail in place, and a newer account may already have its ID.
-    pub(crate) fn finish_retired_provider_detail<G>(
+    pub fn finish_retired_provider_detail<G>(
         &self,
         acquire: impl FnOnce(&str) -> Result<Option<(G, bool)>, String>,
         resolve: impl FnOnce(&str) -> Result<PathBuf, String>,
@@ -86,7 +86,7 @@ impl<T: IndexDocument> IndexStore<T> {
         Ok(true)
     }
 
-    pub(crate) fn save_provider_row(
+    pub fn save_provider_row(
         &self,
         index: &T,
         row: &impl serde::Serialize,
@@ -132,7 +132,7 @@ impl<T: IndexDocument> IndexStore<T> {
     /// Read only the summaries that can participate in this upsert. Keep
     /// positions stable so ties have the same ordering as a full index read.
     /// A partial view is valid only for save_provider_row, never replace.
-    pub(crate) fn provider_identity_candidates(
+    pub fn provider_identity_candidates(
         &self,
         subject: Option<String>,
         email: Option<String>,
@@ -162,7 +162,7 @@ impl<T: IndexDocument> IndexStore<T> {
     // Discover and prepare a pair before taking the provider write lease,
     // independent of any unrelated refresh timestamps. Only destructive merges
     // require a complete match across all known fields.
-    pub(crate) fn provider_duplicate_batch<G>(
+    pub fn provider_duplicate_batch<G>(
         &self,
         revision: u64,
         acquire: impl FnOnce(Option<&str>) -> Result<Option<G>, String>,

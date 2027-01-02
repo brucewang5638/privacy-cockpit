@@ -12,7 +12,7 @@ import {
   type AntigravitySshTarget,
   type DiscoveredAntigravitySshTarget,
 } from '../../services/antigravitySshService';
-import { useAntigravitySshSyncStore } from '../../stores/useAntigravitySshSyncStore';
+import { useAntigravitySshSyncStore } from '../../stores/shell/useAntigravitySshSyncStore';
 import './AntigravitySshSyncModal.css';
 
 const MAX_TARGETS = 20;

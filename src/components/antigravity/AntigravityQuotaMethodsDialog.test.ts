@@ -14,7 +14,7 @@ function setup() {
     '../../services/accountService': {
       setAntigravityDirectQuota: (id: string, on: boolean) => { calls.push(`save ${id} ${on}`); return write.promise; },
     },
-    '../../stores/useAccountStore': { useAccountStore: { getState: () => ({
+    '../../stores/accounts/useAccountStore': { useAccountStore: { getState: () => ({
       fetchAccounts: async () => { calls.push('reload'); },
       refreshQuota: async (id: string) => {
         calls.push('refresh ' + id);

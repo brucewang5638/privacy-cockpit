@@ -41,6 +41,7 @@ const FLOATING_CARD_MINIMAL_HEIGHT: f64 = 110.0;
 const FLOATING_CARD_MAX_HEIGHT: f64 = 520.0;
 const FLOATING_CARD_DEFAULT_MARGIN: i32 = 20;
 const INSTANCE_FLOATING_CARD_WINDOW_OFFSET_STEP: i32 = 28;
+#[cfg(target_os = "macos")]
 const FLOATING_CARD_NATIVE_CORNER_RADIUS: f64 = 15.0;
 static FLOATING_CARD_INSTANCE_CONTEXTS: LazyLock<
     Mutex<HashMap<String, FloatingCardInstanceContext>>,
@@ -483,15 +484,6 @@ pub fn show_instance_floating_card_window<R: Runtime>(
     reassert_presence_policy(app);
 
     Ok(())
-}
-
-pub fn show_floating_card_window_on_startup<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    let config = config::get_user_config();
-    if !config.floating_card_show_on_startup {
-        return Ok(());
-    }
-
-    show_floating_card_window(app, false)
 }
 
 pub fn hide_floating_card_window<R: Runtime>(

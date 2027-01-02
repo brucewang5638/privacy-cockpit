@@ -168,3 +168,27 @@ test('runAutoWarmupPass runs warmup and refreshes succeeded accounts sequentiall
   assert.deepEqual(warmed, ['a1']);
   assert.deepEqual(refreshed, ['a1']);
 });
+
+test('预热中关闭后不再刷新或发送下一个账号，计数只含已发送的请求', async () => {
+  let enabled = true;
+  const sent: string[] = [];
+  const refreshed: string[] = [];
+  const accounts = ['first', 'second'].map((id) => makeAccount({
+    id, quotaPct: 100,
+    quotaMetrics: [{ key: '5h', label: '5h', valueText: '100%', percentage: 100, tone: 'ok', tier: 'primary' }],
+  }));
+  const result = await runAutoWarmupPass(accounts, {
+    shouldContinue: () => enabled,
+    warmup: async (items) => {
+      sent.push(items[0].id);
+      enabled = false;
+      return { total: 1, succeeded: 1, failed: 0, unsupported: 0, errors: [], succeededItems: items };
+    },
+    refreshAccount: async (account) => { refreshed.push(account.id); },
+  });
+  assert.deepEqual(sent, ['first']);
+  assert.deepEqual(refreshed, []);
+  assert.equal(result.triggered, 1);
+  assert.equal(result.succeeded, 1);
+  assert.equal((await runAutoWarmupPass(accounts, { shouldContinue: () => false })).triggered, 0);
+});

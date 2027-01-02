@@ -7,7 +7,7 @@ use std::time::Instant;
 use tauri::AppHandle;
 
 use crate::models::claude::{
-    ClaudeAccount, ClaudeAuthMode, ClaudeDesktopGatewayModelMapping,
+    ClaudeAccount, ClaudeAuthMode, ClaudeClient, ClaudeDesktopGatewayModelMapping,
     ClaudeDesktopGatewayModelsResult, ClaudeDesktopLoginStartResponse,
 };
 use crate::modules::{claude_account, logger};
@@ -329,7 +329,7 @@ fn prepare_claude_cli_launch(
     }
     let normalized_working_dir = normalize_cli_working_dir(working_dir)?;
     let command = build_claude_cli_command(&normalized_working_dir, &BTreeMap::new())?;
-    claude_account::inject_to_claude_config(account_id, None)?;
+    claude_account::apply_claude_account(account.clone(), None)?;
     crate::modules::provider_current_state::set_current_account_id(
         "claude_code_account",
         Some(account_id),
@@ -782,73 +782,20 @@ pub fn claude_launch_cli(
 }
 
 #[tauri::command]
-pub async fn switch_claude_account(app: AppHandle, account_id: String) -> Result<String, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || switch_claude_account_impl(account_id))
-        .await
-        .map_err(|error| error.to_string())?;
+pub async fn switch_claude_account(
+    app: AppHandle,
+    account_id: String,
+    expected_client: Option<ClaudeClient>,
+) -> Result<String, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        switching::switch_account(account_id, expected_client)
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     if result.is_ok() {
         let _ = crate::modules::tray::update_tray_menu(&app);
     }
     result
 }
 
-fn switch_claude_account_impl(account_id: String) -> Result<String, String> {
-    let started_at = Instant::now();
-    logger::log_info(&format!(
-        "[Claude Switch] 开始切换账号: account_id={}",
-        account_id
-    ));
-
-    let account = claude_account::load_account(&account_id)
-        .ok_or_else(|| format!("Claude account not found: {}", account_id))?;
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    let _desktop_switch = if matches!(
-        account.auth_mode,
-        ClaudeAuthMode::DesktopOAuth | ClaudeAuthMode::DesktopGateway
-    ) {
-        // Keep the live profile, outgoing backup and active account update
-        // within one switch.
-        Some(claude_account::CLAUDE_DESKTOP_SWITCH_LOCK
-            .lock()
-            .map_err(|_| "无法获取 Claude Desktop 切换锁")?)
-    } else {
-        None
-    };
-    let sync_warning = claude_account::inject_to_claude(&account_id)?;
-    crate::modules::provider_current_state::record_switch_time(
-        "Claude",
-        &account_id,
-        claude_account::touch_last_used,
-    );
-    let current_platform = if matches!(
-        account.auth_mode,
-        ClaudeAuthMode::DesktopOAuth | ClaudeAuthMode::DesktopGateway
-    ) {
-        "claude_desktop_account"
-    } else {
-        "claude_code_account"
-    };
-    crate::modules::provider_current_state::set_current_account_id(
-        current_platform,
-        Some(account_id.as_str()),
-    )?;
-
-    logger::log_info(&format!(
-        "[Claude Switch] 切号成功: account_id={}, email={}, elapsed={}ms",
-        account.id,
-        account.email,
-        started_at.elapsed().as_millis()
-    ));
-    let message = match account.auth_mode {
-        ClaudeAuthMode::DesktopGateway => {
-            format!("Claude Desktop 供应商配置已应用: {}", account.email)
-        }
-        ClaudeAuthMode::DesktopOAuth => format!("Claude Desktop 登录态已切换: {}", account.email),
-        ClaudeAuthMode::ApiKey => format!("Claude Code API Key 已应用: {}", account.email),
-        _ => format!("切换完成: {}", account.email),
-    };
-    Ok(match sync_warning {
-        Some(warning) => format!("{message}（{warning}）"),
-        None => message,
-    })
-}
+mod switching;

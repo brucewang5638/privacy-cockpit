@@ -673,7 +673,7 @@ fn default_experimental_model_definitions(
                         return None;
                     }
                     // 默认清单不再提供 5.5 之前的官方模型；用户手动添加不受此限制。
-                    if is_retired_builtin_codex_model(model_id) {
+                    if is_retired_gpt55_model(model_id) {
                         return None;
                     }
                     let display_name = model
@@ -734,7 +734,7 @@ fn maybe_add_gpt_6_astra_to_previous_shipped_model_definitions(
     if !PRE_ASTRA_SHIPPED_VISIBLE_CODEX_MODEL_IDS
         .iter()
         // 默认清单已不再包含 5.5 之前的模型，迁移判定也只要求当前仍在售的条目存在。
-        .filter(|model_id| !is_retired_builtin_codex_model(model_id))
+        .filter(|model_id| !is_retired_gpt55_model(model_id))
         .all(|model_id| existing_ids.contains(&model_id.to_ascii_lowercase()))
     {
         return models;
@@ -774,7 +774,7 @@ fn maybe_add_gpt_6_sol_luna_to_previous_shipped_model_definitions(
         .collect::<HashSet<_>>();
     if !PRE_GPT_6_SOL_LUNA_SHIPPED_VISIBLE_CODEX_MODEL_IDS
         .iter()
-        .filter(|model_id| !is_retired_builtin_codex_model(model_id))
+        .filter(|model_id| !is_retired_gpt55_model(model_id))
         .all(|model_id| existing_ids.contains(&model_id.to_ascii_lowercase()))
     {
         return models;
@@ -822,7 +822,7 @@ fn maybe_add_gpt_6_1_sol_to_previous_shipped_model_definitions(
     if !SHIPPED_VISIBLE_CODEX_MODEL_IDS
         .iter()
         .filter(|id| ![GPT_6_1_SOL_MODEL_ID, GPT_6_1_TERRA_MODEL_ID, "gpt-reserve"].contains(id))
-        .filter(|id| !is_retired_builtin_codex_model(id))
+        .filter(|id| !is_retired_gpt55_model(id))
         .all(|id| ids.contains(&id.to_ascii_lowercase()))
     {
         return models;
@@ -1058,12 +1058,6 @@ pub(crate) fn validate_profile_reasoning_efforts(
         }
     }
     Ok(())
-}
-
-pub(crate) fn normalize_experimental_model_definitions(
-    models: Vec<CodexExperimentalModelDefinition>,
-) -> Result<Vec<CodexExperimentalModelDefinition>, String> {
-    normalize_experimental_model_definitions_for_profile(None, models)
 }
 
 /// Preserve the effective input-order fallback before sorting old custom selections.
@@ -1422,14 +1416,6 @@ pub(crate) fn apply_model_context_config_to_catalog(
         })
         .collect::<Vec<_>>();
     crate::modules::codex_protocol::apply_model_context_overrides(catalog, &definitions);
-}
-
-pub(crate) fn read_enabled_profile_model_definitions(base_dir: &Path) -> Vec<CodexExperimentalModelDefinition> {
-    if experimental_model_policy_enabled(base_dir) {
-        read_experimental_model_definitions(base_dir)
-    } else {
-        Vec::new()
-    }
 }
 
 pub(crate) fn apply_model_reasoning_config_to_catalog(
@@ -1899,7 +1885,7 @@ fn apply_experimental_model_catalog_to_doc(
     // Explicit provider entries and supported selections remain unchanged.
     if let Some(selected) = doc.get("model").and_then(|item| item.as_str()) {
         if user_catalog_reference.is_none()
-            && is_retired_builtin_codex_model(selected)
+            && is_retired_gpt55_model(selected)
             && !experimental_models
                 .iter()
                 .any(|model| model.model_id.eq_ignore_ascii_case(selected))
@@ -2227,23 +2213,6 @@ pub fn load_current_quick_config() -> Result<CodexQuickConfig, String> {
     read_quick_config_from_config_toml(&get_codex_home())
 }
 
-fn write_quick_config_to_config_toml(
-    base_dir: &Path,
-    model_context_window: Option<i64>,
-    auto_compact_token_limit: Option<i64>,
-    experimental_model_catalog_enabled: Option<bool>,
-    experimental_model_catalog_models: Option<Vec<CodexExperimentalModelDefinition>>,
-) -> Result<CodexQuickConfig, String> {
-    write_quick_config_to_config_toml_with_default(
-        base_dir,
-        model_context_window,
-        auto_compact_token_limit,
-        experimental_model_catalog_enabled,
-        experimental_model_catalog_models,
-        None,
-    )
-}
-
 fn write_quick_config_to_config_toml_with_default(
     base_dir: &Path,
     model_context_window: Option<i64>,
@@ -2443,22 +2412,6 @@ pub fn save_current_quick_config(
     )
 }
 
-pub fn save_quick_config_for_base_dir(
-    base_dir: &Path,
-    model_context_window: Option<i64>,
-    auto_compact_token_limit: Option<i64>,
-    experimental_model_catalog_enabled: Option<bool>,
-    experimental_model_catalog_models: Option<Vec<CodexExperimentalModelDefinition>>,
-) -> Result<CodexQuickConfig, String> {
-    write_quick_config_to_config_toml(
-        base_dir,
-        model_context_window,
-        auto_compact_token_limit,
-        experimental_model_catalog_enabled,
-        experimental_model_catalog_models,
-    )
-}
-
 pub fn save_quick_config_for_base_dir_with_default(
     base_dir: &Path,
     model_context_window: Option<i64>,
@@ -2575,13 +2528,6 @@ fn read_api_provider_from_config_toml(base_dir: &Path) -> ApiProviderConfig {
         None,
         None,
     )
-}
-
-fn write_api_provider_to_config_toml(
-    base_dir: &Path,
-    provider_config: &ApiProviderConfig,
-) -> Result<(), String> {
-    write_api_provider_to_config_toml_with_options(base_dir, provider_config, true, false)
 }
 
 /// 本次账号投影应写的官方登录方式。以写入 auth.json 的凭据归属为准：
@@ -3647,14 +3593,6 @@ fn set_provider_static_header(
 fn remove_imagegen_headers(provider_table: &mut toml_edit::Table) {
     remove_provider_static_header(provider_table, CODEX_IMAGEGEN_ACTOR_HEADER);
     remove_provider_static_header(provider_table, CODEX_DISABLE_HOSTED_IMAGE_GENERATION_HEADER);
-}
-
-pub(crate) fn configure_acp_image_headers(provider: &mut toml_edit::Table, enabled: bool) {
-    if enabled {
-        set_imagegen_headers(provider, false);
-    } else {
-        remove_imagegen_headers(provider);
-    }
 }
 
 fn set_imagegen_headers(provider_table: &mut toml_edit::Table, images_only_for_chat: bool) {

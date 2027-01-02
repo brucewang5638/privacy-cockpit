@@ -1,4 +1,6 @@
 pub mod account;
+pub(crate) mod account_warmup;
+pub(crate) mod codex_prediction;
 pub mod active_account;
 pub(crate) mod cli_launch_path;
 pub(crate) mod desktop_cli;
@@ -21,8 +23,6 @@ pub mod codebuddy_cn_instance;
 pub mod codebuddy_instance;
 pub mod codebuddy_session;
 pub mod codex;
-pub mod chatgpt_plan;
-pub mod chatgpt_plan_service;
 pub mod codex_proxy_engine;
 pub mod codex_unified_proxy;
 pub mod codex_pelican;
@@ -85,9 +85,7 @@ pub mod zed;
 pub mod codex_proxy_catalog;
 
 pub mod codex_client_proxy;
-pub mod codex_capability_fallback;
 
-pub mod codex_multi_agent;
 
 pub mod codex_proxy_country;
 

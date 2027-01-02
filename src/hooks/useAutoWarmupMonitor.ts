@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { isTauriRuntime } from '../services/privacyShieldService';
-import { useAccountStore } from '../stores/useAccountStore';
-import { useCodexAccountStore } from '../stores/useCodexAccountStore';
+import { useAccountStore } from '../stores/accounts/useAccountStore';
+import { useCodexAccountStore } from '../stores/accounts/useCodexAccountStore';
 import { adaptAntigravityAccount, adaptCodexAccount } from '../services/vault/platformAdapters';
 import {
   AUTO_WARMUP_CHANGED_EVENT,
@@ -25,6 +25,8 @@ export function useAutoWarmupMonitor(): void {
     if (!isTauriRuntime()) return;
 
     let disposed = false;
+    let generation = 0;
+    let scheduled = false;
     let initialTimer: number | null = null;
     let intervalTimer: number | null = null;
 
@@ -42,16 +44,20 @@ export function useAutoWarmupMonitor(): void {
     const runPass = async () => {
       if (disposed || runningRef.current || !getAutoWarmupEnabled()) return;
       runningRef.current = true;
+      // 即使关闭后马上重新开启，旧批次也不能借用新一次授权。
+      const pass = generation;
+      const shouldContinue = () => !disposed && pass === generation && getAutoWarmupEnabled();
       try {
         const codexStore = useCodexAccountStore.getState();
         const agyStore = useAccountStore.getState();
         if (codexStore.accounts.length === 0) {
           await codexStore.fetchAccounts().catch(() => {});
         }
+        if (!shouldContinue()) return;
         if (agyStore.accounts.length === 0) {
           await agyStore.fetchAccounts().catch(() => {});
         }
-        if (disposed || !getAutoWarmupEnabled()) return;
+        if (!shouldContinue()) return;
 
         const nowMs = Date.now();
         const codexItems = useCodexAccountStore
@@ -66,6 +72,7 @@ export function useAutoWarmupMonitor(): void {
 
         await runAutoWarmupPass(items, {
           nowMs,
+          shouldContinue,
           refreshAccount: async (acc) => {
             if (acc.platformId === 'codex') {
               await useCodexAccountStore.getState().refreshQuota(acc.id);
@@ -80,8 +87,13 @@ export function useAutoWarmupMonitor(): void {
     };
 
     const syncSchedule = () => {
+      // 结果更新也会触发同一事件，开关不变时保留原周期，避免 15 秒后重复扫描。
+      const enabled = getAutoWarmupEnabled();
+      if (enabled === scheduled) return;
+      scheduled = enabled;
+      generation += 1;
       clearTimers();
-      if (!getAutoWarmupEnabled()) return;
+      if (!enabled) return;
       initialTimer = window.setTimeout(() => {
         void runPass();
       }, INITIAL_DELAY_MS);

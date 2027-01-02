@@ -2,6 +2,7 @@
 members = [
     "src-tauri",
     "crates/cockpit-core",
+    "crates/cockpit-profiling",
     "crates/cockpit-cli",
     "crates/privacy-cockpit-core",
 ]
@@ -53,6 +54,7 @@ junction = "2.0"
 
 # Windows upstream backports are documented in each crate's COCKPIT-PATCH.md.
 [patch.crates-io]
+proc-macro-error2 = { path = "vendor/proc-macro-error2" }
 muda = { path = "vendor/muda" }
 tao = { path = "vendor/tao" }
 

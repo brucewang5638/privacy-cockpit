@@ -1701,6 +1701,13 @@
   color: var(--dt-accent);
 }
 
+/* 宽屏右侧详情打开后，给左侧四个入口保留完整的标题和状态。 */
+@media (min-width: 1181px) {
+  .ps-scenario-layout.has-selection .ps-scenario-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .ps-scenario-drawer {
   display: flex;
   flex-direction: column;

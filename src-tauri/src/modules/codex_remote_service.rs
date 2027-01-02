@@ -9,10 +9,6 @@ use std::{
     time::Duration,
 };
 
-pub(crate) fn local_service_id(created_at: i64) -> String {
-    format!("cockpit-{created_at}")
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KeyQuery {
@@ -248,16 +244,6 @@ pub(crate) fn statusline(base: &str, key: &str) -> Option<Statusline> {
         .clone()
 }
 
-pub(crate) fn account_statusline(
-    account: &crate::models::codex::CodexAccount,
-) -> Option<Statusline> {
-    account
-        .api_base_url
-        .as_deref()
-        .zip(account.openai_api_key.as_deref())
-        .and_then(|(base, key)| statusline(base, key))
-}
-
 pub fn cached_memory(base: &str, key: &str) -> Option<Connection> {
     CACHE
         .lock()
@@ -458,6 +444,7 @@ async fn discover_descriptor(
 
 /// Only display consumers accept both kinds of descriptor. Discovery for
 /// routing, model lists and provider configuration still returns Connection only.
+#[cfg(test)]
 pub(crate) async fn display_snapshot(base: &str, key: &str, force: bool) -> Result<Value, String> {
     let connection = discover_descriptor(base, key, force).await?;
     match connection {

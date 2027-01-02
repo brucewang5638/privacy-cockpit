@@ -23,7 +23,7 @@ fn nonempty(value: &Value) -> bool {
 
 /// These fields identify one login. A matching email or workspace alone is
 /// insufficient, especially after reauthorization or a token rotation.
-pub(super) fn preserve_unchanged_login_metadata(previous: &Map<String, Value>, next: &mut Value) {
+pub fn preserve_unchanged_login_metadata(previous: &Map<String, Value>, next: &mut Value) {
     if !is_oauth(previous) || !next.as_object().is_some_and(is_oauth) {
         return;
     }

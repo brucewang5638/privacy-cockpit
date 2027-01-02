@@ -21,8 +21,8 @@ import {
   type HookHealthReport,
   type HookSelfTestResult,
 } from '../../services/privacyShieldService';
-import { useSelfPrivacyStore } from '../../stores/useSelfPrivacyStore';
-import { usePrivacyAuditStore } from '../../stores/usePrivacyAuditStore';
+import { useSelfPrivacyStore } from '../../stores/privacy/useSelfPrivacyStore';
+import { usePrivacyAuditStore } from '../../stores/privacy/usePrivacyAuditStore';
 import { PreSendTextChecker } from './PreSendTextChecker';
 
 import type { DualSelfTestEvaluation } from '../../services/privacyStatusModel';
@@ -265,7 +265,7 @@ export function DlpGuardTab({
         <div className="ps-inline-feedback is-warning" role="status">
           <AlertTriangle size={14} />
           <span>
-            旧版提醒已改为「提示并放行」，原文仍会发出。如需阻止发送，请选「拦截发送」并保存。
+            旧版提醒已改为「提示并放行」，检查不会阻止发送。如需阻止发送，请选「拦截发送」并保存。
           </span>
         </div>
       )}
@@ -382,7 +382,7 @@ export function DlpGuardTab({
           <div className="ps-rule-footnote">
             <AlertTriangle size={13} style={{ color: 'var(--dt-warn)', flexShrink: 0 }} />
             <span>
-              只提醒时，原文仍会发给 AI。要阻止发送，请选择拦截。
+              只提醒时，检查不会修改原文或阻止发送。要阻止发送，请选择拦截。
             </span>
           </div>
         )}

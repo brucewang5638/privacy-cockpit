@@ -13,6 +13,21 @@ export interface RecycledAccount {
 
 export type RecycleBinPlatform = 'codex' | 'antigravity' | 'gemini_desktop';
 
+// 明确列出平台契约，避免用字符串拼接出并不存在的批量删除或导出命令。
+const recycleCommands = {
+  antigravity: {
+    list: 'list_antigravity_recycled_accounts',
+    restore: 'restore_antigravity_recycled_account',
+    export: 'export_antigravity_recycled_accounts',
+  },
+  codex: {
+    list: 'list_codex_recycled_accounts',
+    restore: 'restore_codex_recycled_account',
+    export: 'export_codex_recycled_accounts',
+  },
+  gemini_desktop: { restore: 'restore_gemini_desktop_recycled_account' },
+} as const;
+
 export async function listRecycledAccounts(platform: RecycleBinPlatform): Promise<RecycledAccount[]> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -26,7 +41,7 @@ export async function listRecycledAccounts(platform: RecycleBinPlatform): Promis
           plan_type: account.plan_tier ?? null,
           deleted_at,
         })))
-        : invoke<RecycledAccount[]>(`list_${platform}_recycled_accounts`),
+        : invoke<RecycledAccount[]>(recycleCommands[platform].list),
       new Promise<never>((_, reject) => {
         timeout = setTimeout(() => reject(new Error('RECYCLE_BIN_READ_TIMEOUT')), 15_000);
       }),
@@ -36,13 +51,13 @@ export async function listRecycledAccounts(platform: RecycleBinPlatform): Promis
   }
 }
 export const restoreRecycledAccount = (platform: RecycleBinPlatform, recycleId: string) =>
-  invoke<void>(`restore_${platform}_recycled_account`, { recycleId });
+  invoke<void>(recycleCommands[platform].restore, { recycleId });
 
 // Clearing takes the confirmed entry IDs so later arrivals stay in the bin.
 export function deleteRecycledAccounts(platform: RecycleBinPlatform, recycleIds: string[], empty: boolean) {
   if (platform === 'gemini_desktop') return deleteGeminiDesktopRecycledAccounts(recycleIds);
   if (platform === 'antigravity') {
-    return invoke<void>(`delete_${platform}_recycled_accounts`, { recycleIds });
+    return invoke<void>('delete_antigravity_recycled_accounts', { recycleIds });
   }
   return empty
     ? invoke<void>('empty_codex_recycle_bin', { recycleIds })
@@ -59,6 +74,6 @@ export async function saveRecycledAccounts(platform: RecycleBinPlatform, recycle
     filters: [{ name: 'JSON', extensions: ['json'] }],
   });
   if (!path) return false;
-  await invoke<void>(`export_${platform}_recycled_accounts`, { recycleIds: ids, path });
+  await invoke<void>(recycleCommands[platform].export, { recycleIds: ids, path });
   return true;
 }

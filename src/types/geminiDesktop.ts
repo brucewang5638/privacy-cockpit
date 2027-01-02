@@ -93,12 +93,6 @@ export interface GeminiOAuthStartResponse {
   login_hint?: string | null;
 }
 
-export interface GeminiWindowsLoginStartResponse {
-  login_id: string;
-  expires_at: number;
-  target_account_id?: string | null;
-}
-
 export interface GeminiSwitchResult {
   account: GeminiDesktopAccount;
   user_alias: string;

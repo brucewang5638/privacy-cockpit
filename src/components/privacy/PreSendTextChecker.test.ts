@@ -164,3 +164,30 @@ test('异步复制尚未完成时用户修改了输入，过期复制回调不�
   tree = fixture.flush();
   assert.equal(getTextarea(tree).props.value, newerUserText);
 });
+
+test('手动检查区分示例与原文，隐藏复制后提示回到原任务，纯敏感行不复制空字符串', async (ctx) => {
+  const writes: string[] = [];
+  const fixture = loadHookModule(new URL('./PreSendTextChecker.tsx', import.meta.url),
+    { 'lucide-react': ICON_STUBS },
+    { navigator: { clipboard: { writeText: async (value: string) => { writes.push(value); } } } });
+  ctx.after(fixture.unmount);
+  const render = () => fixture.render(() => fixture.exports.PreSendTextChecker({}));
+  const edit = (value: string) => walkElements(render()).find((el) => el.type === 'textarea')!
+    .props.onChange({ target: { value } });
+  const button = (label: string) => walkElements(render()).find((el) =>
+    el.type === 'button' && textContentOf(el) === label);
+  const secret = 'DB_PASSWORD=SYNTHETIC_SECRET_VALUE_88421';
+  edit(secret);
+  assert.equal(button('删除这些行并复制')?.props.disabled, true);
+  assert.ok(!button('试用示例'), '不能用示例直接覆盖手动输入');
+  const report = 'Error 503\n' + secret + '\nat run()';
+  edit(report);
+  assert.match(textContentOf(render()), /第 2 行/);
+  button('隐藏敏感内容并复制')!.props.onClick();
+  await settlePromises();
+  assert.equal(writes.length, 1);
+  assert.ok(!writes[0].includes('88421'));
+  assert.match(writes[0], /Error 503/);
+  assert.match(textContentOf(render()), /回到原来的对话/);
+  assert.equal(walkElements(render()).find((el) => el.type === 'textarea')!.props.value, report);
+});

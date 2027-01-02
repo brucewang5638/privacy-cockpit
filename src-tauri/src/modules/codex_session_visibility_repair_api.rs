@@ -314,7 +314,6 @@ pub struct CodexSessionVisibilityRepairProgress {
 #[serde(rename_all = "snake_case")]
 pub enum CodexSessionVisibilityRepairProviderSource {
     Config,
-    Rollout,
     Sqlite,
 }
 
@@ -445,7 +444,6 @@ struct CodexSessionVisibilityRepairOptions {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SqliteRepairScope {
-    LegacyStateOnly,
     OfficialStateDbs,
     AllSessionDbs,
 }
@@ -683,20 +681,6 @@ struct SqliteThreadIndexRow {
 
 type ProgressReporter<'a> = Option<&'a dyn Fn(CodexSessionVisibilityRepairProgress)>;
 
-pub fn repair_session_visibility_across_instances(
-) -> Result<CodexSessionVisibilityRepairSummary, String> {
-    repair_session_visibility_across_instances_with_progress(
-        CodexSessionVisibilityRepairMode::Quick,
-        None,
-        None,
-    )
-}
-
-pub fn repair_session_visibility_quick_across_instances(
-) -> Result<CodexSessionVisibilityRepairSummary, String> {
-    repair_session_visibility_auto_across_instances(CodexSessionVisibilityAutoRepairMode::Current)
-}
-
 pub(crate) fn repair_session_visibility_for_instance(
     instance_id: &str,
     instance_name: &str,
@@ -779,60 +763,6 @@ pub(crate) fn repair_session_visibility_for_instance(
         )),
     }
     result
-}
-
-pub fn repair_session_visibility_auto_across_instances(
-    mode: CodexSessionVisibilityAutoRepairMode,
-) -> Result<CodexSessionVisibilityRepairSummary, String> {
-    let started = std::time::Instant::now();
-    modules::logger::log_info(&format!(
-        "[Codex Session Visibility] auto repair started: mode={}",
-        mode.label()
-    ));
-    let result = repair_session_visibility_across_instances_with_options(
-        CodexSessionVisibilityRepairOptions::for_auto_repair_mode(mode),
-        None,
-        None,
-        RepairTargetSelection::default(),
-    );
-    match &result {
-        Ok(summary) => modules::logger::log_info(&format!(
-            "[Codex Session Visibility] auto repair finished: mode={}, instances={}, mutated_instances={}, rollout_files={}, sqlite_rows={}, sqlite_timestamp_rows={}, session_index_added={}, session_index_updated={}, metadata_failed={}, elapsed_ms={}",
-            mode.label(),
-            summary.instance_count,
-            summary.mutated_instance_count,
-            summary.changed_rollout_file_count,
-            summary.updated_sqlite_row_count,
-            summary.updated_sqlite_timestamp_row_count,
-            summary.added_session_index_entry_count,
-            summary.updated_session_index_entry_count,
-            summary.metadata_rebuild_failed_count,
-            started.elapsed().as_millis()
-        )),
-        Err(error) => modules::logger::log_warn(&format!(
-            "[Codex Session Visibility] auto repair failed: mode={}, elapsed_ms={}, error={}",
-            mode.label(),
-            started.elapsed().as_millis(),
-            error
-        )),
-    }
-    result
-}
-
-pub fn repair_session_visibility_across_instances_with_progress(
-    mode: CodexSessionVisibilityRepairMode,
-    run_id: Option<String>,
-    progress_reporter: ProgressReporter<'_>,
-) -> Result<CodexSessionVisibilityRepairSummary, String> {
-    repair_session_visibility_across_instances_with_target(
-        mode,
-        run_id,
-        progress_reporter,
-        None,
-        None,
-        None,
-        false,
-    )
 }
 
 pub fn repair_session_visibility_across_instances_with_target(
@@ -1584,43 +1514,6 @@ fn instance_progress_percent_between(
     value.round().clamp(8.0, 94.0) as u8
 }
 
-pub fn read_history_visibility_provider_for_dir(data_dir: &Path) -> Result<String, String> {
-    read_target_provider(data_dir)
-}
-
-fn repair_single_instance(
-    data_dir: &Path,
-    target_provider: &str,
-    rollout_changes: &[RolloutProviderChange],
-    update_sqlite: bool,
-    update_sqlite_timestamps: bool,
-    reconcile_session_index: bool,
-    options: CodexSessionVisibilityRepairOptions,
-    selection: &RepairTargetSelection,
-) -> Result<RepairSingleInstanceResult, String> {
-    let placeholder_instance = CodexSyncInstance {
-        id: String::new(),
-        name: String::new(),
-        data_dir: data_dir.to_path_buf(),
-        last_pid: None,
-    };
-    repair_single_instance_with_progress(
-        data_dir,
-        target_provider,
-        rollout_changes,
-        update_sqlite,
-        update_sqlite_timestamps,
-        reconcile_session_index,
-        options,
-        selection,
-        None,
-        &None,
-        &placeholder_instance,
-        0,
-        1,
-    )
-}
-
 fn repair_single_instance_with_progress(
     data_dir: &Path,
     target_provider: &str,
@@ -1906,4 +1799,3 @@ fn build_dry_run_summary_message(
         running_suffix
     )
 }
-

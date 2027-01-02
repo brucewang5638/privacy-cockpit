@@ -120,7 +120,7 @@ fn extract_cockpit_platform_from_path(raw: &str) -> Option<&'static str> {
     None
 }
 
-pub fn infer_platform_from_t3_entry(
+pub(super) fn infer_platform_from_t3_entry(
     instance_id: &str,
     raw_driver: &str,
     entry: Option<&Map<String, Value>>,
@@ -1171,7 +1171,7 @@ if (cliPath.endsWith('.mjs')) {
 pub struct ExtendedBindingWriteOutcome {
     pub config_patch: Map<String, Value>,
     pub environment: Vec<Value>,
-    pub binding: PersistedProviderBinding,
+    pub(super) binding: PersistedProviderBinding,
 }
 
 fn env_item(name: &str, value: &str) -> Value {

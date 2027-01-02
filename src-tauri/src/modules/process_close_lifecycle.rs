@@ -250,21 +250,6 @@ pub(crate) fn close_qoder_cn_client(pids: &[u32], timeout_secs: u64) -> Result<(
     close_pids(pids, timeout_secs)
 }
 
-pub fn close_trae_instances(user_data_dirs: &[String], timeout_secs: u64) -> Result<(), String> {
-    let default_dir = get_default_trae_user_data_dir_for_os()
-        .map(|value| normalize_path_for_compare(&value))
-        .filter(|value| !value.is_empty());
-    close_user_data_dir_scoped_instances(
-        "Trae Close",
-        "Trae",
-        "Unable to close managed Trae instances; please close them manually and retry",
-        user_data_dirs,
-        timeout_secs,
-        default_dir,
-        collect_trae_process_entries,
-    )
-}
-
 pub fn close_trae_platform_default(platform_id: &str, timeout_secs: u64) -> Result<(), String> {
     let platform = crate::modules::trae_account::TraePlatformKind::parse(Some(platform_id))?;
     let default_dir = get_default_trae_user_data_dir_for_platform_for_os(platform)
@@ -433,15 +418,7 @@ fn resolve_trae_pid_loose_for_platform(
     resolve_pid_from_entries_by_user_data_dir(last_pid, &target, allow_none_for_target, &entries)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn resolve_trae_pid_loose_for_platform(
-    _last_pid: Option<u32>,
-    _user_data_dir: Option<&str>,
-    _platform: crate::modules::trae_account::TraePlatformKind,
-) -> Option<u32> {
-    None
-}
-
+#[cfg(target_os = "macos")]
 fn clear_trae_singleton_locks(
     user_data_dir: Option<&str>,
     platform: crate::modules::trae_account::TraePlatformKind,
@@ -1144,6 +1121,7 @@ fn close_pids_with_signal(
     }
 }
 
+#[cfg(any(test, target_os = "macos"))]
 fn is_legacy_platform_adapter_executable(executable: &str) -> bool {
     let executable = executable.trim();
     if executable.is_empty()
@@ -1163,6 +1141,18 @@ fn is_legacy_platform_adapter_executable(executable: &str) -> bool {
     file_name.starts_with("cockpit-") && file_name.ends_with("-adapter")
 }
 
+#[test]
+fn legacy_adapter_detection_excludes_live_and_unrelated_processes() {
+    // 仅匹配旧适配器的完整安装路径，并且只接受父进程已退出的进程。
+    let parse = |line: &str| orphaned_legacy_platform_adapter_pid_from_ps_line(line, 99);
+    let path = "/app/platform-packages/tool/current/adapter/cockpit-tool-adapter";
+    assert_eq!(parse(&format!("42 1 {path}")), Some(42));
+    assert_eq!(parse(&format!("42 2 {path}")), None);
+    assert_eq!(parse(&format!("99 1 {path}")), None);
+    assert_eq!(parse("42 1 /app/cockpit-tool-adapter"), None);
+}
+
+#[cfg(any(test, target_os = "macos"))]
 fn orphaned_legacy_platform_adapter_pid_from_ps_line(line: &str, current_pid: u32) -> Option<u32> {
     let mut parts = line.split_whitespace();
     let pid = parts.next()?.parse::<u32>().ok()?;
@@ -1358,19 +1348,6 @@ pub fn normalize_actual_path_case(path: &std::path::Path) -> std::path::PathBuf 
     }
 }
 
-/// 启动 Antigravity IDE
-pub fn start_antigravity() -> Result<u32, String> {
-    start_antigravity_with_args("", &[])
-}
-
-/// 启动 Antigravity IDE（支持 user-data-dir 与附加参数）
-pub fn start_antigravity_with_args(
-    user_data_dir: &str,
-    extra_args: &[String],
-) -> Result<u32, String> {
-    start_antigravity_with_args_proxy(user_data_dir, extra_args, &AntigravityLaunchProxy::Follow)
-}
-
 /// 启动 Antigravity IDE，应用账号代理的 Electron 参数和环境变量。
 pub(crate) fn start_antigravity_with_args_proxy(
     user_data_dir: &str,
@@ -1530,13 +1507,6 @@ fn start_managed_antigravity_process(
     cmd.arg(format!("--user-data-dir={}", user_data_dir.trim()));
     cmd.args(&extra_args[positional_start..]);
     spawn_detached_unix(&mut cmd)
-}
-
-pub fn start_antigravity_legacy_with_args(
-    user_data_dir: &str,
-    extra_args: &[String],
-) -> Result<u32, String> {
-    start_antigravity_legacy_with_args_proxy(user_data_dir, extra_args, &AntigravityLaunchProxy::Follow)
 }
 
 /// 启动 Antigravity 桌面端，应用账号代理的 Electron 参数和环境变量。
@@ -2130,14 +2100,9 @@ pub(crate) fn collect_codex_app_server_pids_by_profile() -> Result<HashMap<Strin
     Ok(codex_app_server_owners(&processes, &roots, &executable))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn codex_diagnostic_profile_key(path: &Path) -> String {
     normalize_path_for_compare(&path.to_string_lossy())
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(crate) fn collect_codex_app_server_pids_by_profile() -> Result<HashMap<String, Vec<u32>>, String>
-{
-    Ok(HashMap::new())
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -2205,13 +2170,6 @@ fn close_captured_codex_direct_app_servers(
             true,
         )
     ))
-}
-
-#[cfg(target_os = "windows")]
-fn collect_codex_process_entries_from_powershell(
-    expected_exe_path: &str,
-) -> Vec<(u32, Option<String>)> {
-    try_collect_codex_process_entries_from_powershell(expected_exe_path).unwrap_or_default()
 }
 
 #[cfg(target_os = "windows")]

@@ -1,20 +1,6 @@
 use crate::modules::codebuddy_session::{
     CodebuddySessionFilter, CodebuddySessionOverview, CodebuddySessionPlatform,
-    CodebuddySessionRecord,
 };
-
-#[tauri::command]
-pub fn codebuddy_list_sessions(
-    platform: String,
-    keyword: Option<String>,
-    status: Option<String>,
-) -> Result<Vec<CodebuddySessionRecord>, String> {
-    let overview = codebuddy_list_session_overview(platform, keyword, status)?;
-    if overview.sessions.is_empty() && !overview.warnings.is_empty() {
-        return Err(overview.warnings.join("\n"));
-    }
-    Ok(overview.sessions)
-}
 
 #[tauri::command]
 pub fn codebuddy_list_session_overview(

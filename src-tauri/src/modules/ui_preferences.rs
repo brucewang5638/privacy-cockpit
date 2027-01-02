@@ -147,31 +147,3 @@ fn mutate_preferences(
     }
     Ok(preferences)
 }
-
-fn check_layout_revision(
-    preferences: &UiPreferences,
-    values: &BTreeMap<String, String>,
-) -> Result<(), String> {
-    const KEY: &str = "agtools.platform_layout.v1";
-    let revision = |raw: Option<&String>| -> u64 {
-        raw.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .and_then(|value| {
-                value
-                    .get("_layoutUpdatedAt")
-                    .and_then(|value| value.as_u64())
-            })
-            .unwrap_or(0)
-    };
-    if values.contains_key(KEY) && revision(values.get(KEY)) < revision(preferences.values.get(KEY))
-    {
-        return Err("平台布局已在其他窗口更新，已保留较新设置，请重新加载后重试".into());
-    }
-    Ok(())
-}
-
-pub fn save_ui_preferences(values: BTreeMap<String, String>) -> Result<UiPreferences, String> {
-    mutate_preferences(|preferences| {
-        check_layout_revision(preferences, &values)?;
-        Ok(apply_values(preferences, values))
-    })
-}

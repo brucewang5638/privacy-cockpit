@@ -33,7 +33,7 @@ function sessionUsageHarness(invoke: (
   const service = loadHookModule(new URL('../../services/codexInstanceService.ts', import.meta.url), {
     '@tauri-apps/api/core': { invoke },
     '../utils/cliLaunchPath': {},
-    '../stores/useCodexPathRecoveryStore': {},
+    '../stores/accounts/useCodexPathRecoveryStore': {},
     '../utils/codexProxyEnginePrerequisite': {},
     './platform/createPlatformInstanceService': { createPlatformInstanceService: () => ({}) },
   });
@@ -57,7 +57,7 @@ function sessionUsageHarness(invoke: (
       '../SingleSelectDropdown': { SingleSelectDropdown: 'usage-filter' },
       '../../services/codexInstanceService': service.exports,
       '../../services/codexService': {},
-      '../../stores/useCodexAccountStore': {},
+      '../../stores/accounts/useCodexAccountStore': {},
       '../../types/codex': {},
       '../../utils/codexSessionUsageQuery': {
         buildCodexSessionUsageQuery: (queryRange: CodexSessionUsageRange, id: string) =>
@@ -388,7 +388,7 @@ test('official lifetime usage follows the chosen OAuth account and distinguishes
       if (shouldFail) throw new Error('upstream rejected the lookup');
       return nextValue;
     } },
-    '../../stores/useCodexAccountStore': { useCodexAccountStore: (select: any) => select({ accounts, currentAccount: accounts[0] }) },
+    '../../stores/accounts/useCodexAccountStore': { useCodexAccountStore: (select: any) => select({ accounts, currentAccount: accounts[0] }) },
     '../../types/codex': { isStandardCodexOAuthAccount },
     '../../utils/codexSessionUsageQuery': {},
     '../../utils/codexSessionUsageFormat': usageFormat,

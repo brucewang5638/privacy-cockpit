@@ -501,9 +501,8 @@ fn spawn_switch_account(platform: PlatformId, account_id: String) {
             PlatformId::Codex
                 if modules::codex_instance::is_api_service_bind_account_id(&account_id) =>
             {
-                commands::codex::codex_local_access_activate(app, None, None, None, None)
-                    .await
-                    .map(|_| ())
+                // 旧菜单项仍可能带有中转站标识，保持原错误，不能把它当成真实账号切换。
+                Err("AI 中转站功能已移除".to_string())
             }
             PlatformId::Codex => {
                 { commands::codex::switch_codex_account(app, account_id, None, None, None, None, None, None) }
@@ -511,7 +510,7 @@ fn spawn_switch_account(platform: PlatformId, account_id: String) {
                     .map(|_| ())
             }
             PlatformId::Claude => {
-                commands::claude::switch_claude_account(app, account_id).await.map(|_| ())
+                commands::claude::switch_claude_account(app, account_id, None).await.map(|_| ())
             }
             PlatformId::GitHubCopilot => {
                 commands::github_copilot::inject_github_copilot_to_vscode(app, account_id)

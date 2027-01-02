@@ -50,7 +50,7 @@ for (const [platform, userAgent, available] of [
       const { PROXY_ACCOUNT_PLATFORMS } = await import('./src/utils/proxyManagementNavigation.ts');
       const { resolvePlatformIdFromPage } = await import('./src/utils/accountSyncEvents.ts');
       const { partitionWorkspaceCatalog } = await import('./src/components/workspace/workspaceNavigation.ts');
-      const { useGeminiAccountStore } = await import('./src/stores/useGeminiAccountStore.ts');
+      const { useGeminiAccountStore } = await import('./src/stores/accounts/useGeminiAccountStore.ts');
       const id = 'gemini_desktop';
       const available = ${available};
       assert.equal(ALL_PLATFORM_IDS.includes(id), available);

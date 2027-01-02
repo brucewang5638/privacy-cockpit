@@ -32,58 +32,6 @@ pub(crate) fn is_explicit_quota_denial(reason: Option<&str>, validation_url: Opt
         || validation_url.is_some_and(|url| !url.trim().is_empty())
 }
 
-pub fn format_google_validation_url(raw_url: &str, email: &str) -> String {
-    let email = email.trim();
-    if raw_url.trim().is_empty() || email.is_empty() {
-        return raw_url.to_string();
-    }
-
-    match url::Url::parse(raw_url) {
-        Ok(mut parsed) => {
-            let host = match parsed.host_str() {
-                Some(h) => h.to_ascii_lowercase(),
-                None => return raw_url.to_string(),
-            };
-            let is_google_host = host == "accounts.google.com"
-                || host == "google.com"
-                || host.ends_with(".google.com");
-            if !is_google_host {
-                return raw_url.to_string();
-            }
-
-            let mut pairs: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
-            let has_valid_authuser = pairs.iter().any(|(k, v)| {
-                k == "authuser"
-                    && !v.trim().is_empty()
-                    && !v.trim().chars().all(|c| c.is_ascii_digit())
-            });
-            let has_login_hint = pairs
-                .iter()
-                .any(|(k, v)| k == "login_hint" && !v.trim().is_empty());
-            let has_email = pairs
-                .iter()
-                .any(|(k, v)| k == "Email" && !v.trim().is_empty());
-
-            if !has_valid_authuser {
-                pairs.retain(|(k, _)| k != "authuser");
-                pairs.push(("authuser".to_string(), email.to_string()));
-            }
-            if !has_login_hint {
-                pairs.retain(|(k, _)| k != "login_hint");
-                pairs.push(("login_hint".to_string(), email.to_string()));
-            }
-            if !has_email {
-                pairs.retain(|(k, _)| k != "Email");
-                pairs.push(("Email".to_string(), email.to_string()));
-            }
-
-            parsed.query_pairs_mut().clear().extend_pairs(pairs);
-            parsed.to_string()
-        }
-        Err(_) => raw_url.to_string(),
-    }
-}
-
 fn build_quota_data_from_response(
     quota_response: QuotaResponse,
     subscription_tier: Option<String>,
@@ -333,12 +281,15 @@ pub(crate) struct AntigravityQuotaWindowSpec {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedAntigravityWindow {
+    #[cfg(target_os = "macos")]
     pub canonical_id: String,
+    #[cfg(target_os = "macos")]
     pub raw_id: String,
     pub label: String,
     pub percentage: i32,
     pub reset_time: String,
     pub sort_rank: usize,
+    #[cfg(target_os = "macos")]
     pub aliases: Vec<String>,
 }
 
@@ -383,6 +334,7 @@ impl AntigravityQuotaWindowSpec {
         })
     }
 
+    #[cfg(target_os = "macos")]
     pub(crate) fn matches_metric(&self, metric: &str) -> bool {
         self.id.eq_ignore_ascii_case(metric)
             || self
@@ -432,7 +384,7 @@ pub(crate) fn resolve_antigravity_summary_windows(
                 if !seen_ids.insert(dedup_id.to_ascii_lowercase()) {
                     continue;
                 }
-                let (label, sort_rank, aliases) = if let Some((rank, entry)) = known {
+                let (label, sort_rank, _aliases) = if let Some((rank, entry)) = known {
                     (entry.label(lang), rank, entry.aliases.clone())
                 } else {
                     (
@@ -452,13 +404,16 @@ pub(crate) fn resolve_antigravity_summary_windows(
                         .unwrap_or_default()
                 };
                 resolved.push(ResolvedAntigravityWindow {
+                    #[cfg(target_os = "macos")]
                     canonical_id: dedup_id,
+                    #[cfg(target_os = "macos")]
                     raw_id: window.id,
                     label,
                     percentage: window.percentage.clamp(0, 100),
                     reset_time,
                     sort_rank,
-                    aliases,
+                    #[cfg(target_os = "macos")]
+                    aliases: _aliases,
                 });
             }
         }
@@ -472,12 +427,15 @@ pub(crate) fn resolve_antigravity_summary_windows(
         .filter_map(|(rank, window)| {
             let model = window.find(&effective)?;
             Some(ResolvedAntigravityWindow {
+                #[cfg(target_os = "macos")]
                 canonical_id: window.id.clone(),
+                #[cfg(target_os = "macos")]
                 raw_id: model.name.clone(),
                 label: window.label(lang),
                 percentage: model.percentage.clamp(0, 100),
                 reset_time: model.reset_time.clone(),
                 sort_rank: rank,
+                #[cfg(target_os = "macos")]
                 aliases: window.aliases.clone(),
             })
         })
@@ -485,6 +443,7 @@ pub(crate) fn resolve_antigravity_summary_windows(
 }
 
 impl ResolvedAntigravityWindow {
+    #[cfg(target_os = "macos")]
     pub(crate) fn matches_metric(&self, metric: &str) -> bool {
         self.canonical_id.eq_ignore_ascii_case(metric)
             || self.raw_id.eq_ignore_ascii_case(metric)

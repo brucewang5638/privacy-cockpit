@@ -4,8 +4,6 @@ export type ProviderCurrentPlatform =
   | 'windsurf'
   | 'kiro'
   | 'cursor'
-  | 'claude_desktop_account'
-  | 'claude_code_account'
   | 'codebuddy'
   | 'codebuddy_cn'
   | 'qoder'

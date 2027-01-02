@@ -5,7 +5,6 @@ import {
   CodexWakeupBatchResult,
   CodexWakeupHistoryItem,
   CodexWakeupModelPreset,
-  CodexWakeupOverview,
   CodexWakeupProgressPayload,
   CodexWakeupReasoningEffort,
   CodexWakeupStaggerProgress,
@@ -136,11 +135,6 @@ interface RawCodexWakeupBatchResult {
   records: RawCodexWakeupHistoryItem[];
   successCount: number;
   failureCount: number;
-}
-
-interface RawCodexWakeupOverview {
-  runtime: RawCodexCliStatus;
-  state: RawCodexWakeupState;
 }
 
 interface RawCodexWakeupProgressPayload {
@@ -344,13 +338,6 @@ function fromRawBatchResult(raw: RawCodexWakeupBatchResult): CodexWakeupBatchRes
   };
 }
 
-function fromRawOverview(raw: RawCodexWakeupOverview): CodexWakeupOverview {
-  return {
-    runtime: fromRawCliStatus(raw.runtime),
-    state: fromRawState(raw.state),
-  };
-}
-
 export function fromRawWakeupProgressPayload(
   raw: RawCodexWakeupProgressPayload,
 ): CodexWakeupProgressPayload {
@@ -375,10 +362,6 @@ export async function getCodexWakeupCliStatus(): Promise<CodexCliStatus> {
   return fromRawCliStatus(await invoke<RawCodexCliStatus>('codex_wakeup_get_cli_status'));
 }
 
-export function loadCodexWakeupPoolAccounts(): Promise<string[]> {
-  return invoke('codex_wakeup_get_pool_accounts');
-}
-
 export async function updateCodexWakeupRuntimeConfig(
   codexCliPath?: string,
   nodePath?: string,
@@ -389,10 +372,6 @@ export async function updateCodexWakeupRuntimeConfig(
       nodePath: nodePath ?? null,
     }),
   );
-}
-
-export async function getCodexWakeupOverview(): Promise<CodexWakeupOverview> {
-  return fromRawOverview(await invoke<RawCodexWakeupOverview>('codex_wakeup_get_overview'));
 }
 
 export async function getCodexWakeupState(): Promise<CodexWakeupState> {
@@ -415,64 +394,23 @@ export async function saveCodexWakeupState(
   );
 }
 
-export async function loadCodexWakeupHistory(retry = false): Promise<LocalHistoryRead<CodexWakeupHistoryItem>> {
-  const result = await invoke<LocalHistoryRead<RawCodexWakeupHistoryItem>>('codex_wakeup_load_history', { retry });
+export async function loadCodexWakeupHistory(): Promise<LocalHistoryRead<CodexWakeupHistoryItem>> {
+  const result = await invoke<LocalHistoryRead<RawCodexWakeupHistoryItem>>('codex_wakeup_load_history');
   return { ...result, records: result.records.map(fromRawHistoryItem) };
 }
 
-export async function clearCodexWakeupHistory(): Promise<void> {
-  return await invoke('codex_wakeup_clear_history');
-}
-
+// 账号库仅发送固定短问候，模型和凭据由各账号的运行环境决定。
 export async function testCodexWakeup(
   accountIds: string[],
   runId: string,
-  prompt?: string,
-  model?: string,
-  modelDisplayName?: string,
-  modelReasoningEffort?: CodexWakeupReasoningEffort,
-  cancelScopeId?: string,
+  prompt: string,
 ): Promise<CodexWakeupBatchResult> {
-  return fromRawBatchResult(
-    await invoke<RawCodexWakeupBatchResult>('codex_wakeup_test', {
-      accountIds,
-      runId,
-      prompt: prompt ?? null,
-      model: model ?? null,
-      modelDisplayName: modelDisplayName ?? null,
-      modelReasoningEffort: modelReasoningEffort ?? null,
-      cancelScopeId: cancelScopeId ?? null,
-    }),
-  );
-}
-
-export async function runCodexWakeupTask(taskId: string, runId: string): Promise<CodexWakeupBatchResult> {
-  return fromRawBatchResult(
-    await invoke<RawCodexWakeupBatchResult>('codex_wakeup_run_task', { taskId, runId }),
-  );
-}
-
-export async function cancelCodexWakeupScope(cancelScopeId: string): Promise<void> {
-  return await invoke('codex_wakeup_cancel_scope', { cancelScopeId });
-}
-
-export async function releaseCodexWakeupScope(cancelScopeId: string): Promise<void> {
-  return await invoke('codex_wakeup_release_scope', { cancelScopeId });
+  const result = await invoke<RawCodexWakeupBatchResult>('codex_wakeup_test', { accountIds, runId, prompt });
+  return fromRawBatchResult(result);
 }
 
 export async function cancelCodexWakeupStaggerRound(taskId: string): Promise<CodexWakeupState> {
   return fromRawState(
     await invoke<RawCodexWakeupState>('codex_wakeup_cancel_stagger_round', { taskId }),
   );
-}
-
-export interface WakeupSessionPage {
-  accountId: string;
-  apiKey: boolean;
-  threads: { id: string; title: string }[];
-  nextCursor: string | null;
-}
-
-export function loadWakeupSessions(search: string, cursor?: string) {
-  return invoke<WakeupSessionPage>('codex_wakeup_sessions', { search: search.trim(), cursor: cursor ?? null });
 }

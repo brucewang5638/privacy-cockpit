@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-pub(crate) fn user_data_override(args: &[String]) -> Option<&str> {
+pub fn user_data_override(args: &[String]) -> Option<&str> {
     let mut args = args.iter().peekable();
     let mut directory = None;
     while let Some(arg) = args.next() {
@@ -18,7 +18,7 @@ pub(crate) fn user_data_override(args: &[String]) -> Option<&str> {
     directory.filter(|value| !value.is_empty())
 }
 
-pub(crate) fn without_user_data_override(args: Vec<String>) -> Vec<String> {
+pub fn without_user_data_override(args: Vec<String>) -> Vec<String> {
     let mut source = args.into_iter().peekable();
     let mut remaining = Vec::new();
     while let Some(arg) = source.next() {
@@ -38,7 +38,7 @@ pub(crate) fn without_user_data_override(args: Vec<String>) -> Vec<String> {
     remaining
 }
 
-pub(crate) fn portable_root(executable: Option<&Path>) -> Option<PathBuf> {
+pub fn portable_root(executable: Option<&Path>) -> Option<PathBuf> {
     let configured = std::env::var_os("VSCODE_PORTABLE").filter(|path| !path.is_empty());
     let install_dir = executable.and_then(Path::parent);
     let (product, adjacent) = if cfg!(target_os = "macos") {
@@ -69,7 +69,7 @@ pub(crate) fn portable_root(executable: Option<&Path>) -> Option<PathBuf> {
     Some(portable.join("user-data"))
 }
 
-pub(crate) fn user_data_dir(args: &[String], executable: Option<&Path>) -> Result<PathBuf, String> {
+pub fn user_data_dir(args: &[String], executable: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(path) = portable_root(executable) {
         return absolute(path, executable);
     }

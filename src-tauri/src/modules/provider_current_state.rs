@@ -105,7 +105,10 @@ impl CurrentStore {
     }
 
     fn load(&self, key: &str) -> Result<Option<String>, String> {
-        let mut conn = self.open()?;
+        self.load_from(key, self.open()?, true)
+    }
+
+    fn load_from(&self, key: &str, mut conn: Connection, schedule: bool) -> Result<Option<String>, String> {
         let tx = conn.transaction().map_err(error)?;
         let state = read_state(&tx)?;
         let visible = if state.complete { state.source } else { 0 };
@@ -124,8 +127,14 @@ impl CurrentStore {
         if state.complete {
             return Ok(None);
         }
-        self.schedule();
-        let legacy = self.read_legacy(&state)?;
+        if schedule {
+            self.schedule();
+        }
+        self.legacy_id(key, &state)
+    }
+
+    fn legacy_id(&self, key: &str, state: &State) -> Result<Option<String>, String> {
+        let legacy = self.read_legacy(state)?;
         Ok(legacy
             .current_accounts
             .get(key)
@@ -415,6 +424,24 @@ fn store() -> Result<CurrentStore, String> {
 pub fn schedule_migration() -> Result<(), String> {
     store()?.schedule();
     Ok(())
+}
+
+/// 仅用于列表的当前账号判定，不能因为枚举账号而建库或启动迁移。
+pub(super) fn current_id_snapshot(root: &Path, platform: &str) -> Result<Option<String>, String> {
+    let key = normalize_platform(platform)?;
+    let store = CurrentStore { root: root.to_owned() };
+    let path = root.join(DATABASE);
+    if !path.try_exists().map_err(error)? {
+        return store.legacy_id(key, &State::default());
+    }
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(error)?;
+    conn.busy_timeout(Duration::from_millis(100)).map_err(error)?;
+    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(error)?;
+    if version != 1 {
+        return Err("本地当前账号数据库版本不受支持".into());
+    }
+    store.load_from(key, conn, false)
 }
 
 pub fn get_current_account_id(platform: &str) -> Result<Option<String>, String> {

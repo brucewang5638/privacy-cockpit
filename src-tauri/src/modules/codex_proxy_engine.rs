@@ -259,6 +259,7 @@ impl SelectionReader {
             .unwrap_or(history)
     }
 
+    #[cfg(test)]
     pub async fn selected_node(&self) -> Result<Option<String>, String> {
         Ok(self.selected_tag().await?.and_then(|(tag, _)| {
             self.names
@@ -448,6 +449,7 @@ impl NodeTunnel {
     pub(crate) fn request_route_observer(&self) -> RequestRouteObserver {
         request_route_observer(&self.proxy_url, &self.controller, self.selection.as_ref())
     }
+    #[cfg(test)]
     pub async fn selected_node(&self) -> Result<Option<String>, String> {
         match &self.selection {
             Some(reader) => reader.selected_node().await,
@@ -805,21 +807,6 @@ pub async fn start_desktop(input: &str) -> Result<NodeTunnel, String> {
     start_with_binary_mode(&binary, outbound, true).await
 }
 
-/// A sidecar receives an authenticated loopback proxy URL, never the upstream
-/// proxy credentials. Unlike Chromium, it can use the random local SOCKS auth.
-pub async fn start_sidecar(input: &str) -> Result<NodeTunnel, String> {
-    if input.starts_with(super::codex_proxy_catalog_binding::PREFIX) {
-        return start_resource(input, false, false).await;
-    }
-    let outbound = if direct_scheme(input) {
-        desktop_outbound(input)?
-    } else {
-        crate::modules::codex_proxy_node_parser::parse_node_link(input)?
-    };
-    let binary = engine_path_async().await?;
-    start_with_binary(&binary, outbound).await
-}
-
 fn apply_host_tun_bypass(config: &mut Value) {
     let Ok(dir) = super::privacy_vault::app_privacy_dir() else {
         return;
@@ -850,11 +837,6 @@ fn apply_host_tun_bypass(config: &mut Value) {
     super::logger::log_info(&format!(
         "[ProxyEngine] host TUN detected; binding Mihomo outbound to physical interface '{iface}'"
     ));
-}
-
-fn direct_scheme(input: &str) -> bool {
-    url::Url::parse(input)
-        .is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h"))
 }
 
 fn desktop_outbound(input: &str) -> Result<Value, String> {

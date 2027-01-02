@@ -1,7 +1,7 @@
 import { accountExporter } from './accountExport';
 import { invoke } from '@tauri-apps/api/core';
 import { discoverCodexRemoteServices } from './codexRemoteServiceDiscovery';
-import { codexPathRecoveryKey, withCodexPathRecovery } from '../stores/useCodexPathRecoveryStore';
+import { codexPathRecoveryKey, withCodexPathRecovery } from '../stores/accounts/useCodexPathRecoveryStore';
 import { presentProxyEnginePrerequisite, withProxyEnginePrerequisite } from '../utils/codexProxyEnginePrerequisite';
 import {
   CodexAccount,

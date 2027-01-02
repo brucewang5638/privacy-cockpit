@@ -276,26 +276,6 @@ async fn validate_reference(setting: &Setting) -> Result<(), String> {
     }
     Ok(())
 }
-pub async fn get(raw_target: String) -> Result<View, String> {
-    let target = normalize_target(&raw_target)?;
-    target_account(&target).await?;
-    let setting = setting(&target).await?;
-    if setting.mode == Mode::BoundOauth {
-        return match bound_snapshot(&target).await {
-            Ok(raw) => Ok(view(target, &setting, Some(&raw))),
-            Err(error) => {
-                let mut v = view(target, &setting, None);
-                v.stale_error = Some(error);
-                Ok(v)
-            }
-        };
-    }
-    let mut response = view(target, &setting, setting.snapshot.as_deref());
-    if setting.mode == Mode::Independent && validate_reference(&setting).await.is_err() {
-        response.stale_error = Some("CLIENT_PROXY_STALE".into());
-    }
-    Ok(response)
-}
 
 pub async fn save(
     raw_target: String,
@@ -428,12 +408,6 @@ fn synthetic(id: &str, raw: Option<String>) -> CodexAccount {
 pub(crate) async fn load_route(target: &str) -> Result<CodexAccount, String> {
     target_account(target).await?;
     load_proxy_route(target).await
-}
-
-/// Only the transport consumes this synthetic identity. Credentials, model
-/// routing, usage and account ownership must continue using the original account.
-pub(crate) async fn upstream_route(account: &CodexAccount) -> Result<CodexAccount, String> {
-    load_proxy_route(&account.id).await
 }
 
 async fn load_proxy_route(target: &str) -> Result<CodexAccount, String> {

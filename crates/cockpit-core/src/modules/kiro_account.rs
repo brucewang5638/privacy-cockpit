@@ -118,6 +118,32 @@ pub fn load_account(account_id: &str) -> Option<KiroAccount> {
 
 include!("kiro_account_identity.rs");
 
+pub(crate) fn schedule_identity_maintenance() {
+    if cfg!(test) {
+        return;
+    } // Fixture tests drive migration steps explicitly.
+    let Ok(store) = index_store() else {
+        return;
+    };
+    let host = IdentityHost {
+        lock: &KIRO_ACCOUNT_INDEX_LOCK,
+        path: resolve_account_file_path,
+        load: load_account,
+        instances: crate::modules::kiro_instance::load_instance_store,
+        merge: merge_duplicate_account,
+        save_detail: |account, index| {
+            save_account_file_indexed(account, index)?;
+            refresh_summary(index, account);
+            Ok(())
+        },
+        save_index: save_account_index,
+    };
+    crate::modules::schedule_identity_job(
+        format!("kiro-identity:{}", store.legacy_path().display()),
+        identity_job(store, host),
+    );
+}
+
 fn save_account_file(account: &KiroAccount) -> Result<(), String> {
     let path = resolve_account_file_path(account.id.as_str())?;
     crate::modules::secure_account_storage::write_account_file(&path, "kiro", account)
@@ -136,7 +162,6 @@ fn save_account_file_indexed(account: &KiroAccount, index: &mut KiroAccountIndex
     save_account_file(account)
 }
 
-
 fn delete_account_file(account_id: &str) -> Result<(), String> {
     let path = resolve_account_file_path(account_id)?;
     if path.exists() {
@@ -147,13 +172,6 @@ fn delete_account_file(account_id: &str) -> Result<(), String> {
 
 fn index_store() -> Result<crate::modules::antigravity_account_index_store::IndexStore<KiroAccountIndex>, String> {
     crate::modules::provider_account_index::store(&get_accounts_index_path()?)
-}
-
-fn load_account_index() -> KiroAccountIndex {
-    load_account_index_checked().unwrap_or_else(|error| {
-        logger::log_warn(&format!("[Kiro Account] {error}"));
-        KiroAccountIndex::new()
-    })
 }
 
 fn load_account_index_checked() -> Result<KiroAccountIndex, String> {
@@ -538,6 +556,7 @@ pub fn upsert_account(payload: KiroOAuthCompletePayload) -> Result<KiroAccount, 
 
     let account_id = index.accounts.iter()
         .find(|summary| summary_matches_payload(
+                load_account,
             summary, incoming_user_id.as_ref(), incoming_email.as_ref(), incoming_refresh_token.as_ref(),
         ))
         .map(|summary| summary.id.clone())
@@ -548,6 +567,7 @@ pub fn upsert_account(payload: KiroOAuthCompletePayload) -> Result<KiroAccount, 
     let created_at = existing.as_ref().map(|acc| acc.created_at).unwrap_or(now);
 
     let mut account = existing.unwrap_or(KiroAccount {
+        last_switched_at: None,
         id: account_id.clone(),
         email: payload.email.clone(),
         user_id: payload.user_id.clone(),

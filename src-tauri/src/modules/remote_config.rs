@@ -10,7 +10,7 @@ use super::logger;
 // Upstream remote-config feed is intentionally disconnected for Privacy Cockpit.
 const REMOTE_CONFIG_CACHE_FILE: &str = "remote_config_cache.json";
 const REMOTE_CONFIG_LOCAL_OVERRIDE_FILE: &str = "remote-config.local.json";
-const CACHE_TTL_MS: i64 = 3_600_000;
+
 const DEFAULT_REFRESH_INTERVAL_MS: i64 = 3_600_000;
 const BUILTIN_HIDDEN_PLATFORM_IDS: &[&str] = &[];
 const NEVER_REMOTE_HIDE_PLATFORM_IDS: &[&str] = &["claude_manager"];
@@ -179,17 +179,6 @@ fn get_cache_path() -> Result<PathBuf, String> {
 
 fn get_local_override_path() -> Result<PathBuf, String> {
     Ok(get_shared_dir()?.join(REMOTE_CONFIG_LOCAL_OVERRIDE_FILE))
-}
-
-fn get_workspace_remote_config_path() -> Option<PathBuf> {
-    if !cfg!(debug_assertions) {
-        return None;
-    }
-    Some(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("remote-config.json"),
-    )
 }
 
 fn parse_remote_config_file(path: &Path) -> Result<RemoteConfigPayload, String> {
@@ -537,16 +526,6 @@ async fn load_remote_config_raw(force_refresh: bool) -> Result<(RemoteConfigPayl
 pub async fn get_remote_config_state() -> Result<RemoteConfigState, String> {
     let (payload, updated_at) = load_remote_config_raw(false).await?;
     state_with_routes(payload, updated_at).await
-}
-
-pub(super) async fn prefers_project_codex_model_catalog() -> bool {
-    match load_remote_config_raw(false).await {
-        Ok((payload, _)) => payload.codex_model_catalog_source.as_deref() == Some("project"),
-        Err(error) => {
-            logger::log_warn(&format!("[RemoteConfig] Codex catalog source unavailable: {error}"));
-            false
-        }
-    }
 }
 
 pub async fn force_refresh_remote_config_state() -> Result<RemoteConfigState, String> {

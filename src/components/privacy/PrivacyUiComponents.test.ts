@@ -116,13 +116,16 @@ test('PrivacyChangePreview displays 4-item reversibility guarantee and stale war
 });
 
 test('SwitchPreflightDialog renders 5-item checklist with masked target label', () => {
-  const harness = loadHookModule(new URL('../vault/SwitchPreflightDialog.tsx', import.meta.url), {});
+  const harness = loadHookModule(new URL('../vault/SwitchPreflightDialog.tsx', import.meta.url), {
+    '../../presentation/platformPlanBadge': { platformPlanBadgeClasses: () => 'plan-badge' },
+  });
   const { SwitchPreflightDialog } = harness.exports;
 
   const html = renderToStaticMarkup(
     harness.render(() => SwitchPreflightDialog({
       plan: {
         platformLabel: 'Codex',
+        targetAccount: { platformId: 'codex', planBadge: 'Plus' },
         maskedTargetLabel: 'de***1@e***e.invalid',
         unconfirmedCount: 1,
         boundaryNote: '不会修改历史会话正文',
@@ -137,6 +140,7 @@ test('SwitchPreflightDialog renders 5-item checklist with masked target label', 
     })),
   );
   assert.match(html, /核对 5 项/);
+  assert.match(html, /Plus/);
   assert.match(html, /de\*\*\*1@e\*\*\*e\.invalid/);
   assert.match(html, /1 项暂无法确认/);
   assert.match(html, /不会修改历史会话正文/);
@@ -146,6 +150,7 @@ test('AccountDetailDrawer masks email by default and toggles full label on click
   const harness = loadHookModule(
     new URL('../vault/AccountDetailDrawer.tsx', import.meta.url),
     {
+      './QuotaHistoryPanel': { QuotaHistoryPanel: () => null },
       '../../utils/displayError': { displayError: (e: unknown) => String(e) },
       '../../presentation/platformPlanBadge': { platformPlanBadgeClasses: () => 'plan-badge' },
     },

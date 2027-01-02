@@ -27,7 +27,6 @@ struct AntigravityCredentialPayload {
 struct StoredAntigravityCredentialToken {
     access_token: Option<String>,
     refresh_token: Option<String>,
-    token_type: Option<String>,
     expiry: Option<String>,
     scope: Option<String>,
 }
@@ -35,7 +34,6 @@ struct StoredAntigravityCredentialToken {
 #[derive(Debug, serde::Deserialize)]
 struct StoredAntigravityCredentialPayload {
     token: Option<StoredAntigravityCredentialToken>,
-    auth_method: Option<String>,
     id_token_email: Option<String>,
     id_token: Option<String>,
     #[serde(default)]
@@ -46,9 +44,7 @@ struct StoredAntigravityCredentialPayload {
 pub struct AntigravitySystemCredential {
     pub access_token: Option<String>,
     pub refresh_token: String,
-    pub token_type: Option<String>,
     pub expiry: Option<String>,
-    pub auth_method: Option<String>,
     pub id_token_email: Option<String>,
     pub id_token: Option<String>,
     pub scope: Option<String>,
@@ -203,9 +199,7 @@ pub(super) fn parse_antigravity_system_credential(
     Ok(AntigravitySystemCredential {
         access_token: normalize_non_empty(token.access_token.as_deref()),
         refresh_token,
-        token_type: normalize_non_empty(token.token_type.as_deref()),
         expiry: normalize_non_empty(token.expiry.as_deref()),
-        auth_method: normalize_non_empty(payload.auth_method.as_deref()),
         id_token_email: normalize_non_empty(payload.id_token_email.as_deref()),
         id_token: normalize_non_empty(payload.id_token.as_deref()),
         scope: normalize_non_empty(token.scope.as_deref()),
@@ -285,7 +279,7 @@ pub fn write_antigravity_system_credential(account: &Account) -> Result<(), Stri
     }
 }
 
-#[cfg(any(test, target_os = "windows"))]
+#[cfg(test)]
 pub(crate) fn instance_uses_unified(dir: &std::path::Path) -> Result<bool, String> {
     Ok(desktop_storage::instance_file(dir)? != dir.join(DESKTOP_FALLBACK_FILE))
 }
@@ -970,6 +964,7 @@ fn read_linux_secret(user: &str) -> Result<Option<String>, String> {
     ))
 }
 
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn read_antigravity_system_credential() -> Result<Option<AntigravitySystemCredential>, String> {
     let Some(secret) = read_antigravity_system_credential_secret()? else {
         return Ok(None);
@@ -1858,7 +1853,6 @@ mod instance_credential_tests {
         assert_eq!(storage["agy.onboarding.lastLoginUsername"], "new@example.com");
         assert_eq!(storage["otherFlag"], true);
     }
-
 
     use super::*;
 

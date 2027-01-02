@@ -2,7 +2,7 @@ import { withCliLaunchPath } from '../utils/cliLaunchPath';
 import { invoke } from "@tauri-apps/api/core";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { t } from "i18next";
-import { CODEX_PATH_RECOVERY_CANCELLED, codexPathRecoveryKey, withCodexPathRecovery } from "../stores/useCodexPathRecoveryStore";
+import { CODEX_PATH_RECOVERY_CANCELLED, codexPathRecoveryKey, withCodexPathRecovery } from "../stores/accounts/useCodexPathRecoveryStore";
 import { withProxyEnginePrerequisite } from "../utils/codexProxyEnginePrerequisite";
 import { createPlatformInstanceService } from "./platform/createPlatformInstanceService";
 import type {
@@ -638,10 +638,4 @@ export async function openSessionRollout(
     instanceId: instanceId ?? null,
     sessionId,
   });
-}
-
-export function quotaResumeQueue(instanceId: string, cancel?: string) {
-  return invoke<{ thread: string; turn: string; time: number; reset: number | null }[]>(
-    "codex_quota_resume_queue", { instanceId, cancel },
-  );
 }

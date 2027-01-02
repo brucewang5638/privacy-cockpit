@@ -65,7 +65,7 @@ function setup(pending = false, error = 'ANTIGRAVITY_UNIFIED_LOGIN_REQUIRED') {
     './AntigravityAuthorizationActions': { AntigravityAuthorizationActions: 'authorize' },
     '../../utils/privacy': { maskSensitiveValue: (email: string) => email, isPrivacyModeEnabledByDefault: () => false },
     '../../utils/account': { getAntigravityTierBadge: () => ({ label: 'Free' }) },
-    '../../stores/useAccountStore': {
+    '../../stores/accounts/useAccountStore': {
       useAccountStore: Object.assign((select: (state: typeof store) => unknown) => select(store), { getState: () => store }),
     },
     '../../services/antigravityRecovery': {

@@ -290,6 +290,7 @@ fn quote_known_hosts_exe_windows(exe: &Path) -> Option<String> {
         .then(|| format!("\"{exe}\""))
 }
 
+#[cfg(any(test, target_os = "macos"))]
 fn quote_known_hosts_exe_posix(exe: &Path) -> Option<String> {
     let exe = exe.to_str()?;
     if exe.is_empty() || exe.contains(|c: char| c == '%' || c.is_control()) {

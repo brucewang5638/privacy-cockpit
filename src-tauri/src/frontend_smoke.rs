@@ -268,7 +268,8 @@ const SCRIPT: &str = r#"(() => {
   let ticks=0;
   const timer=setInterval(()=>{
     if(++ticks>40){clearInterval(timer);return;}
-    const root=document.getElementById('root'), app=document.querySelector('.app-container'), main=document.querySelector('.main-wrapper');
+    // 旧容器已经移除。壳层和主内容都必须由当前根节点实际渲染。
+    const root=document.getElementById('root'), app=document.querySelector('#root .ss-shell'), main=document.querySelector('#root .ss-shell .main-wrapper');
     const resources=performance.getEntriesByType('resource');
     const entry=[...document.scripts].find(s=>/\/assets\/index-/.test(s.src));
     const indexLoadEvent=!!entry && loadedScripts.has(entry.src);

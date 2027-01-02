@@ -13,7 +13,7 @@ import {
 } from '../components/antigravity/AntigravityQuotaStatusNotice';
 import zh from '../locales/zh-CN.json';
 import { isAccountNeedsReauth } from '../presentation/platformAccountPresentation';
-import type { useAccountStore } from '../stores/useAccountStore';
+import type { useAccountStore } from '../stores/accounts/useAccountStore';
 import type { Account } from '../types/account';
 import { classifyQuotaFailure, quotaIssue, quotaRefreshFeedback } from './antigravityQuotaIssue';
 import { getAntigravityQuotaRefreshError } from './account';
@@ -45,8 +45,8 @@ const timeout = {
 
 function loadAccountStore(fetchAccountQuota: (id: string) => Promise<Account>) {
   const { exports } = loadHookModule(
-    new URL('../stores/useAccountStore.ts', import.meta.url),
-    { '../services/accountService': { fetchAccountQuota } },
+    new URL('../stores/accounts/useAccountStore.ts', import.meta.url),
+    { '../../services/accountService': { fetchAccountQuota } },
     { localStorage: { getItem: () => null, setItem: () => {} } },
   );
   const store: typeof useAccountStore = exports.useAccountStore;

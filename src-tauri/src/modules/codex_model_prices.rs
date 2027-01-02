@@ -34,22 +34,6 @@ pub(crate) struct DatedPrice {
     standard: [f64; 3],
 }
 
-impl ModelPrice {
-    pub(crate) fn standard_at(&self, timestamp_ms: i64) -> [f64; 3] {
-        self.subsequent_prices.iter().rev()
-            .find(|price| price.effective_at_ms <= timestamp_ms)
-            .map_or(self.standard, |price| price.standard)
-    }
-}
-
-impl PriceBook {
-    pub(crate) fn find(&self, id: &str) -> Option<&ModelPrice> {
-        self.models.iter().find(|price| {
-            price.id == id || price.aliases.iter().any(|alias| alias == id)
-        })
-    }
-}
-
 pub(super) fn bundled() -> Arc<PriceBook> {
     static BOOK: OnceLock<Arc<PriceBook>> = OnceLock::new();
     BOOK.get_or_init(|| Arc::new(parse(BUNDLED).expect("bundled OpenAI API prices must be valid"))).clone()

@@ -371,7 +371,7 @@ esac
 "#;
 
 async fn run_ssh_script(server: &SshServer, body: &str) -> Result<String, String> {
-    let home = crate::modules::codex_ssh::shell_single_quote(&server.codex_home);
+    let home = crate::modules::ssh_shell::shell_single_quote(&server.codex_home);
     run_ssh(
         server,
         SYNC_TIMEOUT_SECS,

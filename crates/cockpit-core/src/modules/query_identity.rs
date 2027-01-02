@@ -13,7 +13,7 @@ pub struct QueryIdentity {
     pub tenant: Option<String>,
 }
 
-pub(crate) fn fingerprint(value: Option<&str>) -> Option<String> {
+pub fn fingerprint(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
         .filter(|v| !v.is_empty())

@@ -51,33 +51,15 @@ export async function warmupVaultAccounts(
   const errors: string[] = [];
   const succeededItems: UnifiedVaultAccount[] = [];
 
-  if (agyItems.length > 0) {
+  // 后端在所选账号的已验证会话内选择模型，某个账号失败不影响同批其他账号。
+  for (const item of agyItems) {
     try {
-      await invoke('wakeup_ensure_runtime_ready');
-      const models = await invoke<Array<{ id?: string }>>('fetch_available_models');
-      const model = models.find((entry) => typeof entry?.id === 'string' && entry.id.trim())?.id;
-      if (!model) {
-        throw new Error('未获取到可用于预热的模型');
-      }
-      for (const item of agyItems) {
-        try {
-          await invoke('trigger_wakeup', {
-            accountId: item.id,
-            model,
-            prompt: pickRandomWarmupPrompt(),
-            maxOutputTokens: 16,
-            cancelScopeId: undefined,
-          });
-          succeeded += 1;
-          succeededItems.push(item);
-        } catch (err) {
-          failed += 1;
-          errors.push(`${maskAccountLabel(item.label)}: ${displayError(err)}`);
-        }
-      }
+      await invoke('warmup_antigravity_account', { accountId: item.id, prompt: pickRandomWarmupPrompt() });
+      succeeded += 1;
+      succeededItems.push(item);
     } catch (err) {
-      failed += agyItems.length;
-      errors.push(`Antigravity: ${displayError(err)}`);
+      failed += 1;
+      errors.push(`${maskAccountLabel(item.label)}: ${displayError(err)}`);
     }
   }
 

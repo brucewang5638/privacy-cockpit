@@ -8,11 +8,9 @@ pub mod antigravity_adapter;
 pub mod claude_adapter;
 pub mod codex_adapter;
 pub mod disk_adapter;
-pub mod pricing;
-pub mod query;
-pub mod schema;
-pub mod state_machine;
-pub mod types;
+mod sync_slot;
+
+pub use cockpit_profiling::{pricing, query, schema, state_machine, types};
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -48,7 +46,7 @@ pub const PROFILING_PROGRESS_EVENT: &str = "profiling:index-progress";
 const SYNC_COOLDOWN_MS: i64 = 45_000;
 
 static SYNC_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
-static IS_INDEXING: AtomicBool = AtomicBool::new(false);
+static SYNC_SLOT: sync_slot::SyncSlot = sync_slot::SyncSlot::new();
 static IS_PAUSED: AtomicBool = AtomicBool::new(false);
 static ABORT_REQUESTED: AtomicBool = AtomicBool::new(false);
 static LAST_CLEAN_SYNC_AT_MS: AtomicI64 = AtomicI64::new(0);
@@ -182,7 +180,7 @@ pub fn get_index_status() -> Result<ProfilingIndexStatus, String> {
     build_index_status(
         &conn,
         &path,
-        IS_INDEXING.load(Ordering::Acquire),
+        SYNC_SLOT.busy(),
         IS_PAUSED.load(Ordering::Acquire),
         authorized,
         prio,
@@ -201,7 +199,7 @@ pub fn query_index(req: ProfilingQueryRequest) -> Result<ProfilingQueryResponse,
         &conn,
         &path,
         &req,
-        IS_INDEXING.load(Ordering::Acquire),
+        SYNC_SLOT.busy(),
         IS_PAUSED.load(Ordering::Acquire),
         authorized,
         prio,
@@ -240,7 +238,7 @@ fn emit_progress(app: Option<&AppHandle>, db_path: &Path, phase: &str, current_a
         if let Ok(status) = build_index_status(
             &conn,
             db_path,
-            IS_INDEXING.load(Ordering::Acquire),
+            SYNC_SLOT.busy(),
             IS_PAUSED.load(Ordering::Acquire),
             privacy_vault::assert_collection_authorized().is_ok(),
             prio,
@@ -272,12 +270,11 @@ pub fn start_index_sync(
         *p = req.priority_agent.clone().filter(|s| !s.is_empty() && s != "all");
     }
 
-    if IS_INDEXING.load(Ordering::Acquire) {
-        return get_index_status();
-    }
-
     let rebuild = req.rebuild;
-    let status = get_index_status()?;
+    let mut status = get_index_status()?;
+    if status.is_indexing {
+        return Ok(status);
+    }
     if !rebuild && !req.force {
         let last_clean = LAST_CLEAN_SYNC_AT_MS.load(Ordering::Acquire);
         let now_ms = Utc::now().timestamp_millis();
@@ -292,27 +289,37 @@ pub fn start_index_sync(
             return Ok(status);
         }
     }
+    // 冷却检查不占用名额，避免吞掉并发的强制刷新。只有原子占位成功才可启动线程。
+    let Some(reservation) = SYNC_SLOT.reserve() else {
+        return get_index_status();
+    };
+    status.is_indexing = true;
     std::thread::Builder::new()
         .name("profiling-indexer".into())
         .spawn(move || {
-            let _ = run_sync_blocking(app.as_ref(), rebuild);
+            let _ = run_sync_blocking(app.as_ref(), rebuild, reservation);
         })
         .map_err(|e| format!("无法启动画像索引线程: {e}"))?;
     Ok(status)
 }
 
-pub fn run_sync_blocking(app: Option<&AppHandle>, rebuild: bool) -> Result<ProfilingIndexStatus, String> {
-    check_active_auth()?;
+fn run_sync_blocking(
+    app: Option<&AppHandle>,
+    rebuild: bool,
+    reservation: sync_slot::Reservation<'_>,
+) -> Result<(), String> {
     let _guard = sync_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    IS_INDEXING.store(true, Ordering::Release);
+    // 等待清理任务期间授权可能发生变化。
+    check_active_auth()?;
     if let Ok(mut e) = last_error_slot().lock() {
         *e = None;
     }
 
+    let db_path = default_db_path()?;
+    let mut processed = 0usize;
     let res = (|| -> Result<(), String> {
-        let db_path = default_db_path()?;
         let mut conn = open_db(&db_path)?;
         if rebuild {
             let pause_windows = load_pause_windows(&conn)?;
@@ -334,7 +341,6 @@ pub fn run_sync_blocking(app: Option<&AppHandle>, rebuild: bool) -> Result<Profi
         prioritize_and_sort(&mut files, prio.as_deref());
 
         let now_ms = Utc::now().timestamp_millis();
-        let mut processed = 0usize;
         let mut hot_done = false;
         let hot_cutoff = now_ms - 7 * 86_400_000;
 
@@ -422,11 +428,9 @@ pub fn run_sync_blocking(app: Option<&AppHandle>, rebuild: bool) -> Result<Profi
         let _ = set_state(&conn, "verified_recent_days", "90");
         let _ = set_state(&conn, "last_updated_at_ms", &Utc::now().timestamp_millis().to_string());
         LAST_CLEAN_SYNC_AT_MS.store(Utc::now().timestamp_millis(), Ordering::Release);
-        emit_progress(app, &db_path, "complete", None, processed);
         Ok(())
     })();
 
-    IS_INDEXING.store(false, Ordering::Release);
     if let Err(ref e) = res {
         if let Ok(db_path) = default_db_path() {
             if let Ok(conn) = open_db(&db_path) {
@@ -437,6 +441,8 @@ pub fn run_sync_blocking(app: Option<&AppHandle>, rebuild: bool) -> Result<Profi
             *slot = Some(e.clone());
         }
     }
+    drop(reservation);
     res?;
-    get_index_status()
+    emit_progress(app, &db_path, "complete", None, processed);
+    Ok(())
 }

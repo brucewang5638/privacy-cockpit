@@ -1,3 +1,7 @@
+use std::{fs, path::Path};
+use super::{CODEX_ACCOUNT_MUTATION_LOCK, get_config_toml_path, try_acquire_profile_mutation_lease};
+use toml_edit::Document;
+
 const CODEX_SUBAGENT_MODEL_KEY: &str = "default_subagent_model";
 const CODEX_SUBAGENT_REASONING_EFFORT_KEY: &str = "default_subagent_reasoning_effort";
 

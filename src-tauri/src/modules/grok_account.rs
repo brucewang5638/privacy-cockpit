@@ -1581,13 +1581,6 @@ pub fn remove_account(account_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn remove_matching_default_auth(account: &GrokAccount) -> Result<(), String> {
-    let auth_path = default_grok_home()?.join(AUTH_FILE);
-    remove_matching_auth_scope(&auth_path, account, true)?;
-    remove_matching_auth_scope(&auth_path.with_extension("json.bak"), account, false)?;
-    Ok(())
-}
-
 fn auth_entry_matches_account(current: &Value, account: &GrokAccount) -> bool {
     let current_object = current.as_object();
     let same_token = current_object
@@ -1618,57 +1611,6 @@ fn auth_entry_matches_account(current: &Value, account: &GrokAccount) -> bool {
         .map(|value| value.eq_ignore_ascii_case(&account.email))
         .unwrap_or(false);
     same_email
-}
-
-fn remove_matching_auth_scope(
-    path: &Path,
-    account: &GrokAccount,
-    create_backup: bool,
-) -> Result<bool, String> {
-    if !path.exists() {
-        return Ok(false);
-    }
-    let _lock = acquire_secret_lock(path)?;
-    let content =
-        fs::read_to_string(path).map_err(|error| format!("读取 Grok 默认凭据失败: {}", error))?;
-    let mut registry: Map<String, Value> = serde_json::from_str::<Value>(&content)
-        .map_err(|error| format!("解析 Grok 默认凭据失败: {}", error))?
-        .as_object()
-        .cloned()
-        .ok_or_else(|| "Grok 默认凭据不是 registry 对象".to_string())?;
-    let matching_keys = registry
-        .iter()
-        .filter(|(key, current)| {
-            split_xai_auth_registry_key(key).is_some()
-                && auth_entry_matches_account(current, account)
-        })
-        .map(|(key, _)| key.clone())
-        .collect::<Vec<_>>();
-    if matching_keys.is_empty() {
-        return Ok(false);
-    }
-    for key in matching_keys {
-        registry.remove(&key);
-    }
-    if registry.is_empty() {
-        fs::remove_file(path).map_err(|error| format!("删除 Grok 默认凭据失败: {}", error))?;
-    } else {
-        let next = serde_json::to_string_pretty(&Value::Object(registry))
-            .map_err(|error| format!("序列化 Grok 默认凭据失败: {}", error))?;
-        if create_backup {
-            write_secret_atomic_locked(path, &next)?;
-        } else {
-            replace_secret_atomic_locked(path, &next)?;
-        }
-    }
-    Ok(true)
-}
-
-pub fn remove_accounts(account_ids: &[String]) -> Result<(), String> {
-    for account_id in account_ids {
-        remove_account(account_id)?;
-    }
-    Ok(())
 }
 
 pub fn update_tags(account_id: &str, tags: Vec<String>) -> Result<GrokAccountView, String> {
@@ -1835,17 +1777,6 @@ async fn task_usage_for(account: &GrokAccount) -> Result<Value, String> {
         return Err(format!("查询 Grok 任务配额返回 {}", status.as_u16()));
     }
     serde_json::from_str(&body).map_err(|error| format!("解析 Grok 任务配额失败: {}", error))
-}
-
-fn live_auth_path_for_account(account: &GrokAccount) -> Result<PathBuf, String> {
-    if config::get_user_config().grok_sync_official_auth_on_switch
-        && provider_current_state::get_current_account_id("grok")?.as_deref()
-            == Some(account.id.as_str())
-        && !account.is_api_key_auth()
-    {
-        return Ok(default_grok_home()?.join(AUTH_FILE));
-    }
-    Ok(managed_profile_dir(&account.id)?.join(AUTH_FILE))
 }
 
 /// access 仍可用的缓冲（秒）：未到 expires_at 且距过期大于该值时优先直接使用，不抢刷。
@@ -2129,11 +2060,6 @@ fn adopt_best_live_credentials(account: &mut GrokAccount) -> Result<bool, String
         ));
     }
     Ok(changed)
-}
-
-/// 兼容旧调用名：行为升级为多源同账号 best-adopt。
-fn adopt_live_tokens_from_account_home(account: &mut GrokAccount) -> Result<bool, String> {
-    adopt_best_live_credentials(account)
 }
 
 async fn refresh_credentials_for_injection(account: &mut GrokAccount) -> Result<(), String> {

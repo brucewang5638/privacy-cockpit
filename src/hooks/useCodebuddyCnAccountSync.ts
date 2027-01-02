@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { useCodebuddyCnAccountStore } from '../stores/useCodebuddyCnAccountStore';
+import { useCodebuddyCnAccountStore } from '../stores/accounts/useCodebuddyCnAccountStore';
 import { CURRENT_ACCOUNT_CHANGED_EVENT, type AccountSyncEventPayload } from '../utils/accountSyncEvents';
 import { subscribeTauriEvent } from '../utils/tauriEventListener';
 

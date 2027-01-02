@@ -24,8 +24,8 @@ import {
 import type { PlatformId } from '../types/platform';
 import { getPlatformLabel, renderPlatformIcon } from '../utils/platformMeta';
 import { isTauriRuntime } from '../services/privacyShieldService';
-import { useAgentTreeStore } from '../stores/useAgentTreeStore';
-import { useCapabilityMetaStore } from '../stores/useCapabilityMetaStore';
+import { useAgentTreeStore } from '../stores/shell/useAgentTreeStore';
+import { useCapabilityMetaStore } from '../stores/extensions/useCapabilityMetaStore';
 import { useExtensionCoverage } from '../services/extensionCoverageService';
 import { useSideNavEntries } from '../components/layout/useSideNavEntries';
 import { useInventory, type Save } from '../components/client-extensions/useInventory';

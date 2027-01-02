@@ -166,12 +166,6 @@ fn validate_tls(v: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Validate the resource envelope and host boundaries, preserving native engine
-/// parameters. Legacy intermediate formats remain explicitly decoded below.
-/// TLS exceptions declared by the node use the same capability validation.
-pub fn validate_outbound(v: &Value) -> Result<(), String> {
-    validate_outbound_capabilities(v)
-}
 fn validate_outbound_capabilities(v: &Value) -> Result<(), String> {
     if v["type"] == super::codex_proxy_subscription_parser::native::KIND {
         return super::codex_proxy_subscription_parser::native::valid_reference(v).then_some(()).ok_or_else(|| INVALID.into());
@@ -410,6 +404,7 @@ fn test_url(s: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn encode(
     source_id: &str,
     source_name: &str,

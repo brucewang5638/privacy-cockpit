@@ -69,6 +69,7 @@ impl NativeRegion {
         }
     }
 
+    #[cfg(any(test, not(windows)))]
     fn desktop_process_names(self) -> &'static [&'static str] {
         match self {
             Self::Global => GLOBAL_DESKTOP_PROCESS_NAMES,
@@ -321,6 +322,7 @@ fn encode(root: &Path, client: NativeClient, profile: &Value) -> Result<Vec<u8>,
     Ok(bytes)
 }
 
+#[cfg(any(test, not(windows)))]
 /// 全局客户端独占的名字（CN 版没有 `Qoder.exe`）。
 const GLOBAL_DESKTOP_PROCESS_NAMES: &[&str] =
     &["qoder.exe", "qoder", "qoder launcher.exe", "qoderlauncher.exe", "qoderlauncher"];
@@ -858,4 +860,12 @@ pub fn import_from_local(region: NativeRegion) -> Result<bool, String> {
 /// store, so a global account can never land in the CN index.
 pub fn prepare_cn_import(value: &mut Value) -> Result<(), String> {
     qoder_native_profile::prepare_import(value, NativeRegion::Cn.channel()?)
+}
+
+#[test]
+fn desktop_process_names_follow_the_selected_region() {
+    // 区域选择只决定匹配名单，测试不会枚举或结束本机进程。
+    assert!(NativeRegion::Global.desktop_process_names().contains(&"qoder.exe"));
+    assert!(!NativeRegion::Cn.desktop_process_names().contains(&"qoder.exe"));
+    assert_eq!(NativeRegion::Cn.desktop_process_names(), CN_DESKTOP_PROCESS_NAMES);
 }

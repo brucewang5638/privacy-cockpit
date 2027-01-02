@@ -438,6 +438,32 @@ pub fn load_account(account_id: &str) -> Option<TraeAccount> {
 }
 
 include!("trae_account_identity.rs");
+use crate::modules::account_query_identity::{BackfillCursor, BackfillStatus, IdentitySummary};
+
+pub(crate) fn schedule_identity_maintenance() {
+    if cfg!(test) {
+        return;
+    }
+    let Ok(store) = index_store() else {
+        return;
+    };
+    let mut backfill = BackfillCursor::default();
+    crate::modules::schedule_identity_job(
+        format!("trae-identity:{}", store.legacy_path().display()),
+        move || {
+            let status = backfill.step(
+                &store,
+                &TRAE_ACCOUNT_INDEX_LOCK,
+                resolve_account_file_path,
+                |id| load_account(id).map(|a| a.summary()),
+            )?;
+            Ok(matches!(
+                status,
+                BackfillStatus::Inactive | BackfillStatus::Done { .. }
+            ))
+        },
+    );
+}
 
 fn save_account_file(account: &TraeAccount) -> Result<(), String> {
     let path = resolve_account_file_path(account.id.as_str())?;
@@ -1280,6 +1306,7 @@ pub fn upsert_account(payload: TraeImportPayload) -> Result<TraeAccount, String>
     let created_at = existing.as_ref().map(|item| item.created_at).unwrap_or(now);
 
     let mut account = existing.unwrap_or(TraeAccount {
+        last_switched_at: None,
         id: account_id.clone(),
         email: normalize_email_from_payload(&payload),
         user_id: normalized_user_id,

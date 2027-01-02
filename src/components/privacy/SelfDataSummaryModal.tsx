@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { ArrowRight, Database, Eye, ShieldCheck, X } from 'lucide-react';
-import { useSelfPrivacyStore } from '../../stores/useSelfPrivacyStore';
+import { useSelfPrivacyStore } from '../../stores/privacy/useSelfPrivacyStore';
 import type { BackupRetentionSummary } from '../../services/privacyShieldService';
 
 interface SelfDataSummaryModalProps {

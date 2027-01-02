@@ -1,14 +1,14 @@
-use std::io::{Error, ErrorKind};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[cfg(target_os = "windows")]
+use cockpit_core::modules::app_lifecycle::cancel_system_shutdown;
+pub use cockpit_core::modules::app_lifecycle::{acquire_process_spawn_guard, is_shutdown_started};
 
 const EXIT_FLOW_IDLE: u8 = 0;
 const EXIT_FLOW_DRAINING: u8 = 1;
 const EXIT_FLOW_READY: u8 = 2;
 
-static SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
 static EXIT_FLOW_STATE: AtomicU8 = AtomicU8::new(EXIT_FLOW_IDLE);
-static PROCESS_SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitRequestDecision {
@@ -19,44 +19,8 @@ pub enum ExitRequestDecision {
     ProceedExitAlreadyCleaned,
 }
 
-pub struct ProcessSpawnGuard {
-    _guard: MutexGuard<'static, ()>,
-}
-
-fn lock_process_spawn() -> MutexGuard<'static, ()> {
-    PROCESS_SPAWN_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-pub fn is_shutdown_started() -> bool {
-    SHUTDOWN_STARTED.load(Ordering::SeqCst)
-}
-
 pub fn begin_shutdown() -> bool {
-    let _spawn_guard = lock_process_spawn();
-    let first = !SHUTDOWN_STARTED.swap(true, Ordering::SeqCst);
-    if first {
-        crate::modules::ssh_server::close_api_service_tunnels();
-    }
-    first
-}
-
-#[cfg(target_os = "windows")]
-fn cancel_system_shutdown() {
-    let _spawn_guard = lock_process_spawn();
-    SHUTDOWN_STARTED.store(false, Ordering::SeqCst);
-}
-
-pub fn acquire_process_spawn_guard(program: &str) -> std::io::Result<ProcessSpawnGuard> {
-    let guard = lock_process_spawn();
-    if !process_spawn_allowed(is_shutdown_started()) {
-        return Err(Error::new(
-            ErrorKind::Interrupted,
-            format!("系统正在关闭，已取消启动 {}", program),
-        ));
-    }
-    Ok(ProcessSpawnGuard { _guard: guard })
+    cockpit_core::modules::app_lifecycle::begin_shutdown(crate::modules::ssh_server::close_api_service_tunnels)
 }
 
 #[cfg(target_os = "windows")]
@@ -260,10 +224,6 @@ pub fn mark_exit_drain_complete() {
         Ordering::SeqCst,
         Ordering::SeqCst,
     );
-}
-
-fn process_spawn_allowed(shutdown_started: bool) -> bool {
-    !shutdown_started
 }
 
 #[cfg(test)]

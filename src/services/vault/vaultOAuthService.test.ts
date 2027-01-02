@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { loadHookModule } from '../../../tests/helpers/reactHookHarness';
 
-function createOAuthServiceHarness(tauri = true) {
+function createOAuthServiceHarness(tauri = true, codeLoggedIn = true) {
   const calls: string[] = [];
   const openedUrls: string[] = [];
   const storage = new Map<string, string>();
@@ -64,6 +64,9 @@ function createOAuthServiceHarness(tauri = true) {
       },
     },
     '../claudeService': {
+      openClaudeCliLogin: async () => { calls.push('code:open'); },
+      getClaudeCliLoginStatus: async () => { calls.push('code:status'); return codeLoggedIn; },
+      importClaudeCliFromLocal: async () => { calls.push('code:import'); return { id: 'code', email: 'code@example.test' }; },
       claudeDesktopLoginStart: async () => {
         calls.push('claude:start');
         return { loginId: 'cl-1', userDataDir: '/tmp/claude', expiresIn: 1800, intervalSeconds: 2 };
@@ -181,23 +184,28 @@ test('codex, antigravity, claude_manager, and github-copilot run full OAuth life
   assert.ok(calls.includes('gh:cancel:gh-1'));
 });
 
+function loadDiscoveryStep() {
+  return loadHookModule(new URL('../../components/vault/VaultDiscoveryStep.tsx', import.meta.url), {
+    './VaultCandidateList': loadCandidateList(),
+  }).exports;
+}
+
+function loadCandidateList() {
+  // 只替换图标资源和翻译，保留真实候选列表组件。
+  return loadHookModule(new URL('../../components/vault/VaultCandidateList.tsx', import.meta.url), {
+    'react-i18next': { useTranslation: () => ({ t: (k: string) => k }) },
+    '../../utils/platformMeta': {
+      getPlatformLabel: (id: string) => id,
+      renderPlatformIcon: () => null,
+    },
+  }).exports;
+}
+
 test('AccountMigrationModal renders always-visible fallback bar outside scroll area with OAuth first and no API Key entry', () => {
   const { exports } = loadHookModule(
     new URL('../../components/vault/AccountMigrationModal.tsx', import.meta.url),
     {
-      'react-i18next': { useTranslation: () => ({ t: (k: string) => k }) },
-      '../../utils/platformMeta': {
-        getPlatformLabel: (id: string) => id,
-        renderPlatformIcon: () => null,
-      },
-      './vaultMigrationService': {
-        importAgyToolsSource: async () => ({ items: [] }),
-        importCcSwitchSource: async () => ({ items: [] }),
-        importCodebuddyExtension: async () => '',
-        previewCcSwitchSource: async () => ({ providers: [], accounts: [], warnings: [], sourceLabel: '' }),
-        scanExtractableAccounts: async () => ({ items: [], detectedSources: [], warnings: [] }),
-      },
-      './vaultOAuthService': createOAuthServiceHarness(true).svc,
+      './VaultDiscoveryStep': loadDiscoveryStep(),
     },
   );
 
@@ -213,7 +221,6 @@ test('AccountMigrationModal renders always-visible fallback bar outside scroll a
       onClose: () => {},
       onImportLocal: async () => '',
       onImportJson: async () => 0,
-      onAddApiKey: async () => {},
       onAfterImport: async () => {},
     }),
   );
@@ -254,19 +261,7 @@ test('AccountMigrationModal opens directly in targeted OAuth view when reauthTar
   const { exports } = loadHookModule(
     new URL('../../components/vault/AccountMigrationModal.tsx', import.meta.url),
     {
-      'react-i18next': { useTranslation: () => ({ t: (k: string) => k }) },
-      '../../utils/platformMeta': {
-        getPlatformLabel: (id: string) => id,
-        renderPlatformIcon: () => null,
-      },
-      './vaultMigrationService': {
-        importAgyToolsSource: async () => ({ items: [] }),
-        importCcSwitchSource: async () => ({ items: [] }),
-        importCodebuddyExtension: async () => '',
-        previewCcSwitchSource: async () => ({ providers: [], accounts: [], warnings: [], sourceLabel: '' }),
-        scanExtractableAccounts: async () => ({ items: [], detectedSources: [], warnings: [] }),
-      },
-      './vaultOAuthService': createOAuthServiceHarness(true).svc,
+      './VaultDiscoveryStep': loadDiscoveryStep(),
     },
   );
 
@@ -317,4 +312,26 @@ test('global OAuth browser mode defaults to default_browser and dispatches all t
   await svc.openVaultOAuthUrl('https://accounts.google.example/auth', undefined, { platformId: 'antigravity' });
   assert.ok(calls.includes('codex:incognitoWindow:https://auth.openai.example/login'));
   assert.ok(calls.includes('invoke:oauth_open_incognito_window:https://accounts.google.example/auth'));
+});
+
+test('Claude Code 仅在手动确认且官方 CLI 已登录后导入，取消不操作 Desktop', async () => {
+  const { svc, calls } = createOAuthServiceHarness();
+  const session = await svc.startVaultOAuthSession('claude_manager', { claudeClient: 'claude_code' });
+  assert.deepEqual(calls, ['code:open']);
+  assert.equal(session.completionMode, 'manual_confirm');
+  assert.equal((await svc.completeVaultOAuthSession(session)).label, 'code@example.test');
+  await svc.cancelVaultOAuthSession(session);
+  assert.deepEqual(calls, ['code:open', 'code:status', 'code:import']);
+  const pending = createOAuthServiceHarness(true, false);
+  const waiting = await pending.svc.startVaultOAuthSession('claude_manager', { claudeClient: 'claude_code' });
+  await assert.rejects(pending.svc.completeVaultOAuthSession(waiting), /Claude Code/);
+  assert.deepEqual(pending.calls, ['code:open', 'code:status']);
+});
+
+test('Claude 重新授权选错账号时不报告原账号已恢复', async () => {
+  const { svc } = createOAuthServiceHarness();
+  const session = await svc.startVaultOAuthSession('claude_manager', {
+    claudeClient: 'claude_code', accountId: 'different',
+  });
+  await assert.rejects(svc.completeVaultOAuthSession(session), /目标账号/);
 });

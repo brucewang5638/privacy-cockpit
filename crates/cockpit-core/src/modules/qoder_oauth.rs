@@ -22,6 +22,22 @@ const REAUTH_REQUIRED: &str = "QODER_REAUTH_REQUIRED";
 const OPENAPI_UNAVAILABLE: &str = "QODER_SESSION_ENDPOINT_UNAVAILABLE";
 const UNAUTHORIZED: &str = "QODER_OPENAPI_UNAUTHORIZED";
 const RENEWAL_WINDOW_MS: i64 = 3 * 24 * 60 * 60 * 1000;
+type LaunchPathResolver = fn() -> Result<PathBuf, String>;
+static LAUNCH_PATH_RESOLVER: OnceLock<LaunchPathResolver> = OnceLock::new();
+
+/// 桌面端可指定 Qoder 安装路径，独立运行的 CLI 继续使用系统探测。
+pub fn set_launch_path_resolver(resolver: LaunchPathResolver) {
+    let _ = LAUNCH_PATH_RESOLVER.set(resolver);
+}
+
+fn resolve_launch_path() -> Result<PathBuf, String> {
+    let resolve = LAUNCH_PATH_RESOLVER
+        .get()
+        .copied()
+        .unwrap_or(crate::modules::process::resolve_qoder_launch_path);
+    resolve()
+}
+
 type RefreshLock = tokio::sync::Mutex<()>;
 static REFRESH_LOCKS: LazyLock<Mutex<HashMap<String, Weak<RefreshLock>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -189,7 +205,7 @@ fn build_cli_device_login_url(
 }
 
 fn installed_ide_redirect_uri() -> &'static str {
-    let Some(executable) = crate::modules::process::resolve_qoder_launch_path().ok() else {
+    let Some(executable) = resolve_launch_path().ok() else {
         return QODER_IDE_REDIRECT_URI;
     };
     let legacy = build_qoder_product_file_candidates(&executable)
@@ -377,7 +393,7 @@ fn read_version_from_json_file(path: &Path) -> Option<String> {
 }
 
 fn detect_qoder_product_version() -> Option<String> {
-    let executable = crate::modules::process::resolve_qoder_launch_path().ok()?;
+    let executable = resolve_launch_path().ok()?;
     build_qoder_product_file_candidates(&executable)
         .iter()
         .find_map(|path| read_version_from_json_file(path))
@@ -776,7 +792,7 @@ fn get_string_at_path(root: &Value, path: &[&str]) -> Option<String> {
     value_to_string(current)
 }
 
-pub(crate) fn access_token_from_info(user_info: Option<&Value>) -> Option<String> {
+pub fn access_token_from_info(user_info: Option<&Value>) -> Option<String> {
     let user_info = user_info?;
     let candidate_paths: &[&[&str]] = &[
         &["token"],
@@ -908,7 +924,7 @@ fn refresh_lock(account_id: &str) -> Result<Arc<RefreshLock>, String> {
     Ok(lock)
 }
 
-pub(crate) fn token_expiry(info: Option<&Value>, key: &str) -> Option<i64> {
+pub fn token_expiry(info: Option<&Value>, key: &str) -> Option<i64> {
     let value = info?.get(key)?;
     let raw = value_to_string(value)?;
     parse_expire_timestamp_ms(Some(&raw))?.parse().ok()
@@ -947,7 +963,7 @@ fn session_endpoint(account: &QoderAccount) -> Result<String, String> {
             if !qoder_account::local_session_matches(&root, account)? {
                 return Err(OPENAPI_UNAVAILABLE.into());
             }
-            let executable = crate::modules::process::resolve_qoder_launch_path()?;
+            let executable = resolve_launch_path()?;
             let flags = build_qoder_product_file_candidates(&executable)
                 .into_iter()
                 .filter_map(|path| fs::read(path.with_file_name("featureFlags.json")).ok())
@@ -1161,7 +1177,7 @@ async fn account_endpoint(account: &QoderAccount) -> Result<String, String> {
         .map_err(|_| "QODER_ACCOUNT_BUSY")?
 }
 
-pub(crate) async fn prepare_account_for_switch(account_id: &str) -> Result<(), String> {
+pub async fn prepare_account_for_switch(account_id: &str) -> Result<(), String> {
     let target = load_refresh_target(account_id).await?;
     ide_source(&target)?;
     prepare_target_for_switch(target, None).await
@@ -1169,11 +1185,11 @@ pub(crate) async fn prepare_account_for_switch(account_id: &str) -> Result<(), S
 
 /// Same preparation for the public CN client, which writes credentials into its
 /// own store instead of the IDE database.
-pub(crate) async fn prepare_cn_account_for_switch(account_id: &str) -> Result<(), String> {
+pub async fn prepare_cn_account_for_switch(account_id: &str) -> Result<(), String> {
     prepare_account_for_client(account_id, CredentialSource::PublicCn).await
 }
 
-pub(crate) async fn prepare_account_for_client(
+pub async fn prepare_account_for_client(
     account_id: &str,
     source: CredentialSource,
 ) -> Result<(), String> {
@@ -1283,7 +1299,7 @@ pub async fn refresh_account_from_openapi(account_id: &str) -> Result<QoderAccou
     refresh_account_for_source(account_id, None).await
 }
 
-pub(crate) async fn refresh_account_for_source(
+pub async fn refresh_account_for_source(
     account_id: &str,
     source: Option<CredentialSource>,
 ) -> Result<QoderAccount, String> {

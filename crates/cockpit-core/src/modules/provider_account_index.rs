@@ -10,7 +10,7 @@ use std::{
 };
 
 #[derive(Debug)]
-pub(crate) struct Revision(AtomicU64);
+pub struct Revision(AtomicU64);
 
 impl Default for Revision {
     fn default() -> Self {
@@ -25,33 +25,33 @@ impl Clone for Revision {
 }
 
 impl Revision {
-    pub(crate) fn get(&self) -> Option<u64> {
+    pub fn get(&self) -> Option<u64> {
         let value = self.0.load(Ordering::Relaxed);
         (value != u64::MAX).then_some(value)
     }
 
-    pub(crate) fn set(&self, revision: Option<u64>) {
+    pub fn set(&self, revision: Option<u64>) {
         self.0
             .store(revision.unwrap_or(u64::MAX), Ordering::Relaxed);
     }
 }
 
-pub(crate) fn store<T: IndexDocument>(path: &Path) -> Result<IndexStore<T>, String> {
+pub fn store<T: IndexDocument>(path: &Path) -> Result<IndexStore<T>, String> {
     let root = path.parent().ok_or("无法获取账号索引目录")?;
     Ok(IndexStore::new(root.to_path_buf()).with_legacy_path(path))
 }
 
-pub(crate) fn storage_path<T: IndexDocument>(path: &Path) -> Result<PathBuf, String> {
+pub fn storage_path<T: IndexDocument>(path: &Path) -> Result<PathBuf, String> {
     store::<T>(path)?.active_path()
 }
 
-pub(crate) fn save<T: IndexDocument>(path: &Path, index: &T) -> Result<(), String> {
+pub fn save<T: IndexDocument>(path: &Path, index: &T) -> Result<(), String> {
     store(path)?.replace(index)
 }
 
 /// Missing or unreadable details are not deletions. Only a complete read can
 /// be used to merge duplicates or replace the saved summaries.
-pub(crate) fn load_indexed_details<'a, T>(
+pub fn load_indexed_details<'a, T>(
     ids: impl Iterator<Item = &'a str>,
     mut load: impl FnMut(&str) -> Option<T>,
 ) -> (Vec<T>, bool) {
@@ -78,7 +78,7 @@ fn partial_account_read_retains_index_until_details_recover() {
     assert_eq!(read(&[]), (vec!["a".to_owned(), "b".to_owned()], true));
 }
 
-pub(crate) fn load<T: IndexDocument>(
+pub fn load<T: IndexDocument>(
     path: &Path,
     schedule: impl FnOnce(IndexStore<T>),
 ) -> Result<IndexRead<T>, String> {
@@ -90,7 +90,7 @@ pub(crate) fn load<T: IndexDocument>(
     Ok(index)
 }
 
-pub(crate) fn checked<T: IndexDocument + Default>(
+pub fn checked<T: IndexDocument + Default>(
     path: &Path,
     schedule: impl FnOnce(IndexStore<T>),
     repair: impl Fn(&str) -> Option<T>,
@@ -115,7 +115,7 @@ pub(crate) fn checked<T: IndexDocument + Default>(
     }
 }
 
-pub(crate) fn to_summary(row: &impl Serialize) -> Result<StoredSummary, String> {
+pub fn to_summary(row: &impl Serialize) -> Result<StoredSummary, String> {
     let value = serde_json::to_value(row).map_err(|error| error.to_string())?;
     let text = |key: &str| value[key].as_str().map(str::to_owned);
     let time = |key: &str| value[key].as_i64().unwrap_or_default();
@@ -146,7 +146,7 @@ pub(crate) fn to_summary(row: &impl Serialize) -> Result<StoredSummary, String> 
     })
 }
 
-pub(crate) fn from_rows<T: serde::de::DeserializeOwned>(
+pub fn from_rows<T: serde::de::DeserializeOwned>(
     rows: Vec<StoredSummary>,
 ) -> Vec<T> {
     rows.into_iter()
@@ -171,43 +171,45 @@ pub(crate) fn from_rows<T: serde::de::DeserializeOwned>(
         .collect()
 }
 
+// 桌面端专属账号也使用同一套索引协议，宏内部路径始终指向定义库。
+#[macro_export]
 macro_rules! provider_index {
     ($index:ty, $summary:ty, $name:literal, $import_empty:expr, $default_version:expr $(, $current:ident)? $(; $metadata:ident)?) => {
-        impl crate::modules::antigravity_account_index_store::IndexDocument for $index {
+        impl $crate::modules::antigravity_account_index_store::IndexDocument for $index {
             const LEGACY_FILE: &'static str = concat!($name, "_accounts.json");
             const DATABASE: &'static str = concat!($name, "_accounts.sqlite");
             const KEY: &'static str = concat!($name, "-account-index");
             const CHECK_REVISION: bool = true;
             const IMPORT_EMPTY: bool = $import_empty;
-            const RECOVER_DETAILS: bool = crate::modules::provider_account_index::provider_index!(@recover $($metadata)?);
+            const RECOVER_DETAILS: bool = $crate::modules::provider_account_index::provider_index!(@recover $($metadata)?);
             const DEFAULT_LEGACY_VERSION: Option<&'static str> = $default_version;
 
             fn from_storage(
-                state: crate::modules::antigravity_account_index_store::State,
-                rows: Vec<crate::modules::antigravity_account_index_store::StoredSummary>,
+                state: $crate::modules::antigravity_account_index_store::State,
+                rows: Vec<$crate::modules::antigravity_account_index_store::StoredSummary>,
             ) -> Result<Self, String> {
                 let mut index = Self::default();
                 index.version = state.version.ok_or("账号索引缺少版本")?;
-                index.accounts = crate::modules::provider_account_index::from_rows(rows);
+                index.accounts = $crate::modules::provider_account_index::from_rows(rows);
                 $(index.$current = state.current_id;)?
-                $(crate::modules::provider_account_index::provider_index!(@decode index, state, $metadata);)?
+                $($crate::modules::provider_account_index::provider_index!(@decode index, state, $metadata);)?
                 index.storage_revision.set(state.revision);
                 Ok(index)
             }
 
-            fn storage_state(&self) -> crate::modules::antigravity_account_index_store::State {
-                let state = crate::modules::antigravity_account_index_store::State::for_document(
+            fn storage_state(&self) -> $crate::modules::antigravity_account_index_store::State {
+                let state = $crate::modules::antigravity_account_index_store::State::for_document(
                     self.version.clone(),
-                    crate::modules::provider_account_index::provider_index!(@current self $(, $current)?),
+                    $crate::modules::provider_account_index::provider_index!(@current self $(, $current)?),
                     0,
                     self.storage_revision.get(),
                 );
-                crate::modules::provider_account_index::provider_index!(@encode state, self $(, $metadata)?)
+                $crate::modules::provider_account_index::provider_index!(@encode state, self $(, $metadata)?)
 
             }
 
-            fn storage_rows(&self) -> impl Iterator<Item = Result<crate::modules::antigravity_account_index_store::StoredSummary, String>> {
-                self.accounts.iter().map(crate::modules::provider_account_index::to_summary)
+            fn storage_rows(&self) -> impl Iterator<Item = Result<$crate::modules::antigravity_account_index_store::StoredSummary, String>> {
+                self.accounts.iter().map($crate::modules::provider_account_index::to_summary)
             }
 
             fn mark_legacy(&mut self) {
@@ -219,9 +221,9 @@ macro_rules! provider_index {
             }
 
             fn read_legacy_summary(
-                input: &mut crate::modules::legacy_json_input::Input,
-            ) -> Result<crate::modules::antigravity_account_index_store::StoredSummary, crate::modules::legacy_json_input::ReadError> {
-                crate::modules::provider_account_index::read_summary::<$summary>(input)
+                input: &mut $crate::modules::legacy_json_input::Input,
+            ) -> Result<$crate::modules::antigravity_account_index_store::StoredSummary, $crate::modules::legacy_json_input::ReadError> {
+                $crate::modules::provider_account_index::read_summary::<$summary>(input)
             }
         }
     };
@@ -247,7 +249,7 @@ macro_rules! provider_index {
 
 }
 
-pub(crate) fn read_summary<T: serde::de::DeserializeOwned + Serialize>(
+pub fn read_summary<T: serde::de::DeserializeOwned + Serialize>(
     input: &mut Input,
 ) -> Result<StoredSummary, ReadError> {
     let row = input.value::<T>()?;
@@ -312,7 +314,7 @@ provider_index!(
     recovery
 );
 
-pub(crate) use provider_index;
+pub use crate::provider_index;
 
 provider_index!(crate::models::kiro::KiroAccountIndex, crate::models::kiro::KiroAccountSummary, "kiro", false, None; identity);
 

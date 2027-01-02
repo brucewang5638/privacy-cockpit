@@ -47,20 +47,6 @@ function findExecutable(releaseDir, explicitPath) {
   return path.resolve(executable);
 }
 
-function listFilesRecursive(rootDir) {
-  const result = [];
-  const entries = fs.readdirSync(rootDir, { withFileTypes: true });
-  for (const entry of entries) {
-    const fullPath = path.join(rootDir, entry.name);
-    if (entry.isDirectory()) {
-      result.push(...listFilesRecursive(fullPath));
-    } else if (entry.isFile()) {
-      result.push(fullPath);
-    }
-  }
-  return result;
-}
-
 function loadDeclaredBundleResources(repoRoot) {
   const tauriConfPath = path.join(repoRoot, 'src-tauri', 'tauri.conf.json');
   const tauriConfDir = path.dirname(tauriConfPath);
@@ -84,69 +70,29 @@ function collectPortableFiles({ releaseDir, executablePath }) {
   }
   files.push({ sourcePath: cli, archivePath: 'cockpit-cli-bundled.exe' });
 
-  const seenArchivePaths = new Set(files.map((f) => f.archivePath));
-  const addFile = (sourcePath, archivePath) => {
-    const normalized = String(archivePath).replaceAll('\\', '/').replace(/^\.\//, '');
-    if (!normalized || seenArchivePaths.has(normalized)) return;
-    seenArchivePaths.add(normalized);
-    files.push({ sourcePath, archivePath: normalized });
-  };
-
-  // On Windows, Tauri v2 places declared `bundle.resources` directly beside the
-  // executable (matching `app.path().resource_dir()`). Prefer emitted files in
-  // `releaseDir/<dstRel>`, then `releaseDir/resources/<dstRel>`, then the repo source.
-  const repoRoot = path.resolve(__dirname, '..', '..');
-  const declaredResources = loadDeclaredBundleResources(repoRoot);
-  const declaredDstSet = new Set(declaredResources.map((r) => r.dstRel));
-
-  for (const res of declaredResources) {
-    const emittedAtRoot = path.join(releaseDir, res.dstRel);
-    const emittedUnderResources = path.join(releaseDir, 'resources', res.dstRel);
-    const sourcePath = [emittedAtRoot, emittedUnderResources, res.srcPath].find(
-      (candidate) => fs.statSync(candidate, { throwIfNoEntry: false })?.isFile(),
-    );
-    if (!sourcePath) {
-      throw new Error(`Required portable bundle resource missing: ${res.dstRel}`);
+  // 增量构建目录可能残留旧脚本、调试配置和已下线的程序。只按本次源码声明收集资源。
+  const resources = loadDeclaredBundleResources(path.resolve(__dirname, '../..'));
+  const seen = new Set([...files.map(file => file.archivePath.toLowerCase()),
+    'cockpit-portable', 'readme.txt', 'webview2loader.dll']);
+  for (const { srcPath, dstRel } of resources) {
+    const key = dstRel.toLowerCase();
+    if (seen.has(key) || dstRel.includes(':') || dstRel.split('/').some(p => !p || p === '.' || p === '..')) {
+      throw new Error(`Invalid or duplicate portable path: ${dstRel}`);
     }
-    addFile(sourcePath, res.dstRel);
-  }
-
-  // Also include any extra emitted resource subdirectories beside the executable
-  // (scripts, native-menu-icons, licenses) and any non-duplicate sidecar files under
-  // `releaseDir/resources/`.
-  for (const rootSubdir of ['scripts', 'native-menu-icons', 'licenses']) {
-    const subdirPath = path.join(releaseDir, rootSubdir);
-    if (fs.existsSync(subdirPath) && fs.statSync(subdirPath).isDirectory()) {
-      for (const sourcePath of listFilesRecursive(subdirPath)) {
-        const rel = path.relative(releaseDir, sourcePath).replaceAll(path.sep, '/');
-        addFile(sourcePath, rel);
-      }
+    if (!fs.statSync(srcPath, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error('Required portable bundle resource missing: ' + dstRel);
     }
+    seen.add(key);
+    files.push({ sourcePath: srcPath, archivePath: dstRel });
   }
-
-  const resourcesDir = path.join(releaseDir, 'resources');
-  if (fs.existsSync(resourcesDir) && fs.statSync(resourcesDir).isDirectory()) {
-    for (const sourcePath of listFilesRecursive(resourcesDir)) {
-      const innerRel = path.relative(resourcesDir, sourcePath).replaceAll(path.sep, '/');
-      if (declaredDstSet.has(innerRel)) {
-        // Already placed at root-relative path matching Tauri Windows resource_dir().
-        continue;
-      }
-      addFile(sourcePath, path.posix.join('resources', innerRel));
-    }
-  }
-
-  // Fail closed if Claude Desktop auth helper is missing from the root-relative path.
-  if (!seenArchivePaths.has('scripts/claude-desktop-auth-helper.cjs')) {
+  if (!resources.some(r => r.dstRel === 'scripts/claude-desktop-auth-helper.cjs')) {
     throw new Error('Required portable resource missing: scripts/claude-desktop-auth-helper.cjs');
   }
 
-  // Some Windows toolchains emit a loader/runtime DLL beside the executable.
-  // Include those DLLs when present, without copying unrelated build outputs.
-  for (const entry of fs.readdirSync(path.dirname(executablePath), { withFileTypes: true })) {
-    if (entry.isFile() && entry.name.toLowerCase().endsWith('.dll')) {
-      addFile(path.join(path.dirname(executablePath), entry.name), entry.name);
-    }
+  // 仅部分工具链生成独立 WebView2 加载器，其他动态库须显式声明。
+  const loader = path.join(path.dirname(executablePath), 'WebView2Loader.dll');
+  if (fs.lstatSync(loader, { throwIfNoEntry: false })?.isFile()) {
+    files.push({ sourcePath: loader, archivePath: 'WebView2Loader.dll' });
   }
 
   return files.sort((left, right) => left.archivePath.localeCompare(right.archivePath));

@@ -1,0 +1,16 @@
+dialog.ss-transfer {
+  margin: auto;
+  padding: 0;
+  width: min(510px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  font-size: var(--dt-text-sm);
+}
+dialog.ss-transfer:not([open]) { display: none; }
+.ss-transfer::backdrop { background: var(--dt-backdrop); }
+.ss-transfer .dt-modal-body > * { flex-shrink: 0; }
+.ss-transfer label { display: grid; gap: 4px; }
+.ss-transfer .dt-input { width: 100%; }
+.ss-transfer p { margin: 0; }
+.ss-transfer ul { max-height: 126px; margin-block: 4px; overflow: auto; padding-inline-start: 20px; }

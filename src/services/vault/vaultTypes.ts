@@ -1,3 +1,4 @@
+import type { ClaudeClient } from '../../types/claude';
 import type { PlatformId } from '../../types/platform';
 
 export type QuotaTone = 'ok' | 'warn' | 'err' | 'neutral';
@@ -250,6 +251,7 @@ export interface VaultPlatformCapabilities {
  * Preserves ALL raw business metrics with zero truncation.
  */
 export interface UnifiedVaultAccount {
+  claudeClient?: ClaudeClient;
   id: string;
   platformId: PlatformId;
   label: string;

@@ -15,8 +15,7 @@ test('startup and manual checks share portable detection and recover from a fail
     linux_install_kind: 'unknown', linux_managed_install_supported: false,
   };
   const hook = loadHookModule(new URL('./useUpdaterRuntime.ts', import.meta.url), {
-    '@tauri-apps/api/core': { invoke(name: string) {
-      assert.equal(name, 'get_update_runtime_info');
+    '../services/updateService': { getUpdateRuntimeInfo() {
       return ++calls === 1 ? probe.promise : Promise.resolve(runtime);
     } },
     '@tauri-apps/plugin-updater': { check({ target }: { target: string }) { targets.push(target); } },

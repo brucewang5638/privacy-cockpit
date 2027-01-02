@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { useGlobalModalStore, type GlobalModalOptions } from '../stores/useGlobalModalStore';
+import { useGlobalModalStore, type GlobalModalOptions } from '../stores/shell/useGlobalModalStore';
 
 export function useGlobalModal() {
   const openModal = useGlobalModalStore((state) => state.openModal);

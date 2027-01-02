@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useSshServerStore } from '../../stores/useSshServerStore';
+import { useSshServerStore } from '../../stores/shell/useSshServerStore';
 import { restartableUpload, sshRefreshMessageKey, sshSyncClass, sshSyncSucceeded } from '../../utils/sshSyncStatus';
 import type {
   SshAuthConfig,

@@ -17,7 +17,7 @@ const BATCH_TIME: Duration = Duration::from_millis(25);
 type Decode = fn(&str) -> Result<CursorAccount, String>;
 type NormalizeId = fn(&str) -> Result<String, String>;
 
-pub(crate) struct CursorRecovery {
+pub struct CursorRecovery {
     store: IndexStore<CursorAccountIndex>,
     directory: PathBuf,
     decode: Decode,
@@ -33,7 +33,7 @@ pub(crate) struct CursorRecovery {
 }
 
 impl CursorRecovery {
-    pub(crate) fn new(
+    pub fn new(
         store: IndexStore<CursorAccountIndex>,
         directory: PathBuf,
         decode: Decode,
@@ -56,15 +56,15 @@ impl CursorRecovery {
         }
     }
 
-    pub(crate) fn migration_key(&self) -> String {
+    pub fn migration_key(&self) -> String {
         self.store.migration_key()
     }
 
-    pub(crate) fn take_refresh_needed(&mut self) -> bool {
+    pub fn take_refresh_needed(&mut self) -> bool {
         std::mem::take(&mut self.refresh_needed)
     }
 
-    pub(crate) fn run_batch(&mut self) -> Result<bool, String> {
+    pub fn run_batch(&mut self) -> Result<bool, String> {
         if !self.index_ready {
             if self.store.detail_recovery_complete()? {
                 return Ok(true);
@@ -208,7 +208,7 @@ impl CursorRecovery {
     }
 }
 
-pub(crate) fn directory_has_entries(path: &Path) -> Result<bool, String> {
+pub fn directory_has_entries(path: &Path) -> Result<bool, String> {
     match fs::read_dir(path) {
         Ok(mut entries) => entries
             .next()
@@ -220,7 +220,7 @@ pub(crate) fn directory_has_entries(path: &Path) -> Result<bool, String> {
     }
 }
 
-pub(crate) fn detail_backup(path: &Path) -> Option<PathBuf> {
+pub fn detail_backup(path: &Path) -> Option<PathBuf> {
     if !path.extension()?.to_str()?.eq_ignore_ascii_case("json") {
         return None;
     }

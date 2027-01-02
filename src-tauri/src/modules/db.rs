@@ -33,19 +33,6 @@ pub fn is_unusable_sqlite_database_message(message: &str) -> bool {
         || lowered.contains("database disk image is malformed")
 }
 
-/// 注入 Token 到指定数据库路径
-pub fn inject_token_to_path(
-    db_path: &Path,
-    access_token: &str,
-    refresh_token: &str,
-    expiry: i64,
-) -> Result<String, String> {
-    write_auth_transaction(db_path, |conn| {
-        inject_unified_oauth_token(conn, access_token, refresh_token, expiry, None, None, None)?;
-        write_enterprise_and_onboarding(conn, None)
-    })
-}
-
 /// 推导账号的 is_gcp_tos 属性（优先使用 token 中的显式字段，若缺失则通过配额层级返回的 is_gcp_tos 判定）
 pub fn resolve_account_is_gcp_tos(account: &Account) -> Option<bool> {
     if let Some(is_gcp_tos) = account.token.is_gcp_tos {
@@ -149,17 +136,6 @@ fn write_account_auth(
         inject_user_status(conn, email, preserve_unknown_user_status)?;
     }
     write_enterprise_and_onboarding(conn, resolve_account_project_id(account).as_deref())
-}
-
-/// 注入 Token 到 antigravityUnifiedStateSync.oauthToken
-pub fn inject_unified_oauth_token_to_path(
-    db_path: &Path,
-    access_token: &str,
-    refresh_token: &str,
-    expiry: i64,
-) -> Result<(), String> {
-    let conn = Connection::open(db_path).map_err(|e| format!("打开数据库失败: {}", e))?;
-    inject_unified_oauth_token(&conn, access_token, refresh_token, expiry, None, None, None)
 }
 
 fn write_auth_transaction(
@@ -365,21 +341,6 @@ fn clear_enterprise_project_preference(conn: &Connection) -> Result<(), String> 
         ["antigravityUnifiedStateSync.enterprisePreferences"],
     )
     .map_err(|e| format!("清理 Enterprise Preference 失败: {}", e))?;
-    Ok(())
-}
-
-/// 写入 serviceMachineId 到数据库
-pub fn write_service_machine_id(service_machine_id: &str) -> Result<(), String> {
-    let db_path = get_db_path()?;
-    let conn = Connection::open(&db_path).map_err(|e| format!("打开数据库失败: {}", e))?;
-
-    conn.execute(
-        "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
-        ["storage.serviceMachineId", service_machine_id],
-    )
-    .map_err(|e| format!("写入 serviceMachineId 失败: {}", e))?;
-
-    crate::modules::logger::log_info(&format!("serviceMachineId 已写入: {}", service_machine_id));
     Ok(())
 }
 

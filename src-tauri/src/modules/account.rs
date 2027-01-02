@@ -226,28 +226,20 @@ pub fn resolve_data_dir() -> Result<PathBuf, String> {
     modules::data_paths::resolve_data_dir()
 }
 
-pub fn get_data_dir() -> Result<PathBuf, String> {
-    // #816: tests can isolate storage via env without touching real user data.
-    // Prefer COCKPIT_TOOLS_TEST_DATA_DIR (community PR name); keep COCKPIT_TEST_DATA_DIR alias.
-    for key in [
-        "COCKPIT_TOOLS_TEST_DATA_DIR",
-        "COCKPIT_TEST_DATA_DIR",
-        "COCKPIT_TOOLS_DATA_DIR",
-    ] {
-        if let Ok(override_dir) = std::env::var(key) {
-            let override_dir = override_dir.trim();
-            if !override_dir.is_empty() {
-                let data_dir = PathBuf::from(override_dir);
-                if !data_dir.exists() {
-                    fs::create_dir_all(&data_dir)
-                        .map_err(|e| format!("创建测试数据目录失败: {}", e))?;
-                }
-                return Ok(data_dir);
+/// 与写入使用相同的路径优先级，列表查询无需预先创建目录。
+pub(super) fn data_dir_for_read() -> Result<PathBuf, String> {
+    for key in ["COCKPIT_TOOLS_TEST_DATA_DIR", "COCKPIT_TEST_DATA_DIR", "COCKPIT_TOOLS_DATA_DIR"] {
+        if let Ok(dir) = std::env::var(key) {
+            if !dir.trim().is_empty() {
+                return Ok(PathBuf::from(dir.trim()));
             }
         }
     }
+    resolve_data_dir()
+}
 
-    let data_dir = resolve_data_dir()?;
+pub fn get_data_dir() -> Result<PathBuf, String> {
+    let data_dir = data_dir_for_read()?;
 
     if !data_dir.exists() {
         fs::create_dir_all(&data_dir).map_err(|e| format!("创建数据目录失败: {}", e))?;
@@ -822,10 +814,6 @@ pub fn add_account(
     token: TokenData,
 ) -> Result<Account, String> {
     upsert_account(email, name, token)
-}
-
-pub fn is_pending_oauth_account(account: &Account) -> bool {
-    account.pending_oauth
 }
 
 pub fn create_pending_oauth_account(

@@ -58,11 +58,6 @@ fn read_local_config(path: &Path) -> Option<(String, Document)> {
     Some((text, doc))
 }
 
-pub(crate) fn has_local_elastic_budget(profile: &Path) -> bool {
-    read_local_config(&profile.join("config.toml"))
-        .is_some_and(|(_, doc)| local_budget_switches(&doc).next().is_some())
-}
-
 fn read_validation(success: bool, stdout: &[u8]) -> Validation {
     let Ok(response) = serde_json::from_slice::<Value>(stdout) else {
         return Validation::Other;

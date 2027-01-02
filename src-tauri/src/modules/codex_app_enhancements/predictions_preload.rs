@@ -3,9 +3,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-pub(super) const BINDING: &str = "__cockpitSendPredictionChunks";
-pub(super) const PATTERN: &str = "app://-/assets/async/*.js";
-pub(super) const MESSAGE_LIMIT: usize = 64 * 1024 * 1024;
 const SOURCE_LIMIT: usize = 24 * 1024 * 1024;
 
 #[derive(Deserialize)]

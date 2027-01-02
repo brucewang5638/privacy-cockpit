@@ -224,6 +224,7 @@ fn escape_single_quotes(value: &str) -> String {
     value.replace('\'', "''")
 }
 
+#[cfg(any(test, not(windows)))]
 fn escape_posix_single_quotes(value: &str) -> String {
     value.replace('\'', "'\"'\"'")
 }
@@ -231,6 +232,7 @@ fn escape_posix_single_quotes(value: &str) -> String {
 /// Build the managed POSIX shell (`zsh` / `bash`) profile block for macOS and Linux.
 /// Bare interactive `codebuddy` delegates to `--cockpit-codebuddy-cli --follow-pointer <pointer>`;
 /// exit code `125` indicates a missing/malformed pointer and falls through to `command codebuddy`.
+#[cfg(any(test, not(windows)))]
 pub(crate) fn posix_profile_block(pointer_path: &Path, executable_path: &Path) -> String {
     let pointer = escape_posix_single_quotes(&pointer_path.to_string_lossy());
     let executable = escape_posix_single_quotes(&executable_path.to_string_lossy());

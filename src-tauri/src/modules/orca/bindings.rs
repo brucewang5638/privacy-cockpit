@@ -1419,13 +1419,17 @@ pub(crate) fn list_orca_tray_summaries() -> Vec<T3CodeTrayProviderSummary> {
         .into_iter()
         .filter(|b| b.is_active_default)
         .map(|b| T3CodeTrayProviderSummary {
+            #[cfg(target_os = "macos")]
             instance_id: b.binding_id,
             driver: b.driver,
             display_name: b.display_name,
+            #[cfg(target_os = "macos")]
             bound_account_id: Some(b.bound_account_id),
             bound_account_email: Some(b.bound_account_email),
+            #[cfg(target_os = "macos")]
             bound_account_plan: Some(b.bound_account_plan),
             bound_is_api_service: b.bound_is_api_service,
+            #[cfg(target_os = "macos")]
             bound_updated_at: Some(b.bound_updated_at),
             windows: b.windows,
             quota_summary_groups: b.quota_summary_groups,

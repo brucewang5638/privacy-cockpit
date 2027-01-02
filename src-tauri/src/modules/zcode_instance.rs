@@ -9,12 +9,11 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 #[cfg(not(target_os = "macos"))]
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-use uuid::Uuid;
 
 use crate::models::{DefaultInstanceSettings, InstanceProfile, InstanceStore};
 use crate::modules::{self, instance_store};
 
-pub use crate::modules::instance_store::{CreateInstanceParams, UpdateInstanceParams};
+pub use crate::modules::instance_store::UpdateInstanceParams;
 
 const INSTANCES_FILE: &str = "zcode_instances.json";
 static STORE_LOCK: std::sync::LazyLock<Mutex<()>> = std::sync::LazyLock::new(|| Mutex::new(()));
@@ -141,116 +140,6 @@ fn sanitize_managed_setting(root: &Path) -> Result<(), String> {
         .map_err(|error| format!("保存 ZCode 实例设置失败: {}", error))
 }
 
-fn should_normalize_family_domain_after_copy(mode: &str) -> bool {
-    mode != "existingdir" && mode != "existing_dir" && mode != "empty"
-}
-
-fn copy_default_to_root(root: &Path) -> Result<(), String> {
-    let electron_source = get_default_user_data_dir()?;
-    if electron_source.exists() {
-        instance_store::copy_dir_recursive(&electron_source, &root.join("electron"))?;
-    } else {
-        fs::create_dir_all(root.join("electron"))
-            .map_err(|error| format!("创建 ZCode Electron 实例目录失败: {}", error))?;
-    }
-    copy_default_zcode_data(
-        root,
-        &modules::zcode_account::default_data_root_dir()?,
-        &modules::zcode_account::default_settings_path()?,
-    )
-}
-
-fn copy_default_zcode_data(root: &Path, source_data: &Path, source_setting: &Path) -> Result<(), String> {
-    if source_data.exists() {
-        instance_store::copy_dir_recursive(source_data, &root.join("data/.zcode"))?;
-    }
-    let setting = modules::zcode_account::settings_path_for_instance_root(root);
-    fs::create_dir_all(root.join("data/.zcode/v2"))
-        .map_err(|error| format!("创建 ZCode 数据实例目录失败: {error}"))?;
-    if source_setting.exists() {
-        fs::copy(source_setting, &setting)
-            .map_err(|error| format!("复制 ZCode 默认实例设置失败: {error}"))?;
-    }
-    sanitize_managed_setting(root)
-}
-
-pub fn create_instance(params: CreateInstanceParams) -> Result<InstanceProfile, String> {
-    let directory_preexisted = std::path::Path::new(params.user_data_dir.trim()).exists();
-    let creation_mode = params.init_mode.clone().unwrap_or_else(|| "copy".to_string());
-    let _creation_guard = crate::modules::instance_storage_cleanup::protect_instance_creation()?;
-    let _guard = STORE_LOCK.lock().map_err(|_| "获取 ZCode 实例锁失败")?;
-    let mut store = load_instance_store()?;
-    let name = instance_store::normalize_name(&params.name)?;
-    let root = PathBuf::from(params.user_data_dir.trim());
-    if params.user_data_dir.trim().is_empty() {
-        return Err("实例目录不能为空".to_string());
-    }
-    instance_store::ensure_unique(&store, &name, &params.user_data_dir, None)?;
-    let mode = params
-        .init_mode
-        .as_deref()
-        .unwrap_or("copy")
-        .to_ascii_lowercase();
-    if mode == "existingdir" || mode == "existing_dir" {
-        if !root.is_dir() {
-            return Err("所选 ZCode 实例目录不存在或不是目录".to_string());
-        }
-    } else {
-        if is_non_empty_dir(&root) {
-            return Err(format!(
-                "ZCode 实例目标目录必须为空: {}",
-                instance_store::display_path(&root)
-            ));
-        }
-        if mode == "empty" {
-            initialize_empty_root(&root)?;
-        } else if let Some(source_id) = params
-            .copy_source_instance_id
-            .as_deref()
-            .filter(|value| *value != "__default__")
-        {
-            let source = store
-                .instances
-                .iter()
-                .find(|instance| instance.id == source_id)
-                .ok_or_else(|| "复制来源实例不存在".to_string())?;
-            instance_store::copy_dir_recursive(Path::new(&source.user_data_dir), &root)?;
-        } else {
-            copy_default_to_root(&root)?;
-        }
-    }
-    if should_normalize_family_domain_after_copy(&mode) {
-        if let Err(error) =
-            modules::zcode_account::normalize_instance_family_domain_after_copy(&root)
-        {
-            modules::logger::log_warn(&format!(
-                "归一化 ZCode 实例 provider family 失败: {error}"
-            ));
-        }
-    }
-
-    let instance = InstanceProfile {
-        id: Uuid::new_v4().to_string(),
-        name,
-        user_data_dir: root.to_string_lossy().to_string(),
-        working_dir: params.working_dir,
-        extra_args: params.extra_args.trim().to_string(),
-        bind_account_id: params.bind_account_id,
-        model_routing: None,
-        launch_mode: crate::models::InstanceLaunchMode::App,
-        app_speed: crate::models::codex::CodexAppSpeed::Standard,
-        created_at: Utc::now().timestamp_millis(),
-        last_launched_at: None,
-        last_pid: None,
-    };
-    crate::modules::instance_directory_ownership::record_creation(
-        std::path::Path::new(&instance.user_data_dir), &instance.id, &creation_mode, directory_preexisted,
-    )?;
-    store.instances.push(instance.clone());
-    save_instance_store(&store)?;
-    Ok(instance)
-}
-
 pub fn update_instance(params: UpdateInstanceParams) -> Result<InstanceProfile, String> {
     let _guard = STORE_LOCK.lock().map_err(|_| "获取 ZCode 实例锁失败")?;
     let mut store = load_instance_store()?;
@@ -281,20 +170,6 @@ pub fn update_instance(params: UpdateInstanceParams) -> Result<InstanceProfile, 
     let value = store.instances[index].clone();
     save_instance_store(&store)?;
     Ok(value)
-}
-
-pub fn delete_instance(instance_id: &str) -> Result<(), String> {
-    let _creation_guard = crate::modules::instance_storage_cleanup::protect_instance_creation()?;
-    let _guard = STORE_LOCK.lock().map_err(|_| "获取 ZCode 实例锁失败")?;
-    let mut store = load_instance_store()?;
-    let index = store
-        .instances
-        .iter()
-        .position(|instance| instance.id == instance_id)
-        .ok_or_else(|| "ZCode 实例不存在".to_string())?;
-    modules::instance::delete_instance_directory(Path::new(&store.instances[index].user_data_dir))?;
-    store.instances.remove(index);
-    save_instance_store(&store)
 }
 
 fn update_pid(instance_id: Option<&str>, pid: Option<u32>, launched: bool) -> Result<(), String> {

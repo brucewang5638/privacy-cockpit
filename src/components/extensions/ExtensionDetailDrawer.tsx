@@ -38,7 +38,7 @@ import {
 } from '../client-extensions/matrix';
 import { targetPath } from '../client-extensions/Elements';
 import type { Save } from '../client-extensions/useInventory';
-import { useCapabilityMetaStore } from '../../stores/useCapabilityMetaStore';
+import { useCapabilityMetaStore } from '../../stores/extensions/useCapabilityMetaStore';
 import {
   CAPABILITY_CATEGORIES,
   type CapabilityCategoryId,
@@ -372,7 +372,7 @@ export function ExtensionDetailDrawer({
 
   const verificationSteps = usageGuide.verificationSteps ?? [
     '确认本机启动程序、端口或远程授权已就绪。',
-    `先确认 ${confirmScopeLabel} 已加载这个服务，再试下方的只读请求。`,
+    `先确认 ${confirmScopeLabel} 已加载这个服务，再试下方的请求。`,
   ];
 
   return (
@@ -577,9 +577,12 @@ export function ExtensionDetailDrawer({
               <div className="dt-group" style={{ marginTop: 10 }}>
                 <div className="dt-row dt-row-stack">
                   <p className="ex-usage-summary">{item.summary}</p>
+                  <p className="ex-usage-summary">
+                    复制请求不会改变插件权限。只想让插件读取一张表时，请先在客户端核对可读范围。无法限制到单个文件时，请勿授权整个目录，可改用脱敏副本。
+                  </p>
                   <div className="ex-prompt-head">
                     <span className="dt-row-label">
-                      只读试用请求
+                      请求只读操作的示例
                       {usageGuide.isGenericPrompt && (
                         <span className="dt-tag" style={{ marginLeft: 6 }}>
                           通用模板

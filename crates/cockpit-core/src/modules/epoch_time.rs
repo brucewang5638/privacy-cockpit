@@ -17,7 +17,7 @@ const MILLIS_TIMESTAMP_FLOOR: i64 = 100_000_000_000;
 /// multiplies by 1000) and the monotonic write guard compare them numerically,
 /// so a raw millisecond stamp renders as year 58863 and outranks every later
 /// second-based write. Fold it back to seconds before either happens.
-pub(crate) fn epoch_seconds(value: i64) -> i64 {
+pub fn epoch_seconds(value: i64) -> i64 {
     if value >= MILLIS_TIMESTAMP_FLOOR {
         value / 1000
     } else {

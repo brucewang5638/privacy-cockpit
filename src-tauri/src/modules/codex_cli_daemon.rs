@@ -369,7 +369,7 @@ async fn restart_if_unattached(home: &Path) -> Result<(), String> {
     }
     let home_for_probe = home.to_owned();
     let (command, identity) = tokio::task::spawn_blocking(move || {
-        let command = crate::modules::codex_wakeup::build_resolved_cli_command()?;
+        let command = crate::modules::codex_cli_runtime::build_resolved_cli_command()?;
         let identity = crate::modules::codex_account::read_official_oauth_identity(&home_for_probe);
         let endpoint = home_for_probe
             .join(CONTROL_SOCKET)
@@ -430,7 +430,7 @@ fn daemon_has_no_client_sockets(listing: &str, pid: u32, endpoint: &Path) -> boo
 pub(crate) async fn codex_restart_cli_daemon(
     codex_home: PathBuf,
 ) -> Result<RestartOutcome, String> {
-    use crate::modules::{codex_account, codex_local_access, codex_wakeup};
+    use crate::modules::{codex_account, codex_local_access, codex_cli_runtime};
 
     let profile = codex_home.clone();
     let (_lease, command, gateway_account_id, identity) = tokio::task::spawn_blocking(move || {
@@ -456,7 +456,7 @@ pub(crate) async fn codex_restart_cli_daemon(
                 return Err("The Codex profile's provider changed after this notice".to_string());
             }
         }
-        let command = codex_wakeup::build_resolved_cli_command()?;
+        let command = codex_cli_runtime::build_resolved_cli_command()?;
         let identity = codex_account::read_official_oauth_identity(&profile);
         Ok::<_, String>((lease, command, gateway_account_id, identity))
     })
@@ -522,7 +522,7 @@ async fn run_daemon_restart_command(
     // Give a daemon restarted from the GUI the same search directories as CLI detection.
     #[cfg(target_os = "macos")]
     if !command.as_std().get_envs().any(|(key, _)| key == "PATH") {
-        let dirs = crate::modules::codex_wakeup::collect_runtime_search_dirs();
+        let dirs = crate::modules::codex_cli_runtime::collect_runtime_search_dirs();
         if let Ok(path) = std::env::join_paths(dirs) {
             command.env("PATH", path);
         }

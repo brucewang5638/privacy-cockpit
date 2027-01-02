@@ -18,13 +18,6 @@ fn apply_app_auto_launch_enabled(app: &tauri::AppHandle, enabled: bool) -> Resul
     }
 }
 
-fn sanitize_ui_scale(raw: f64) -> f64 {
-    if !raw.is_finite() {
-        return DEFAULT_UI_SCALE;
-    }
-    raw.clamp(MIN_UI_SCALE, MAX_UI_SCALE)
-}
-
 fn resolve_downloads_dir() -> Result<PathBuf, String> {
     if let Some(dir) = dirs::download_dir() {
         return Ok(dir);
@@ -85,17 +78,28 @@ fn build_webdav_sync_settings(config: &UserConfig) -> WebdavSyncSettings {
 }
 
 fn resolve_webdav_password_update(
-    current_password: &str,
+    current: &UserConfig,
+    url: &str,
+    username: &str,
     password: Option<String>,
     clear_password: Option<bool>,
-) -> String {
+) -> Result<String, String> {
     if clear_password.unwrap_or(false) {
-        return String::new();
+        return Ok(String::new());
     }
-    password
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| current_password.to_string())
+    if let Some(value) = password.map(|p| p.trim().to_owned()).filter(|s| !s.is_empty()) {
+        return Ok(value);
+    }
+    // 留空仅代表复用同一服务与账号的密码。测试连接同样不能把旧凭据发送给新地址。
+    let destination = modules::webdav_sync::normalize_base_url(url)?;
+    if !current.webdav_sync_password.is_empty()
+        && (modules::webdav_sync::normalize_base_url(&current.webdav_sync_url).ok().as_ref()
+            != Some(&destination)
+            || current.webdav_sync_username.trim() != username.trim())
+    {
+        return Err("更换 WebDAV 服务地址或账号后，请重新输入应用密码".into());
+    }
+    Ok(current.webdav_sync_password.clone())
 }
 
 fn validate_webdav_sync_config(
@@ -274,41 +278,46 @@ fn build_stored_zip(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, String> 
 }
 
 fn backup_json_from_zip_bytes(bytes: &[u8]) -> Result<String, String> {
-    let mut offset = 0usize;
-    while offset + 30 <= bytes.len() {
-        let Some(signature) = read_u32_le(bytes, offset) else {
-            break;
-        };
-        if signature != 0x0403_4b50 {
-            break;
-        }
-        let compression =
-            read_u16_le(bytes, offset + 8).ok_or_else(|| "ZIP 本地文件头不完整".to_string())?;
-        let compressed_size =
-            read_u32_le(bytes, offset + 18).ok_or_else(|| "ZIP 条目大小缺失".to_string())? as usize;
-        let name_len = read_u16_le(bytes, offset + 26)
-            .ok_or_else(|| "ZIP 条目名长度缺失".to_string())? as usize;
-        let extra_len =
-            read_u16_le(bytes, offset + 28).ok_or_else(|| "ZIP 扩展长度缺失".to_string())? as usize;
-        let name_start = offset + 30;
-        let name_end = name_start + name_len;
-        let data_start = name_end + extra_len;
-        let data_end = data_start + compressed_size;
-        if data_end > bytes.len() {
-            return Err("ZIP 条目内容不完整".to_string());
-        }
-        let name = String::from_utf8_lossy(&bytes[name_start..name_end]);
-        if name == "backup.json" {
-            if compression != 0 {
-                return Err("暂不支持压缩过的 ZIP 备份条目".to_string());
-            }
-            return String::from_utf8(bytes[data_start..data_end].to_vec())
-                .map_err(|_| "ZIP 备份中的 backup.json 不是 UTF-8".to_string());
-        }
-        offset = data_end;
-    }
+    use std::io::{Cursor, Read};
 
-    Err("ZIP 备份中未找到 backup.json".to_string())
+    // 本机和 WebDAV 共用同一读取入口。先核对完整目录，不能只读到首条 JSON 就允许恢复。
+    let invalid = || "ZIP 备份不完整或已损坏，请重新下载或选择其他备份".to_string();
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid())?;
+    // 工作台写出标准单卷 ZIP。zip 按名称合并条目，需对照目录记录数拒绝同名副本。
+    let end = bytes
+        .len()
+        .checked_sub(22 + archive.comment().len())
+        .ok_or_else(invalid)?;
+    if read_u32_le(bytes, end) != Some(0x0605_4b50)
+        || read_u16_le(bytes, end + 10).map(usize::from) != Some(archive.len())
+        || read_u32_le(bytes, end + 12).map(u64::from)
+            != (end as u64).checked_sub(archive.central_directory_start())
+    {
+        return Err(invalid());
+    }
+    let archive_start = archive.central_directory_start();
+    let mut entry = archive
+        .by_name("backup.json")
+        .map_err(|_| "ZIP 备份中未找到可读的 backup.json".to_string())?;
+    if entry.compression() != zip::CompressionMethod::Stored {
+        return Err("暂不支持压缩过的 ZIP 备份条目".to_string());
+    }
+    let header = entry.header_start() as usize;
+    if entry.size() != entry.compressed_size()
+        || read_u32_le(bytes, header + 14) != Some(entry.crc32())
+        || read_u32_le(bytes, header + 18).map(u64::from) != Some(entry.size())
+        || read_u32_le(bytes, header + 22).map(u64::from) != Some(entry.size())
+        || entry
+            .data_start()
+            .checked_add(entry.size())
+            .is_none_or(|end| end > archive_start)
+    {
+        return Err(invalid());
+    }
+    // 读到 EOF 才会触发 ZIP 的 CRC 校验，避免内容仍是有效 JSON 时悄悄恢复错误数据。
+    let mut content = String::new();
+    entry.read_to_string(&mut content).map_err(|_| invalid())?;
+    Ok(content)
 }
 
 fn backup_json_from_path(path: &Path) -> Result<String, String> {
@@ -955,10 +964,20 @@ pub fn save_webdav_sync_settings(
 ) -> Result<WebdavSyncSettings, String> {
     let new_config = config::patch_user_config(move |current| {
         let next_password =
-            resolve_webdav_password_update(&current.webdav_sync_password, password, clear_password);
+            resolve_webdav_password_update(current, &url, &username, password, clear_password)?;
         let (next_url, next_username, next_remote_dir) =
             validate_webdav_sync_config(enabled, &url, &username, &next_password, &remote_dir)?;
 
+        // 切换目的地后，旧服务器上的收发时间不再代表当前目录。
+        if next_url != current.webdav_sync_url
+            || next_username != current.webdav_sync_username
+            || next_remote_dir != current.webdav_sync_remote_dir
+        {
+            current.webdav_sync_last_upload_at = None;
+            current.webdav_sync_last_upload_file_name = None;
+            current.webdav_sync_last_download_at = None;
+            current.webdav_sync_last_download_file_name = None;
+        }
         current.webdav_sync_enabled = enabled;
         current.webdav_sync_url = next_url;
         current.webdav_sync_username = next_username;
@@ -980,8 +999,9 @@ pub async fn test_webdav_sync_connection(
     remote_dir: String,
 ) -> Result<modules::webdav_sync::WebdavTestResult, String> {
     let current = config::get_user_config();
+    modules::webdav_sync::check_destination(&current, &url)?;
     let next_password =
-        resolve_webdav_password_update(&current.webdav_sync_password, password, clear_password);
+        resolve_webdav_password_update(&current, &url, &username, password, clear_password)?;
     let connection =
         modules::webdav_sync::connection_from_parts(&url, &username, &next_password, &remote_dir)?;
     modules::webdav_sync::test_connection(&connection).await
@@ -1081,4 +1101,55 @@ pub async fn delete_webdav_backup_file(file_name: String) -> Result<(), String> 
     let safe_name = sanitize_auto_backup_file_name(&file_name)?;
     let connection = modules::webdav_sync::connection_from_config(&config)?;
     modules::webdav_sync::delete_remote_backup(&connection, &safe_name).await
+}
+
+#[cfg(test)]
+mod webdav_settings_tests {
+    use super::*;
+
+    fn saved() -> UserConfig {
+        UserConfig {
+            webdav_sync_url: "https://backup.example.org/dav/".into(),
+            webdav_sync_username: "alice".into(),
+            webdav_sync_password: "saved".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn blank_password_is_only_reused_for_the_same_destination_and_user() {
+        let config = saved();
+        let password = |url: &str, name: &str, input: Option<String>, clear| {
+            resolve_webdav_password_update(&config, url, name, input, Some(clear))
+        };
+        let url = "https://backup.example.org/dav";
+        assert_eq!(password(url, " alice ", None, false).unwrap(), "saved");
+        assert_eq!(password(url, "alice", None, true).unwrap(), "");
+        assert!(password("https://other.example.org", "alice", None, false).is_err());
+        assert!(password(url, "bob", None, false).is_err());
+        assert!(password("http://backup.example.org/dav", "alice", None, false).is_err());
+        assert_eq!(password(url, "bob", Some("new".into()), false).unwrap(), "new");
+    }
+
+    #[test]
+    fn draft_connection_uses_the_same_network_policy_as_saved_backups() {
+        let mut config = saved();
+        config.external_network_enabled = false;
+        let url = "https://backup.example.org/dav/";
+        assert!(modules::webdav_sync::check_destination(&config, url).is_err());
+        config.external_network_enabled = true;
+        config.webdav_allowed_domains = "elsewhere.example.org".into();
+        assert!(modules::webdav_sync::check_destination(&config, url).is_err());
+        config.webdav_allowed_domains = "example.org".into();
+        assert!(modules::webdav_sync::check_destination(&config, url).is_ok());
+        assert!(modules::webdav_sync::normalize_base_url("https://user:pw@backup.example.org/").is_err());
+    }
+
+    #[test]
+    fn invalid_remote_paths_are_rejected_before_any_request() {
+        for path in ["", "../other", "%2e%2e", "a/%2f/b", "test?x", "a#frag"] {
+            assert!(modules::webdav_sync::normalize_remote_dir(path).is_err(), "{path}");
+        }
+        assert_eq!(modules::webdav_sync::normalize_remote_dir("/工作台/备份/").unwrap(), "工作台/备份");
+    }
 }

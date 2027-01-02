@@ -610,7 +610,7 @@ fn validate_official_https_url(raw: &str) -> Result<reqwest::Url, String> {
     Ok(parsed)
 }
 
-pub(crate) fn validate_manifest(manifest: &ReleaseManifest) -> Result<(String, reqwest::Url, String), String> {
+fn validate_manifest(manifest: &ReleaseManifest) -> Result<(String, reqwest::Url, String), String> {
     let (normalized_version, version_tuple) =
         parse_cli_version(manifest.version.as_bytes()).ok_or("ANTIGRAVITY_CLI_MANIFEST_INVALID")?;
     if version_tuple < UNIFIED_LOGIN_MIN_VERSION {

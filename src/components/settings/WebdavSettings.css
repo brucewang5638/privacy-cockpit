@@ -1,0 +1,47 @@
+dialog.ss-dav {
+  margin: auto;
+  padding: 0;
+  max-width: calc(100vw - 32px);
+  font-size: var(--dt-text-sm);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+dialog.ss-dav:not([open]) { display: none; }
+.ss-dav::backdrop { background: var(--dt-backdrop); }
+.ss-dav .dt-modal-body > * { flex-shrink: 0; }
+.ss-dav p { margin: 0; color: var(--dt-fg-2); }
+.ss-dav-fields {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+.ss-dav-fields label { display: grid; gap: 4px; min-width: 0; }
+.ss-dav-fields .dt-input { width: 100%; min-width: 0; }
+.ss-dav-fields .ss-dav-clear { display: flex; align-items: center; gap: 6px; }
+.ss-dav-wide { grid-column: 1 / -1; }
+.ss-dav-bar, .ss-dav-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+}
+.ss-dav-bar { flex-wrap: wrap; }
+.ss-dav-file { border-top: 1px solid var(--dt-border); padding-top: 12px; }
+.ss-dav-file > div { flex: 1; min-width: 0; }
+.ss-dav-meta, .ss-dav-impact code {
+  display: block;
+  padding: 10px 12px;
+  background: var(--dt-surface-alt);
+  border-radius: 6px;
+}
+.ss-dav-impact { display: grid; gap: 10px; }
+.ss-dav .ss-dav-status { margin: 0 16px 12px; flex-shrink: 0; }
+@media (max-width: 580px) {
+  .ss-dav-fields { grid-template-columns: minmax(0, 1fr); }
+  .ss-dav-file { flex-wrap: wrap; }
+  .ss-dav-file > div { flex-basis: 100%; }
+}

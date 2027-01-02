@@ -1,7 +1,7 @@
-import { useSelfPrivacyStore } from '../../stores/useSelfPrivacyStore';
-import { useAgentTreeStore } from '../../stores/useAgentTreeStore';
+import { useSelfPrivacyStore } from '../../stores/privacy/useSelfPrivacyStore';
+import { useAgentTreeStore } from '../../stores/shell/useAgentTreeStore';
 import type { PlatformId } from '../../types/platform';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -116,6 +116,17 @@ export function PrivacyOverviewTab({
   onExternalScenarioHandled,
 }: PrivacyOverviewTabProps) {
   const [selectedScenario, setSelectedScenario] = useState<ScenarioId | null>(null);
+  const drawer = useRef<HTMLElement>(null);
+  const previousTrigger = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (selectedScenario) {
+      drawer.current?.focus({ preventScroll: true });
+      drawer.current?.scrollIntoView({ block: 'nearest' });
+    } else {
+      previousTrigger.current?.focus();
+      previousTrigger.current = null;
+    }
+  }, [selectedScenario]);
   const [cleanProjectName, setCleanProjectName] = useState('safe-proj');
 
   useEffect(() => {
@@ -212,7 +223,7 @@ export function PrivacyOverviewTab({
     return [
       {
         id: 'send',
-        title: '发送前检查',
+        title: '发送内容',
         question: '发报错时，密码会被拦住吗？',
         evidence: hookRow?.evidence ?? '待检查发送前拦截状态。',
         statusLabel: hookRow?.statusLabel ?? '未验证',
@@ -242,7 +253,7 @@ export function PrivacyOverviewTab({
       },
       {
         id: 'telemetry',
-        title: '数据上报与环境',
+        title: '数据上报',
         question: '除了对话，还会上报什么？',
         evidence: telemetryEvidence,
         statusLabel: telRow?.statusLabel ?? '未验证',
@@ -274,7 +285,22 @@ export function PrivacyOverviewTab({
   }, [autoDevice, appliedFpCount, backendConnected, report?.workspace.exposesUsernameInPath, rowMap]);
 
   const activeCard = details.find((c) => c.id === selectedScenario);
-  const scenarioCards = details;
+  // 合并入口时保留两项独立证据，任一项未知都不能让整张卡显示安全。
+  const scenarioCards = details.filter((card) => card.id !== 'mcp' && card.id !== 'fingerprint').map((card) => {
+    if (card.id !== 'files') return card;
+    const plugin = details.find((detail) => detail.id === 'mcp')!;
+    const priority = { risk: 4, warning: 3, muted: 2, info: 1, safe: 0 };
+    const first = priority[plugin.tone] > priority[card.tone] ? plugin : card;
+    return {
+      ...card,
+      title: '文件与插件',
+      question: 'AI 和插件能读取哪些文件？',
+      statusLabel: first.statusLabel,
+      tone: first.tone,
+      evidence: `文件 · ${card.statusLabel}　插件 · ${plugin.statusLabel}。${first.evidence}`,
+      id: first.id,
+    };
+  });
 
   const handlePrimaryClick = () => {
     if (conclusion.primaryAction === 'verify_hook') {
@@ -337,8 +363,8 @@ export function PrivacyOverviewTab({
       <div className={`ps-scenario-layout${activeCard ? ' has-selection' : ''}`}>
         <div className="ps-scenario-grid" role="group" aria-label="隐私检查">
           {scenarioCards.map((card) => {
-            const id = card.id;
-            const isSelected = activeCard?.id === id;
+            const id = card.id === 'mcp' ? 'files' : card.id;
+            const isSelected = activeCard?.id === id || (id === 'files' && activeCard?.id === 'mcp');
             const iconTintClass = id === 'telemetry' ? 'is-identity' : `is-${id}`;
             return (
               <button
@@ -346,7 +372,10 @@ export function PrivacyOverviewTab({
                 type="button"
                 className={`dt-group ps-scenario-card${isSelected ? ' is-selected' : ''}`}
                 aria-expanded={Boolean(isSelected)}
-                onClick={() => setSelectedScenario(isSelected ? null : card.id)}
+                onClick={(event) => {
+                  previousTrigger.current = event.currentTarget;
+                  setSelectedScenario(isSelected ? null : card.id);
+                }}
               >
                 <div className="ps-scenario-card-top">
                   <span className={`ps-scenario-icon ${iconTintClass}`} aria-hidden="true">
@@ -367,7 +396,13 @@ export function PrivacyOverviewTab({
         </div>
 
         {activeCard && (
-          <aside className="dt-group ps-scenario-drawer" aria-label={`${activeCard.title}详情`}>
+          <aside
+            ref={drawer}
+            tabIndex={-1}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') setSelectedScenario(null);
+            }}
+            className="dt-group ps-scenario-drawer" aria-label={`${activeCard.title}详情`}>
             <div className="ps-drawer-head">
               <button
                 type="button"
@@ -397,6 +432,22 @@ export function PrivacyOverviewTab({
             </div>
 
             <div className="ps-drawer-body">
+              {(activeCard.id === 'files' || activeCard.id === 'mcp') && (
+                <div className="ps-btn-row" role="group" aria-label="文件与插件">
+                  {details.filter(({ id }) => id === 'files' || id === 'mcp').map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={activeCard.id === item.id ? 'dt-btn-primary' : 'dt-btn'}
+                      data-detail={item.id}
+                      aria-pressed={activeCard.id === item.id}
+                      onClick={() => setSelectedScenario(item.id)}
+                    >
+                      {item.id === 'files' ? '项目文件' : '插件权限'} · {item.statusLabel}
+                    </button>
+                  ))}
+                </div>
+              )}
               {activeCard.id === 'send' && (
                 <>
                   <div className="ps-btn-row">
@@ -994,6 +1045,17 @@ export function PrivacyOverviewTab({
           >
             <LifeBuoy size={14} aria-hidden="true" />
             <span>怀疑刚才误发了？</span>
+          </button>
+          <button
+            type="button"
+            className="ps-quick-action-btn"
+            onClick={(event) => {
+              previousTrigger.current = event.currentTarget;
+              setSelectedScenario('fingerprint');
+            }}
+          >
+            <Fingerprint size={14} aria-hidden="true" />
+            <span>查看设备编号</span>
           </button>
         </div>
         <button

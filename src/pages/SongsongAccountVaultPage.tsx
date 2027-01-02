@@ -1,3 +1,5 @@
+import { subscribeVaultAddModal } from '../app/navigation/vaultAddRequest';
+import { confirmAccountRemoval, recycleBinFor } from '../services/vault/accountRemoval';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { displayError } from '../utils/displayError';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -27,7 +29,7 @@ import {
 } from 'lucide-react';
 import type { Page } from '../types/navigation';
 import { platformPlanBadgeClasses } from '../presentation/platformPlanBadge';
-import { useAccountStore } from '../stores/useAccountStore';
+import { useAccountStore } from '../stores/accounts/useAccountStore';
 import type { PlatformId } from '../types/platform';
 import { getPlatformLabel, renderPlatformIcon } from '../utils/platformMeta';
 import {
@@ -45,7 +47,7 @@ import {
   auditAccountEgressConsistency,
   makeAccountPrivacyKey,
   useAccountPrivacyStore,
-} from '../stores/useAccountPrivacyStore';
+} from '../stores/privacy/useAccountPrivacyStore';
 import {
   isSocksProxyUrl,
   platformSupportsSocks5,
@@ -55,15 +57,16 @@ import {
   listAccountFingerprints,
   type FingerprintProfileView,
 } from '../services/privacyShieldService';
-import { useSelfPrivacyStore } from '../stores/useSelfPrivacyStore';
+import { useSelfPrivacyStore } from '../stores/privacy/useSelfPrivacyStore';
 import {
   normalizeFingerprintPlatform,
   summarizeAccountFingerprint,
   summarizeAccountNetwork,
   type FingerprintLoadState,
 } from '../services/vault/vaultAccountPrivacySummary';
-import { useAgentTreeStore } from '../stores/useAgentTreeStore';
-import { resolveSwitchUiFeedback } from '../services/vault/switchUiFeedback';
+import { useAgentTreeStore } from '../stores/shell/useAgentTreeStore';
+import { visibleSwitchNotice, type SwitchNoticeState } from '../services/vault/switchUiFeedback';
+import { useVaultSwitch } from '../components/vault/useVaultSwitch';
 import { Eli5Tip } from '../components/common/Eli5Tip';
 import { Modal } from '../components/ui/Modal';
 import { SearchInput } from '../components/ui/SearchInput';
@@ -72,17 +75,15 @@ import {
   AgentUnverifiedBanner,
   AgentVerificationBadge,
 } from '../components/common/AgentVerificationBadge';
+import { AccountTransferDialog } from '../components/vault/AccountTransferDialog';
 import { AccountDetailDrawer } from '../components/vault/AccountDetailDrawer';
 import {
   AccountMigrationModal,
   type VaultOAuthReauthTarget,
 } from '../components/vault/AccountMigrationModal';
 import { supportsVaultOAuth } from '../services/vault/vaultOAuthService';
-import {
-  describeActiveAccountStatus,
-  isFlagshipActivePlatform,
-  refreshPlatformActiveAccount,
-} from '../services/vault/activeAccountStore';
+import { VaultIdentityStatus } from '../components/vault/VaultIdentityStatus';
+import { clientLabel } from '../services/vault/accountIdentity';
 import { filterAndSortVaultAccounts } from '../services/vault/vaultFilterSort';
 import {
   supportsVaultWarmup,
@@ -94,17 +95,9 @@ import {
   getLastAutoWarmupRun,
   setAutoWarmupEnabled,
 } from '../services/vault/vaultAutoWarmupService';
-import {
-  restartPlatformClient,
-  supportsClientRestart,
-} from '../services/vault/vaultClientRestartService';
 import { maskAccountLabel } from '../utils/privacy';
 import { AccountRecycleBinModal } from '../components/AccountRecycleBinModal';
 import { SwitchPreflightDialog } from '../components/vault/SwitchPreflightDialog';
-import {
-  buildSwitchPreflightPlan,
-  type SwitchPreflightPlan,
-} from '../services/vault/switchPreflightModel';
 import type { RecycleBinPlatform } from '../services/accountRecycleBinService';
 import './SongsongAccountVaultPage.css';
 
@@ -114,16 +107,6 @@ interface SongsongAccountVaultPageProps {
 }
 
 const DISCOVERY_DISMISSED_KEY = 'songsong.vault.discoveryBannerDismissed.v1';
-const OPEN_ADD_EVENT = 'songsong:vault:open-add';
-let pendingOpenAddModal = false;
-
-export function requestOpenVaultAddModal(): void {
-  pendingOpenAddModal = true;
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(OPEN_ADD_EVENT));
-  }
-}
-
 export function SongsongAccountVaultPage({
   platformId,
   onNavigate,
@@ -135,16 +118,7 @@ export function SongsongAccountVaultPage({
   const [warmingKey, setWarmingKey] = useState<string | null>(null);
   const [autoWarmupOn, setAutoWarmupOn] = useState<boolean>(getAutoWarmupEnabled);
   const [lastWarmupRun, setLastWarmupRun] = useState(() => getLastAutoWarmupRun());
-  const [switchBanner, setSwitchBanner] = useState<{
-    platformId: PlatformId;
-    platformLabel: string;
-    accountLabel: string;
-    extraNote?: string;
-    restarting?: boolean;
-    restarted?: boolean;
-  } | null>(null);
-  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
-  const [preflightPlan, setPreflightPlan] = useState<SwitchPreflightPlan | null>(null);
+  const [lastNotice, setNotice] = useState<SwitchNoticeState | null>(null);
   const [fingerprints, setFingerprints] = useState<FingerprintProfileView[]>([]);
   const [fpLoadState, setFpLoadState] = useState<FingerprintLoadState>({ status: 'idle' });
   const fingerprintsCountRef = useRef(0);
@@ -172,6 +146,7 @@ export function SongsongAccountVaultPage({
     (s) => s.syncFingerprintOnAccountSwitch,
   );
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
+  const [exporting, setExporting] = useState<VaultAccountItem[] | null>(null);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [drawerAccount, setDrawerAccount] = useState<VaultAccountItem | null>(null);
 
@@ -202,8 +177,11 @@ export function SongsongAccountVaultPage({
   const [provBusy, setProvBusy] = useState(false);
 
   const accountsApi = useVaultAccounts(platformId);
+  const notice = visibleSwitchNotice(lastNotice, accountsApi.activeStates);
+  useEffect(() => {
+    if (lastNotice && !notice) setNotice(previous => previous === lastNotice ? null : previous);
+  }, [lastNotice, notice]);
   const agyAccounts = useAccountStore((state) => state.accounts);
-  const [switching, setSwitching] = useState(false);
   const [batch, setBatch] = useState<AbortController | null>(null);
   const [initialized, setInitialized] = useState(false);
   const reloadAccounts = accountsApi.refresh;
@@ -248,21 +226,8 @@ export function SongsongAccountVaultPage({
     onNavigate?.('settings');
   };
 
-  const currentRecyclePlatform: RecycleBinPlatform | null =
-    platformId === 'codex'
-      ? 'codex'
-      : platformId === 'antigravity' || platformId === 'antigravity_ide'
-        ? 'antigravity'
-        : platformId === 'gemini_desktop'
-          ? 'gemini_desktop'
-          : null;
+  const currentRecyclePlatform = recycleBinFor(platformId);
   const showRecycleButton = platformId === 'all' || currentRecyclePlatform !== null;
-
-  const isRecycleSupported = (pid: PlatformId) =>
-    pid === 'codex' ||
-    pid === 'antigravity' ||
-    pid === 'antigravity_ide' ||
-    pid === 'gemini_desktop';
 
   useEffect(() => {
     let disposed = false;
@@ -287,19 +252,10 @@ export function SongsongAccountVaultPage({
   const privacyProfiles = useAccountPrivacyStore((s) => s.profiles);
   const selectAccount = useAgentTreeStore((s) => s.selectAccount);
 
-  // Allow Workbench "添加账号" dynamic primary button to jump straight into the unified scan modal.
-  useEffect(() => {
-    const openNow = () => {
-      pendingOpenAddModal = false;
-      setMigrationInitialTab('all');
-      setMigrationOpen(true);
-    };
-    if (pendingOpenAddModal) {
-      openNow();
-    }
-    window.addEventListener(OPEN_ADD_EVENT, openNow);
-    return () => window.removeEventListener(OPEN_ADD_EVENT, openNow);
-  }, []);
+  useEffect(() => subscribeVaultAddModal(() => {
+    setMigrationInitialTab('all');
+    setMigrationOpen(true);
+  }), []);
 
   // Scoped existence-only discovery (never reads credentials!)
   useEffect(() => {
@@ -458,27 +414,36 @@ export function SongsongAccountVaultPage({
     }
   };
 
-  const handleBatchDelete = async () => {
-    if (selectedItems.length === 0) return;
+  const removalPending = useRef(false);
+  const [removing, setRemoving] = useState(false);
+  const { switching, switchBanner, preflightPlan, requestSwitchAccount, confirmSwitch,
+    cancelSwitch, dismissBanner: dismissSwitchBanner, handleRestartAfterSwitch } = useVaultSwitch({
+    items: accountsApi.items, activeStates: accountsApi.activeStates,
+    labelFor: pid => getPlatformLabel(pid, t), fingerprintSyncEnabled: syncFingerprintOnAccountSwitch,
+    blocked: !!batch || removing, switchTo: accountsApi.switchTo, refreshFingerprints, setNotice,
+  });
+  const requestRemoval = async (targets: VaultAccountItem[], fromDrawer = false) => {
+    if (removalPending.current || switching || batch) return;
+    removalPending.current = true;
+    setRemoving(true);
     try {
-      const recyclable = selectedItems.filter((item) => isRecycleSupported(item.platformId)).length;
-      const permanent = selectedItems.length - recyclable;
-      const allRecyclable = permanent === 0;
-      const confirmed = await ask([
-        '将从账号中心移除 ' + selectedItems.length + ' 个账号。不会删除项目文件。',
-        recyclable ? recyclable + ' 个可在回收站清空前恢复。' : '',
-        permanent ? permanent + ' 个不支持回收站恢复，请先导出备份或确认能重新登录。' : '',
-      ].filter(Boolean).join('\n'), { title: '确认批量移除', kind: 'warning', okLabel: '移除', cancelLabel: '取消' });
-      if (!confirmed) return;
-      await accountsApi.removeMany(selectedItems);
-      setSelectedKeys(new Set());
-      setNotice({
-        text: allRecyclable
-          ? `已将 ${selectedItems.length} 个账号移入回收站，可在右上角回收站恢复。`
-          : `已移除 ${selectedItems.length} 个账号。`,
+      const text = await confirmAccountRemoval(targets, {
+        labelFor: pid => getPlatformLabel(pid, t),
+        confirm: (message, title, okLabel) =>
+          ask(message, { title, kind: 'warning', okLabel, cancelLabel: '取消' }),
+        remove: accountsApi.removeMany,
       });
-    } catch (err) {
-      setNotice({ text: `批量移除失败：${displayError(err)}`, error: true });
+      if (!text) return;
+      const removed = new Set(targets.map(item => item.platformId + ':' + item.id));
+      setSelectedKeys(previous => new Set([...previous].filter(key => !removed.has(key))));
+      if (fromDrawer) setDrawerAccount(null);
+      setNotice({ text });
+    } catch (error) {
+      if (fromDrawer) setDrawerAccount(null);
+      setNotice({ text: `移除未完成，请核对账号列表。${displayError(error)}`, error: true });
+    } finally {
+      removalPending.current = false;
+      setRemoving(false);
     }
   };
 
@@ -500,6 +465,7 @@ export function SongsongAccountVaultPage({
       undefined;
     setDrawerAccount(null);
     setReauthTarget({
+      claudeClient: item.claudeClient,
       accountId: item.id,
       platformId: item.platformId,
       label: item.label,
@@ -609,66 +575,6 @@ export function SongsongAccountVaultPage({
   const showError = (error: unknown) => setNotice({
     text: displayError(error), error: true,
   });
-  const requestSwitchAccount = (item: VaultAccountItem) => {
-    if (switching || batch) return;
-    if (isFlagshipActivePlatform(item.platformId)) {
-      setPreflightPlan(
-        buildSwitchPreflightPlan({
-          targetAccount: item,
-          platformLabel: getPlatformLabel(item.platformId, t),
-          activeState: accountsApi.activeStates[item.platformId],
-          fingerprintSyncEnabled: syncFingerprintOnAccountSwitch,
-        }),
-      );
-      return;
-    }
-    void switchAccount(item);
-  };
-
-  const switchAccount = async (item: VaultAccountItem) => {
-    if (switching || batch) return;
-    setSwitching(true);
-    setNotice(null);
-    setSwitchBanner(null);
-    try {
-      const result = await accountsApi.switchTo(item);
-      // 切号可能创建或复用编号，不能一直显示进入页面时的快照。
-      await refreshFingerprints();
-      const pfLabel = getPlatformLabel(item.platformId, t);
-      const feedback = resolveSwitchUiFeedback({
-        result,
-        platformId: item.platformId,
-        platformLabel: pfLabel,
-        accountLabel: item.label,
-        maskedAccountLabel: maskLabel(item.label),
-        supportsRestart: supportsClientRestart(item.platformId),
-      });
-      setSwitchBanner(feedback.banner);
-      if (feedback.notice) {
-        setNotice(feedback.notice);
-      }
-    } catch (error) { showError(error); } finally { setSwitching(false); }
-  };
-
-  const handleRestartAfterSwitch = async () => {
-    if (!switchBanner || switchBanner.restarting) return;
-    const target = switchBanner;
-    setSwitchBanner((prev) => (prev ? { ...prev, restarting: true, restarted: false } : prev));
-    try {
-      await restartPlatformClient(target.platformId);
-      setSwitchBanner((prev) =>
-        prev ? { ...prev, restarting: false, restarted: true } : prev,
-      );
-      setNotice({ text: `已重启 ${target.platformLabel}。` });
-    } catch (err) {
-      setSwitchBanner((prev) => (prev ? { ...prev, restarting: false } : prev));
-      setNotice({
-        text: `重启 ${target.platformLabel} 失败：${displayError(err)}`,
-        error: true,
-      });
-    }
-  };
-
   const refreshAccountList = async (list: VaultAccountItem[]) => {
     if (isRefreshing) return;
     const controller = new AbortController();
@@ -709,7 +615,7 @@ export function SongsongAccountVaultPage({
           <span className="dt-tag">
             {filteredAccounts.length} 账号 · {filteredProviders.length} 供应商
           </span>
-          {!firstAccount && <Eli5Tip text="点刷新图标查看最新额度。点「⋯」查看账号详情、改备注或导出摘要。" />}
+          {!firstAccount && <Eli5Tip text="点刷新图标查看最新额度。点「⋯」查看账号详情、改备注或导出该账号。" />}
         </div>
 
         <div className="dt-toolbar-right">
@@ -752,7 +658,7 @@ export function SongsongAccountVaultPage({
             onClick={openBackupSettings}
           >
             <Archive size={13} aria-hidden="true" />
-            <span>导出</span>
+            <span>全部备份</span>
           </button>
           </>}
           <button
@@ -776,7 +682,7 @@ export function SongsongAccountVaultPage({
             <div className="ss-switch-banner-text">
               <Check size={14} className="ss-switch-banner-icon" aria-hidden="true" />
               <span>
-                已切换到「<strong>{maskLabel(switchBanner.accountLabel)}</strong>」
+                已切换到「<strong>{switchBanner.accountLabel}</strong>」
                 （{switchBanner.platformLabel}）
                 {switchBanner.extraNote ? ` · ${switchBanner.extraNote}` : ''}
               </span>
@@ -804,7 +710,7 @@ export function SongsongAccountVaultPage({
               <button
                 type="button"
                 className="dt-btn-ghost dt-btn-icon"
-                onClick={() => setSwitchBanner(null)}
+                onClick={dismissSwitchBanner}
                 aria-label="关闭切换提示"
               >
                 <X size={13} />
@@ -813,38 +719,7 @@ export function SongsongAccountVaultPage({
           </div>
         )}
 
-        {platformId !== 'all' &&
-          isFlagshipActivePlatform(platformId) &&
-          accountsApi.items.length > 0 &&
-          (() => {
-            const summary = describeActiveAccountStatus(
-              accountsApi.activeStates[platformId],
-              accountsApi.items,
-            );
-            if (summary.status === 'confirmed' || summary.status === 'not_checked') {
-              return null;
-            }
-            const isErr = summary.tone === 'err';
-            return (
-              <div
-                className={`dt-notice${isErr ? ' is-error' : ''}`}
-                role={isErr ? 'alert' : 'status'}
-              >
-                <span>
-                  <strong>{summary.shortLabel}</strong> · {summary.detailText}
-                </span>
-                {summary.status === 'read_error' && (
-                  <button
-                    type="button"
-                    className="dt-btn"
-                    onClick={() => void refreshPlatformActiveAccount(platformId)}
-                  >
-                    重试核对
-                  </button>
-                )}
-              </div>
-            );
-          })()}
+        <VaultIdentityStatus platform={platformId} items={accountsApi.items} states={accountsApi.activeStates} />
 
         {(fpLoadState.status === 'error' || fpLoadState.status === 'stale') && (
           <div className={`dt-notice${fpLoadState.status === 'error' ? ' is-error' : ''}`} role="alert">
@@ -925,6 +800,8 @@ export function SongsongAccountVaultPage({
         {selectedItems.length > 0 && (
           <div className="ss-batch-bar">
             <span>已选中 {selectedItems.length} 项</span>
+            <button type="button" className="dt-btn" disabled={!isTauriRuntime() || removing}
+              onClick={() => setExporting(selectedItems)}><Archive size={11} /> 导出所选</button>
             <button
               type="button"
               className="dt-btn"
@@ -933,9 +810,10 @@ export function SongsongAccountVaultPage({
             >
               <RefreshCw size={11} /> 刷新已选 ({selectedItems.length})
             </button>
-            <button type="button" className="dt-btn dt-danger" onClick={() => void handleBatchDelete()}>
+            <button type="button" className="dt-btn dt-danger" disabled={isRefreshing || removing || selectedItems.some(item => !accountsApi.canRemove(item.platformId))}
+              onClick={() => void requestRemoval(selectedItems)}>
               <Trash2 size={11} />{' '}
-              {selectedItems.every((item) => isRecycleSupported(item.platformId))
+              {selectedItems.every((item) => recycleBinFor(item.platformId))
                 ? '移入回收站'
                 : '批量移除'}
             </button>
@@ -1014,7 +892,7 @@ export function SongsongAccountVaultPage({
                             <AgentVerificationBadge platformId={item.platformId} variant="compact" />
                           )}
                           {item.active ? (
-                            <span className="ss-acc-pill is-ok">当前</span>
+                            <span className="ss-acc-pill is-ok">{item.claudeClient ? '当前配置' : '当前'}</span>
                           ) : item.selectedInApp &&
                             item.localIdentityStatus &&
                             item.localIdentityStatus !== 'confirmed' ? (
@@ -1084,9 +962,9 @@ export function SongsongAccountVaultPage({
                         )}
 
                         <div className="ss-acc-id-meta">
-                          {platformId === 'all' && (
+                          {(platformId === 'all' || item.claudeClient) && (
                             <span className="ss-acc-pf-tag">
-                              {getPlatformLabel(item.platformId, t)}
+                              {clientLabel(item, getPlatformLabel(item.platformId, t))}
                             </span>
                           )}
                           <span
@@ -1250,7 +1128,7 @@ export function SongsongAccountVaultPage({
                             <>
                               <span className="dt-status ss-acc-using" data-state="safe">
                                 <Check size={11} />
-                                <span>使用中</span>
+                                <span>{item.claudeClient ? '已核对' : '使用中'}</span>
                               </span>
                               {needsReauth(item) && (
                                 <button
@@ -1279,6 +1157,7 @@ export function SongsongAccountVaultPage({
                               type="button"
                               className="dt-btn-primary"
                               disabled={Boolean(batch) || switching}
+                              aria-label={item.claudeClient ? `切换 ${clientLabel(item)} 到 ${maskLabel(item.label)}` : undefined}
                               onClick={() => requestSwitchAccount(item)}
                             >
                               <Play size={10} aria-hidden="true" />
@@ -1527,6 +1406,7 @@ export function SongsongAccountVaultPage({
         )}
       </div>
 
+      {exporting && <AccountTransferDialog accounts={exporting} onClose={() => setExporting(null)} />}
       {/* Layer 3 Detail Drawer */}
       {(() => {
         const resolvedDrawerAccount =
@@ -1570,18 +1450,10 @@ export function SongsongAccountVaultPage({
         onReauthorize={(acc) => {
           if (supportsVaultOAuth(acc.platformId)) openReauthorize(acc);
         }}
-        onOpenBackupSettings={openBackupSettings}
-        onDelete={(acc) => {
-          accountsApi
-            .remove(acc)
-            .then(() => {
-              setDrawerAccount(null);
-              if (isRecycleSupported(acc.platformId)) {
-                setNotice({ text: '已移入回收站，可在页面底部「回收站」恢复。' });
-              }
-            })
-            .catch((err) => setNotice({ text: displayError(err), error: true }));
-        }}
+        onExportAccount={isTauriRuntime() ? item => setExporting([item]) : undefined}
+        onDelete={resolvedDrawerAccount && accountsApi.canRemove(resolvedDrawerAccount.platformId)
+          ? acc => void requestRemoval([acc], true) : undefined}
+        removing={removing || switching || !!batch}
         onSaveTags={accountsApi.updateTags}
         onSaveNote={accountsApi.updateNote}
       />
@@ -1603,33 +1475,21 @@ export function SongsongAccountVaultPage({
           setMigrationOpen(false);
           setReauthTarget(null);
         }}
-        onRefreshDiscoveredTools={async () => {
-          const list = await discoverLocalTools(platformId);
-          setDiscoveredTools(list);
-          return list;
-        }}
         onImportLocal={accountsApi.importFromLocal}
         onImportExtension={accountsApi.importAntigravityExtension}
         onImportJson={accountsApi.importFromJson}
-        onAddApiKey={accountsApi.addApiKeyAccount}
-        onStartOAuth={accountsApi.startOAuth}
         onAfterImport={async () => {
           await accountsApi.refresh();
           await providersApi.reload();
         }}
       />
 
-      {/* Recycle Bin Modal (codex / antigravity / gemini_desktop) */}
       {preflightPlan && (
         <SwitchPreflightDialog
           plan={preflightPlan}
           submitting={switching}
-          onCancel={() => setPreflightPlan(null)}
-          onConfirm={() => {
-            const target = preflightPlan.targetAccount;
-            setPreflightPlan(null);
-            void switchAccount(target);
-          }}
+          onCancel={cancelSwitch}
+          onConfirm={() => void confirmSwitch()}
         />
       )}
       {recyclePlatform && (

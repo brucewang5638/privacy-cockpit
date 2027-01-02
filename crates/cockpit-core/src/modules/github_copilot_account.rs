@@ -200,6 +200,7 @@ pub fn upsert_account(
     let created_at = existing.as_ref().map(|acc| acc.created_at).unwrap_or(now);
 
     let mut account = existing.unwrap_or(GitHubCopilotAccount {
+        last_switched_at: None,
         id: account_id.clone(),
         github_login: payload.github_login.clone(),
         github_id: payload.github_id,

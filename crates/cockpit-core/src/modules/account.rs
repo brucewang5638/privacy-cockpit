@@ -635,7 +635,6 @@ pub fn delete_accounts(account_ids: &[String]) -> Result<(), String> {
             index.current_account_id = None;
         }
 
-
     }
 
     if index.current_account_id.is_none() {
@@ -664,8 +663,6 @@ fn remove_deleted_account_file(path: &std::path::Path) -> Result<(), String> {
         Err(error) => Err(error.to_string()),
     }
 }
-
-
 
 /// 重新排序账号列表
 pub fn reorder_accounts(account_ids: &[String]) -> Result<(), String> {
@@ -1366,6 +1363,7 @@ pub(crate) fn pick_quota_alert_recommendation(
     candidates.into_iter().next()
 }
 
+#[cfg(feature = "desktop")]
 fn build_quota_alert_notification_text(payload: &QuotaAlertPayload) -> (String, String) {
     let locale = crate::modules::config::get_user_config().language;
     let threshold_text = payload.threshold.to_string();

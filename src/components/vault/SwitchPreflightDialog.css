@@ -1,0 +1,16 @@
+dialog.ss-switch-check {
+  margin: auto;
+  padding: 0;
+  max-width: calc(100vw - 32px);
+  overflow-wrap: anywhere;
+  font-size: var(--dt-text-sm);
+  line-height: 1.6;
+}
+dialog.ss-switch-check:not([open]) { display: none; }
+.ss-switch-check::backdrop { background: var(--dt-backdrop); }
+.ss-switch-check p { margin: 0; color: var(--dt-fg-2); }
+.ss-switch-target, .ss-switch-row { display: flex; gap: 8px; flex-shrink: 0; }
+.ss-switch-target { align-items: center; flex-wrap: wrap; }
+.ss-switch-target strong { max-width: 65%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-switch-row > svg { flex-shrink: 0; margin-top: 2px; color: var(--dt-warn); }
+.ss-switch-row[data-status="ok"] > svg { color: var(--dt-ok); }

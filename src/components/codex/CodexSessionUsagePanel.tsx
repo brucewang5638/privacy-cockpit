@@ -7,7 +7,7 @@ import { ChartNoAxesCombined, ChevronRight, RefreshCw, RotateCcw, X } from 'luci
 import { SingleSelectDropdown, type SingleSelectOption } from '../SingleSelectDropdown';
 import * as codexInstanceService from '../../services/codexInstanceService';
 import { getCodexProfileLifetimeTokens } from '../../services/codexService';
-import { useCodexAccountStore } from '../../stores/useCodexAccountStore';
+import { useCodexAccountStore } from '../../stores/accounts/useCodexAccountStore';
 import { isStandardCodexOAuthAccount } from '../../types/codex';
 import type {
   CodexSessionUsageQuery,

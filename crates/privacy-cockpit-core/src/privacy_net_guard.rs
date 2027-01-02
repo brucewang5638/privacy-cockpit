@@ -18,8 +18,6 @@ const WATCHED_CLIENTS: &[(&str, &str)] = &[
     ("windsurf", "Windsurf"),
 ];
 
-const COMMON_PROXY_PORTS: &[u16] = &[7890, 7897, 7898, 7899, 10808, 10809, 2080, 1080];
-
 const TELEMETRY_DOMAINS: &[&str] = &[
     "sentry.io",
     "datadoghq.com",
@@ -190,27 +188,28 @@ pub fn classify_tcp_endpoint(
     tun_active: bool,
 ) -> (&'static str, String) {
     if is_loopback_ip(remote_ip) {
-        if (40000..=60000).contains(&remote_port) || known_proxy_ports.contains(&remote_port) {
+        // 回环端口只能与已启用的设置对照，端口号无法证明监听者身份或后续路由。
+        if known_proxy_ports.contains(&remote_port) {
             return (
                 "via_local_proxy",
-                format!("经过本机代理回环端口 {remote_ip}:{remote_port}"),
+                format!("匹配已配置的端口 {remote_ip}:{remote_port}，代理身份与出口未确认"),
             );
         }
         return (
             "local_ipc",
-            "本机进程间通信（未出网）".to_string(),
+            "本机回环连接，后续去向未确认".to_string(),
         );
     }
 
     if tun_active {
         (
             "direct_remote",
-            "由宿主机 Clash TUN 虚拟网卡接管".to_string(),
+            "检测到 TUN，未确认该连接是否经过它".to_string(),
         )
     } else {
         (
             "direct_remote",
-            "直接连向远端 IP（未经过本机回环代理端口）".to_string(),
+            "观测到远端地址，实际出口未确认".to_string(),
         )
     }
 }
@@ -231,13 +230,16 @@ pub fn build_process_egress_summary(
         return format!("已监测 {watched_process_count} 个 AI 进程，当前无活跃 TCP 外联连接。");
     }
     let mut parts = vec![format!(
-        "共观测 {total} 条活跃连接：本机代理 {via_proxy_count} 条、远端 {direct_remote_count} 条、本机通信 {local_ipc_count} 条"
+        "共观测 {total} 条活跃连接：匹配代理端口 {via_proxy_count} 条、远端 {direct_remote_count} 条、其他回环连接 {local_ipc_count} 条"
     )];
+    if via_proxy_count > 0 {
+        parts.push("匹配端口的监听者和出口未确认".to_string());
+    }
     if direct_remote_count > 0 {
         if tun_active {
-            parts.push("远端连接由宿主机 TUN 接管".to_string());
+            parts.push("检测到 TUN，未确认远端流量是否经过它".to_string());
         } else {
-            parts.push("存在未走本机回环代理的直连外联".to_string());
+            parts.push("远端连接的实际出口未确认".to_string());
         }
     }
     if !telemetry_domain_hits.is_empty() {
@@ -275,7 +277,11 @@ fn read_tcp_table_stdout() -> Option<String> {
 pub fn observe_watched_client_tcp_connections(
     host_env: &HostProxyConflictReport,
     extra_proxy_ports: &[u16],
-) -> ProcessEgressObserveReport {
+) -> Result<ProcessEgressObserveReport, String> {
+    // 采集失败与成功采集到零条记录是两种状态，前者不能生成已检查报告。
+    if !cfg!(windows) {
+        return Err("此系统暂不支持读取客户端 TCP 连接，当前出口未确认。".into());
+    }
     let mut sys = System::new();
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
 
@@ -291,13 +297,13 @@ pub fn observe_watched_client_tcp_connections(
         }
     }
 
-    let mut proxy_ports_set: BTreeSet<u16> = COMMON_PROXY_PORTS.iter().copied().collect();
+    let mut proxy_ports_set = BTreeSet::new();
     for p in extra_proxy_ports {
         if *p > 0 {
             proxy_ports_set.insert(*p);
         }
     }
-    if let Some(ref server) = host_env.system_proxy_server {
+    if let Some(server) = host_env.system_proxy_server.as_ref().filter(|_| host_env.system_proxy_enabled) {
         if let Some(port) = extract_port_from_addr(server) {
             proxy_ports_set.insert(port);
         }
@@ -306,28 +312,28 @@ pub fn observe_watched_client_tcp_connections(
 
     let mut connections = Vec::new();
     if !watched_pids.is_empty() {
-        if let Some(stdout) = read_tcp_table_stdout() {
-            for (pid, remote_ip, remote_port, state) in parse_windows_netstat_tcp(&stdout) {
-                let Some((client, proc_name)) = watched_pids.get(&pid) else {
-                    continue;
-                };
-                let (classification, note) = classify_tcp_endpoint(
-                    &remote_ip,
-                    remote_port,
-                    &known_proxy_ports,
-                    host_env.tun_active,
-                );
-                connections.push(ObservedClientConnection {
-                    client: (*client).to_string(),
-                    process_name: proc_name.clone(),
-                    pid,
-                    remote_addr: remote_ip,
-                    remote_port,
-                    state,
-                    classification: classification.to_string(),
-                    note,
-                });
-            }
+        let stdout = read_tcp_table_stdout()
+            .ok_or("无法读取 TCP 连接表，请重试。当前出口未确认。")?;
+        for (pid, remote_ip, remote_port, state) in parse_windows_netstat_tcp(&stdout) {
+            let Some((client, proc_name)) = watched_pids.get(&pid) else {
+                continue;
+            };
+            let (classification, note) = classify_tcp_endpoint(
+                &remote_ip,
+                remote_port,
+                &known_proxy_ports,
+                host_env.tun_active,
+            );
+            connections.push(ObservedClientConnection {
+                client: (*client).to_string(),
+                process_name: proc_name.clone(),
+                pid,
+                remote_addr: remote_ip,
+                remote_port,
+                state,
+                classification: classification.to_string(),
+                note,
+            });
         }
     }
 
@@ -363,7 +369,7 @@ pub fn observe_watched_client_tcp_connections(
         &[],
     );
 
-    ProcessEgressObserveReport {
+    Ok(ProcessEgressObserveReport {
         observed_at: Utc::now().timestamp(),
         driverless_method: "Windows netstat TCP 表 + sysinfo PID 关联（无驱动只读，不拆包 TLS）".to_string(),
         tun_active: host_env.tun_active,
@@ -375,7 +381,7 @@ pub fn observe_watched_client_tcp_connections(
         connections,
         telemetry_domain_hits: Vec::new(),
         summary,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -415,10 +421,14 @@ Active Connections
     fn classify_tcp_endpoint_separates_proxy_ipc_and_remote() {
         let ports = [7897, 7890];
         assert_eq!(classify_tcp_endpoint("127.0.0.1", 7897, &ports, false).0, "via_local_proxy");
-        assert_eq!(classify_tcp_endpoint("::1", 45123, &ports, false).0, "via_local_proxy");
+        assert_eq!(classify_tcp_endpoint("::1", 45123, &ports, false).0, "local_ipc");
+        assert!(classify_tcp_endpoint("127.0.0.1", 7897, &ports, false).1.contains("未确认"));
+        let summary = build_process_egress_summary(2, 1, 1, 0, true, &[]);
+        assert!(!summary.contains("接管") && summary.contains("未确认"));
         assert_eq!(classify_tcp_endpoint("127.0.0.1", 9222, &ports, false).0, "local_ipc");
         assert_eq!(classify_tcp_endpoint("104.18.32.47", 443, &ports, false).0, "direct_remote");
-        assert!(classify_tcp_endpoint("104.18.32.47", 443, &ports, true).1.contains("TUN"));
+        let (_, note) = classify_tcp_endpoint("104.18.32.47", 443, &ports, true);
+        assert!(note.contains("TUN") && note.contains("未确认"));
     }
 
     #[test]

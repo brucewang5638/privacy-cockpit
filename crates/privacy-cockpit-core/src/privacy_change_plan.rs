@@ -1824,9 +1824,13 @@ pub fn apply_change_plan_full_at(
         }
         let new_bytes = p.new_bytes.expect("validated bytes present");
         let (backup_path, backup_sha256, exp) = if p.existed_before {
-            match create_unique_backup(app_privacy_dir, &op_id, &p.target_path) {
-                Ok((bp, bsha)) => {
-                    let _ = register_managed_backup(
+            // 预检后原件仍可能变化；只有内容一致且登记成功才可覆盖。
+            let managed = create_unique_backup(app_privacy_dir, &op_id, &p.target_path)
+                .and_then(|(bp, bsha)| {
+                    if p.live_sha.as_ref() != Some(&bsha) {
+                        return Err("预览后文件已变化，请重新检查。".into());
+                    }
+                    register_managed_backup(
                         app_privacy_dir,
                         ManagedBackupRecord {
                             backup_path: bp.clone(),
@@ -1837,9 +1841,11 @@ pub fn apply_change_plan_full_at(
                             created_at: now,
                             expires_at: backup_expires_at,
                         },
-                    );
-                    (Some(bp), Some(bsha), Some(backup_expires_at))
-                }
+                    )?;
+                    Ok((bp, bsha))
+                });
+            match managed {
+                Ok((bp, bsha)) => (Some(bp), Some(bsha), Some(backup_expires_at)),
                 Err(e) => {
                     records.push(OperationTargetRecord {
                         target_id: p.joined_ids,
@@ -2006,6 +2012,7 @@ pub fn restore_operation_at(
 
     let mut restore_items = Vec::new();
     let scope = journal[pos].scope.clone();
+    let managed = load_backup_manifest_at(app_privacy_dir);
 
     for item in &mut journal[pos].items {
         if item.apply_status != "applied" {
@@ -2078,9 +2085,19 @@ pub fn restore_operation_at(
             };
             let expired = item.backup_expires_at.is_some_and(|exp| exp < now);
             let backup_path = PathBuf::from(bp_str);
-            if expired || !backup_path.is_file() {
+            // 强制覆盖仅解决目标冲突。备份仍须归属本次操作、对应原路径且未过期。
+            let trusted = is_under_app_backups_dir(app_privacy_dir, &backup_path)
+                && managed.iter().any(|rec| {
+                    rec.op_id == op_id && rec.target_id == item.target_id
+                        && rec.source_file_path == item.file_path && rec.backup_path == *bp_str
+                        && rec.expires_at >= now && Some(&rec.sha256) == item.backup_sha256.as_ref()
+                        && Some(&rec.sha256) == item.before_sha256.as_ref()
+                });
+            if expired || !trusted || !backup_path.is_file() {
                 let msg = if expired {
                     "备份已超过保留期限，不可自动恢复。"
+                } else if !trusted {
+                    "备份登记与原文件不一致或无法核实，已保留当前文件。"
                 } else {
                     "关联的备份文件已不存在或被移动。"
                 };
@@ -2107,28 +2124,26 @@ pub fn restore_operation_at(
             let backup_bytes = fs::read(&backup_path)
                 .map_err(|e| format!("读取备份文件失败：{e}"))?;
             let actual_bsha = sha256_hex(&backup_bytes);
-            if let Some(ref expected_bsha) = item.backup_sha256 {
-                if &actual_bsha != expected_bsha {
-                    item.restore_status = Some("backup_missing".to_string());
-                    restore_items.push(OperationTargetRecord {
-                        target_id: item.target_id.clone(),
-                        client: item.client.clone(),
-                        title: item.title.clone(),
-                        file_path: item.file_path.clone(),
-                        existed_before: true,
-                        before_sha256: item.before_sha256.clone(),
-                        after_sha256: live_sha,
-                        backup_path: Some(bp_str.clone()),
-                        backup_sha256: Some(actual_bsha),
-                        backup_expires_at: item.backup_expires_at,
-                        apply_status: "failed".to_string(),
-                        error: Some("备份完整性校验失败，已拒绝恢复。".to_string()),
-                        restore_status: Some("backup_missing".to_string()),
-                        restored_at: None,
-                        conflict_diff: None,
-                    });
-                    continue;
-                }
+            if item.backup_sha256.as_ref() != Some(&actual_bsha) {
+                item.restore_status = Some("backup_missing".to_string());
+                restore_items.push(OperationTargetRecord {
+                    target_id: item.target_id.clone(),
+                    client: item.client.clone(),
+                    title: item.title.clone(),
+                    file_path: item.file_path.clone(),
+                    existed_before: true,
+                    before_sha256: item.before_sha256.clone(),
+                    after_sha256: live_sha,
+                    backup_path: Some(bp_str.clone()),
+                    backup_sha256: Some(actual_bsha),
+                    backup_expires_at: item.backup_expires_at,
+                    apply_status: "failed".to_string(),
+                    error: Some("备份完整性校验失败，已拒绝恢复。".to_string()),
+                    restore_status: Some("backup_missing".to_string()),
+                    restored_at: None,
+                    conflict_diff: None,
+                });
+                continue;
             }
             atomic_write_bytes_no_bak(&target_path, &backup_bytes)?;
             item.restore_status = Some("restored".to_string());
@@ -2705,6 +2720,41 @@ mod tests {
         let ws = plan.targets.iter().find(|t| t.target_id == "workspace_codexignore").unwrap();
         assert_eq!(ws.action_kind, "blocked");
         assert_eq!(fs::read_to_string(&bad_cfg).unwrap(), "[[broken toml ===\n");
+    }
+
+    #[test]
+    fn restore_requires_original_digest_and_managed_path_even_when_forced() {
+        let dir = tempdir().unwrap();
+        let app = dir.path().join("app");
+        let hooks = app.join("hooks");
+        let home = dir.path().join("home");
+        let config = home.join(".codex/config.toml");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(&config, "model = \"x\"\n").unwrap();
+        let plan = build_change_plan_at(&app, "codex", &["telemetry".into()], &home, &hooks,
+            None, "standard").unwrap();
+        let ids: Vec<_> = plan.targets.iter().map(|t| t.target_id.clone()).collect();
+        let op = apply_change_plan_at(&app, &hooks, &plan.plan_id, "codex", &ids, 30).unwrap();
+        let applied = fs::read(&config).unwrap();
+        let backup = op.items[0].backup_path.as_ref().unwrap();
+        let external = dir.path().join("unmanaged.bak");
+        fs::copy(backup, &external).unwrap();
+        // 强制覆盖只能解除当前文件冲突，不能跳过备份来源与原始内容的校验。
+        for case in 0..3 {
+            let mut changed = op.clone();
+            match case {
+                0 => changed.items[0].backup_path = Some(external.display().to_string()),
+                1 => changed.items[0].backup_sha256 = None,
+                _ => changed.items[0].before_sha256 = Some(sha256_hex(b"other")),
+            }
+            save_operations_at(&app, &[changed]).unwrap();
+            let result = restore_operation_at(&app, &op.op_id, None, true).unwrap();
+            assert_eq!(result.status, "failed", "case {case}");
+            assert_eq!(fs::read(&config).unwrap(), applied);
+        }
+        save_operations_at(&app, &[op.clone()]).unwrap();
+        let restored = restore_operation_at(&app, &op.op_id, None, false).unwrap();
+        assert_eq!(restored.items[0].restore_status.as_deref(), Some("restored"));
     }
 
     #[test]

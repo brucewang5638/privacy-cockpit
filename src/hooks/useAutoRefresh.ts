@@ -11,29 +11,29 @@ import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { TauriEvent, type UnlistenFn } from "@tauri-apps/api/event";
 import { reconcileAntigravityActiveAccount } from '../services/accountService';
-import { useAccountStore } from '../stores/useAccountStore';
-import { useGeminiAccountStore } from '../stores/useGeminiAccountStore';
+import { useAccountStore } from '../stores/accounts/useAccountStore';
+import { useGeminiAccountStore } from '../stores/accounts/useGeminiAccountStore';
 import { GEMINI_DEFAULT_REFRESH_MINUTES, refreshAllGeminiDesktopAccounts, type GeminiRefreshConfig } from '../services/geminiDesktopService';
-import { isPlatformDisabled } from '../stores/usePlatformLayoutStore';
+import { isPlatformDisabled } from '../stores/shell/usePlatformLayoutStore';
 import { isPlatformAvailable } from '../types/platform';
-import { useCodexAccountStore } from '../stores/useCodexAccountStore';
-import { useClaudeAccountStore } from '../stores/useClaudeAccountStore';
-import { useGitHubCopilotAccountStore } from '../stores/useGitHubCopilotAccountStore';
-import { useWindsurfAccountStore } from '../stores/useWindsurfAccountStore';
-import { useKiroAccountStore } from '../stores/useKiroAccountStore';
-import { useCursorAccountStore } from '../stores/useCursorAccountStore';
-import { useGrokAccountStore } from '../stores/useGrokAccountStore';
-import { useCodebuddyAccountStore } from '../stores/useCodebuddyAccountStore';
-import { useCodebuddyCnAccountStore } from '../stores/useCodebuddyCnAccountStore';
-import { useWorkbuddyAccountStore } from '../stores/useWorkbuddyAccountStore';
-import { useWorkbuddyAiAccountStore } from '../stores/useWorkbuddyAiAccountStore';
-import { useMinimaxCodeAccountStore } from '../stores/useMinimaxCodeAccountStore';
-import { useQoderAccountStore } from '../stores/useQoderAccountStore';
-import { useQoderCnAccountStore } from '../stores/useQoderCnAccountStore';
-import { useZcodeAccountStore } from '../stores/useZcodeAccountStore';
-import { useT3codeAccountStore } from '../stores/useT3codeAccountStore';
-import { useTraeAccountStore } from '../stores/useTraeAccountStore';
-import { useZedAccountStore } from '../stores/useZedAccountStore';
+import { useCodexAccountStore } from '../stores/accounts/useCodexAccountStore';
+import { readClaudeCurrentIds, useClaudeAccountStore } from '../stores/accounts/useClaudeAccountStore';
+import { useGitHubCopilotAccountStore } from '../stores/accounts/useGitHubCopilotAccountStore';
+import { useWindsurfAccountStore } from '../stores/accounts/useWindsurfAccountStore';
+import { useKiroAccountStore } from '../stores/accounts/useKiroAccountStore';
+import { useCursorAccountStore } from '../stores/accounts/useCursorAccountStore';
+import { useGrokAccountStore } from '../stores/accounts/useGrokAccountStore';
+import { useCodebuddyAccountStore } from '../stores/accounts/useCodebuddyAccountStore';
+import { useCodebuddyCnAccountStore } from '../stores/accounts/useCodebuddyCnAccountStore';
+import { useWorkbuddyAccountStore } from '../stores/accounts/useWorkbuddyAccountStore';
+import { useWorkbuddyAiAccountStore } from '../stores/accounts/useWorkbuddyAiAccountStore';
+import { useMinimaxCodeAccountStore } from '../stores/accounts/useMinimaxCodeAccountStore';
+import { useQoderAccountStore } from '../stores/accounts/useQoderAccountStore';
+import { useQoderCnAccountStore } from '../stores/accounts/useQoderCnAccountStore';
+import { useZcodeAccountStore } from '../stores/accounts/useZcodeAccountStore';
+import { useT3codeAccountStore } from '../stores/accounts/useT3codeAccountStore';
+import { useTraeAccountStore } from '../stores/accounts/useTraeAccountStore';
+import { useZedAccountStore } from '../stores/accounts/useZedAccountStore';
 import { getGitHubCopilotAccountDisplayEmail } from '../types/githubCopilot';
 import { getWindsurfAccountDisplayEmail } from '../types/windsurf';
 import { getKiroAccountDisplayEmail } from '../types/kiro';
@@ -218,8 +218,7 @@ export function useAutoRefresh() {
   const fetchCodexAccounts = useCodexAccountStore((state) => state.fetchAccounts);
   const fetchCurrentCodexAccount = useCodexAccountStore((state) => state.fetchCurrentAccount);
   const refreshAllClaudeQuotas = useClaudeAccountStore((state) => state.refreshAllTokens);
-  const fetchCurrentClaudeAccountId = useClaudeAccountStore((state) => state.fetchCurrentAccountId);
-  const refreshClaudeQuota = useClaudeAccountStore((state) => state.refreshToken);
+  const refreshClaudeQuotas = useClaudeAccountStore((state) => state.refreshSelectedTokens);
   const refreshAllGhcpTokens = useGitHubCopilotAccountStore((state) => state.refreshAllTokens);
   const fetchCurrentGhcpAccountId = useGitHubCopilotAccountStore((state) => state.fetchCurrentAccountId);
   const refreshGhcpToken = useGitHubCopilotAccountStore((state) => state.refreshToken);
@@ -547,7 +546,11 @@ export function useAutoRefresh() {
                 await refreshAllClaudeQuotas();
               },
               runCurrentRefresh: async () => {
-                await runProviderCurrentRefresh(fetchCurrentClaudeAccountId, refreshClaudeQuota);
+                // 批量刷新在两端都尝试后只回读一次列表，单端失败不会跳过另一端。
+                const ids = await readClaudeCurrentIds(useClaudeAccountStore.getState().accounts);
+                if (!ids.length) return;
+                const result = await refreshClaudeQuotas(ids);
+                if (result.failed) throw new Error(result.firstError || 'Claude 额度未全部更新。');
               },
             },
             {
@@ -972,7 +975,6 @@ export function useAutoRefresh() {
   }, [
     executeWithGuard,
     fetchCodexAccounts,
-    fetchCurrentClaudeAccountId,
     fetchCurrentCodexAccount,
     fetchCurrentCursorAccountId,
     fetchCurrentGrokAccountId,
@@ -1002,7 +1004,7 @@ export function useAutoRefresh() {
     refreshAllWorkbuddyAiTokens,
     refreshAllMinimaxCodeTokens,
     refreshAllZedTokens,
-    refreshClaudeQuota,
+    refreshClaudeQuotas,
     refreshCursorToken,
     refreshGrokToken,
     refreshGhcpToken,

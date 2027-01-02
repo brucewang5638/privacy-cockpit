@@ -1,8 +1,15 @@
 // System commands 统一入口。
 // 按配置模型、备份/WebDAV、网络/通用设置和应用命令职责拆分，
 // 通过 include! 保持 Tauri command 注册路径与调用行为不变。
+use crate::modules::general_config_patch::{
+    apply_general_config_updates, sanitize_startup_wakeup_delay_seconds,
+};
 include!("system_config_types.rs");
 include!("system_backup_webdav.rs");
+
+#[cfg(test)]
+#[path = "system_delivery_tests.rs"]
+mod delivery_tests;
 include!("system_mfa_recovery.rs");
 include!("system_mfa_vault.rs");
 include!("system_apikey_fun_vault.rs");
@@ -14,14 +21,6 @@ include!("system_app_commands.rs");
 pub async fn load_ui_preferences() -> Result<modules::ui_preferences::UiPreferences, String> {
     tauri::async_runtime::spawn_blocking(modules::ui_preferences::load_ui_preferences)
         .await.map_err(|error| format!("读取界面偏好任务失败: {}", error))?
-}
-
-#[tauri::command]
-pub async fn save_ui_preferences(
-    values: std::collections::BTreeMap<String, String>,
-) -> Result<modules::ui_preferences::UiPreferences, String> {
-    tauri::async_runtime::spawn_blocking(move || modules::ui_preferences::save_ui_preferences(values))
-        .await.map_err(|error| format!("保存界面偏好任务失败: {}", error))?
 }
 
 #[tauri::command]

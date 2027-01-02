@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
 
 use crate::models::codex::CodexAccount;
 use crate::modules::codex_account;
@@ -84,24 +83,6 @@ fn text(value: &Value) -> Option<&str> {
         .as_str()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-}
-
-pub(crate) fn scoped_rows(
-    scope: &[String],
-    accounts: &[CodexAccount],
-    now: i64,
-    hide_relay_balance: bool,
-) -> Vec<ProviderPoolQuota> {
-    let accounts: HashMap<_, _> = accounts
-        .iter()
-        .map(|account| (account.id.as_str(), account))
-        .collect();
-    let mut seen = HashSet::new();
-    scope
-        .iter()
-        .filter(|id| seen.insert(id.as_str()))
-        .filter_map(|id| project(accounts.get(id.as_str())?, now, hide_relay_balance))
-        .collect()
 }
 
 pub(super) fn project(

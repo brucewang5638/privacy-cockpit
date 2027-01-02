@@ -1,3 +1,4 @@
+import { localeChunks } from './scripts/locale-chunks';
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -14,7 +15,7 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(async () => ({
   root: projectRoot,
-  plugins: [codexModelProjection(projectRoot), react(), assertReactSingleton()],
+  plugins: [localeChunks(), codexModelProjection(projectRoot), react(), assertReactSingleton()],
   resolve: {
     dedupe: ["react", "react-dom", "scheduler"],
     preserveSymlinks: false,
@@ -24,6 +25,12 @@ export default defineConfig(async () => ({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (id.startsWith("\0virtual:cockpit-codex-locale/")) return "locale-codex-" + id.split("/").pop();
+          if (id.endsWith(".cockpit-locale.js")) return "locale-" + id.split("/").pop()!.split(".")[0];
+          if (id.includes("/node_modules/echarts/")) return "charts";
+          if (id.includes("/node_modules/zrender/")) return "chart-renderer";
+          if (id.includes("/resources/codex/")) return "codex-resources";
+
           if (id.includes("node_modules")) {
             if (
               id.includes("/react/") ||
@@ -47,11 +54,17 @@ export default defineConfig(async () => ({
             return "vendor";
           }
 
+          // 数据模型可由多个入口共享，独立拆包避免把服务和账号状态互相拉入。
+          if (id.includes("/src/types/")) return "models";
+          if (id.includes("/src/services/") && !/\/(apiKeyFunVault|vault\/|updateService|scheduledBackupService)/.test(id)) {
+            return "services";
+          }
           if (id.includes("/src/i18n/")) {
             return "i18n-core";
           }
 
           if (
+            id.includes("/src/services/updateService") ||
             id.includes("/src/components/UpdateNotification") ||
             id.includes("/src/components/VersionJumpNotification") ||
             id.includes("/src/utils/updater")

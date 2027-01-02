@@ -3,7 +3,7 @@ import { isCodexLaunchCancelled } from './codexLaunchCancellation';
 import {
   isCodexPathRecoveryManaged,
   requestCodexPathRecovery,
-} from '../stores/useCodexPathRecoveryStore';
+} from '../stores/accounts/useCodexPathRecoveryStore';
 
 type LegacyRetry = {
   kind: 'default' | 'instance' | 'switchAccount';
@@ -11,7 +11,7 @@ type LegacyRetry = {
   accountId?: string;
 } | {
   kind: 'codexCommand';
-  command: 'switch_codex_account' | 'codex_local_access_activate';
+  command: 'switch_codex_account';
   args: Record<string, unknown>;
 };
 
@@ -19,8 +19,9 @@ type LegacyRetry = {
 export function recoverLegacyCodexPath(retry?: LegacyRetry): void {
   if (isCodexPathRecoveryManaged()) return;
   if (retry?.kind === 'codexCommand') {
-    if (retry.command !== 'switch_codex_account' && retry.command !== 'codex_local_access_activate') return;
-    const command = retry.command;
+    // 原生事件可能来自旧窗口，仅允许恢复仍在注册表中的切号操作。
+    if (retry.command !== 'switch_codex_account') return;
+    const command = 'switch_codex_account';
     const args = { ...retry.args, pathRecoveryManaged: true };
     void requestCodexPathRecovery(() => invoke(command, args), {
       key: JSON.stringify(['legacy-codex-command', command, args]),

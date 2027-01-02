@@ -669,16 +669,6 @@ fn session_meta_id(meta: &JsonValue) -> Option<String> {
         })
 }
 
-fn split_line_ending(segment: &str) -> (&str, &str) {
-    if let Some(line) = segment.strip_suffix("\r\n") {
-        (line, "\r\n")
-    } else if let Some(line) = segment.strip_suffix('\n') {
-        (line, "\n")
-    } else {
-        (segment, "")
-    }
-}
-
 fn collect_rollout_thread_facts(
     data_dir: &Path,
     selection: &RepairTargetSelection,

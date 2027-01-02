@@ -1,4 +1,4 @@
-import type { QuickSettingsType } from '../../components/QuickSettingsPopover';
+import { PLATFORM_PAGE_MAP } from '../../types/platform';
 import { isPageAvailable, type Page } from '../../types/navigation';
 import { resolveAntigravityStartupTarget } from '../../utils/antigravityRuntimeTarget';
 import type { CliPathApp } from '../../utils/cliLaunchPath';
@@ -7,49 +7,17 @@ import type { LaunchPathApp } from '../../utils/appLaunchPath';
 export const ACTIVE_PAGE_STORAGE_KEY = 'agtools.active_page';
 export const EXTERNAL_IMPORT_DEDUPE_WINDOW_MS = 30 * 1000;
 
+// 侧栏、启动偏好与实际挂载共用同一份页面集合，不能恢复到已下线的空白页。
+const vaultPages = new Set<Page>(['claude-cli', ...Object.values(PLATFORM_PAGE_MAP)]);
+vaultPages.delete('codex-api-service');
+
+export function isVaultPage(page: Page): boolean {
+  return vaultPages.has(page);
+}
+
 export const RENDERABLE_PAGE_VALUES: readonly Page[] = [
-  'dashboard',
-  'api-relay',
-  'overview',
-  'gemini-desktop',
-  'antigravity-usage',
-  'antigravity-forecast',
-  'codex',
-  'claude',
-  'claude-cli',
-  'codex-api-service',
-  'github-copilot',
-  'windsurf',
-  'kiro',
-  'cursor',
-  'grok',
-  'codebuddy',
-  'codebuddy-cn',
-  'qoder',
-  'qoder-cn',
-  'zcode',
-  't3code',
-  'orca',
-  'trae',
-  'trae-solo',
-  'trae-cn',
-  'trae-solo-cn',
-  'workbuddy',
-  'workbuddy_ai',
-  'minimaxcode',
-  'zed',
-  'privacy-shield',
-  'model-providers',
-  'extensions-hub',
-  'data-manager',
-  'warmup',
-  'usage-forecast',
-  'wakeup',
-  'verification',
-  'mcp-manager',
-  'skills-manager',
-  'manual',
-  'settings',
+  'dashboard', ...vaultPages, 'privacy-shield', 'extensions-hub', 'data-manager',
+  'usage-forecast', 'mcp-manager', 'skills-manager', 'settings',
 ];
 
 export const RENDERABLE_PAGE_SET = new Set<string>(RENDERABLE_PAGE_VALUES.filter(isPageAvailable));
@@ -57,6 +25,8 @@ export const RENDERABLE_PAGE_SET = new Set<string>(RENDERABLE_PAGE_VALUES.filter
 export function normalizeStoredActivePage(value: string | null): Page | null {
   const normalized = value?.trim();
   if (!normalized) return null;
+  if (normalized === 'codex-api-service' || normalized === 'model-providers') return 'codex';
+  if (normalized === 'antigravity-usage' || normalized === 'antigravity-forecast') return 'usage-forecast';
   return RENDERABLE_PAGE_SET.has(normalized) ? (normalized as Page) : null;
 }
 
@@ -65,7 +35,7 @@ export function normalizeStartupPagePreference(value: string | null | undefined)
   if (resolveAntigravityStartupTarget(value)) return 'overview';
   const normalized = value?.trim().toLowerCase();
   if (!normalized || normalized === 'last') return 'last';
-  return RENDERABLE_PAGE_SET.has(normalized) ? (normalized as Page) : 'last';
+  return normalizeStoredActivePage(normalized) ?? 'last';
 }
 
 export interface GeneralConfigTheme {
@@ -132,7 +102,7 @@ export type AppPathMissingDetail = {
     | { kind: 'switchAccount'; accountId?: string; runtimeTarget?: string; launch?: boolean }
     | {
         kind: 'codexCommand';
-        command: 'switch_codex_account' | 'codex_local_access_activate';
+        command: 'switch_codex_account';
         args: Record<string, unknown>;
         runtimeTarget?: undefined;
         instanceId?: undefined;
@@ -279,6 +249,9 @@ export function normalizeQuotaAlertPlatform(platform: string | undefined): Quota
       return 'codex';
     case 'claude':
     case 'claude-cli':
+    case 'claude_manager':
+    case 'claude_code':
+    case 'claude_desktop':
       return 'claude';
     case 'github_copilot':
       return 'github_copilot';
@@ -400,45 +373,17 @@ export function getQuotaAlertTargetPage(platform: QuotaAlertPlatform): Page {
   }
 }
 
-export function getQuotaAlertQuickSettingsType(
-  platform: QuotaAlertPlatform,
-): QuickSettingsType {
-  switch (platform) {
-    case 'codex':
-      return 'codex';
-    case 'claude':
-      return 'claude';
-    case 'github_copilot':
-      return 'github_copilot';
-    case 'windsurf':
-      return 'windsurf';
-    case 'kiro':
-      return 'kiro';
-    case 'cursor':
-      return 'cursor';
-    case 'grok':
-      return 'grok';
-    case 'codebuddy':
-      return 'codebuddy';
-    case 'codebuddy_cn':
-      return 'codebuddy_cn';
-    case 'qoder':
-      return 'qoder';
-    case 'qoder_cn':
-      return 'qoder_cn';
-    case 'trae':
-      return 'trae';
-    case 'workbuddy_ai':
-      return 'workbuddy_ai';
-    case 'workbuddy':
-      return 'workbuddy';
-    case 'minimaxcode':
-      return 'minimaxcode';
-    case 'zed':
-      return 'zed';
-    default:
-      return 'antigravity';
+// Trae 的多个客户端共用账号页，但预警阈值按客户端分别保存。
+export function getQuotaAlertQuickSettingsType(platform: string | undefined) {
+  switch (platform?.replace(/-/g, '_')) {
+    case 'trae_solo': return 'trae_solo';
+    case 'trae_cn': return 'trae_cn';
+    case 'trae_solo_cn': return 'trae_solo_cn';
   }
+  const normalized = normalizeQuotaAlertPlatform(platform);
+  // 旧版事件未传平台时指向 Antigravity，未知平台不能写入它的配置。
+  if (normalized === 'antigravity' && platform && platform !== 'antigravity') return null;
+  return normalized;
 }
 
 export function isElementVisible(element: HTMLElement): boolean {

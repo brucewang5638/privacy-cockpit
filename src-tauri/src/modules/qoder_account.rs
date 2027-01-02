@@ -1,8 +1,8 @@
+use cockpit_core::modules::qoder_account::QODER_ACCOUNT_INDEX_LOCK;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use crate::models::qoder::{QoderAccount, QoderAccountIndex};
 use crate::modules::{account, logger, qoder_identity};
@@ -14,9 +14,6 @@ const QODER_SECRET_USER_INFO_KEY: &str = "secret://aicoding.auth.userInfo";
 const QODER_SECRET_USER_PLAN_KEY: &str = "secret://aicoding.auth.userPlan";
 const QODER_SECRET_CREDIT_USAGE_KEY: &str = "secret://aicoding.auth.creditUsage";
 const QODER_SECRET_ENTERPRISE_USAGE_KEY: &str = "secret://aicoding.auth.enterpriseUsage";
-
-static QODER_ACCOUNT_INDEX_LOCK: std::sync::LazyLock<Mutex<()>> =
-    std::sync::LazyLock::new(|| Mutex::new(()));
 
 #[derive(Debug, Clone, Default)]
 struct QoderSnapshot {
@@ -260,23 +257,6 @@ fn refresh_summary(index: &mut QoderAccountIndex, account: &QoderAccount) {
     index.accounts.push(account.summary());
 }
 
-pub(crate) fn mark_quota_query_error(expected: &QoderAccount, error: String) -> Result<(), String> {
-    let _guard = QODER_ACCOUNT_INDEX_LOCK
-        .lock()
-        .map_err(|_| "QODER_ACCOUNT_BUSY")?;
-    let Some(mut account) = load_account(&expected.id) else {
-        return Ok(());
-    };
-    if account.auth_user_info_raw != expected.auth_user_info_raw
-        || account.auth_user_plan_raw != expected.auth_user_plan_raw
-    {
-        return Ok(());
-    }
-    account.quota_query_last_error = Some(error);
-    account.quota_query_last_error_at = Some(chrono::Utc::now().timestamp_millis());
-    save_account_file(&account)
-}
-
 fn update_existing_account(
     account_id: &str,
     update: impl FnOnce(&mut QoderAccount),
@@ -309,14 +289,6 @@ fn list_accounts_from_index(index: &QoderAccountIndex) -> Vec<QoderAccount> {
 pub fn list_accounts() -> Vec<QoderAccount> {
     let index = load_account_index();
     list_accounts_from_index(&index)
-}
-
-pub(crate) fn list_account_ids() -> Result<Vec<String>, String> {
-    Ok(load_account_index_checked()?
-        .accounts
-        .into_iter()
-        .map(|account| account.id)
-        .collect())
 }
 
 pub fn list_accounts_checked() -> Result<Vec<QoderAccount>, String> {
@@ -961,53 +933,6 @@ fn merge_snapshot(mut snapshot: QoderSnapshot) -> Result<QoderAccount, String> {
     Ok(account)
 }
 
-pub(crate) fn save_refresh(
-    expected: &QoderAccount,
-    user_info: Value,
-    plan: Option<Value>,
-    usage: Option<Value>,
-    quota_error: Option<String>,
-    verified_openapi_origin: Option<String>,
-) -> Result<QoderAccount, String> {
-    let _guard = QODER_ACCOUNT_INDEX_LOCK
-        .lock()
-        .map_err(|_| "QODER_ACCOUNT_BUSY")?;
-    let current = load_account(&expected.id).ok_or("QODER_SESSION_CHANGED")?;
-    if current.auth_user_info_raw != expected.auth_user_info_raw
-        || current.auth_user_plan_raw != expected.auth_user_plan_raw
-    {
-        return Err("QODER_SESSION_CHANGED".into());
-    }
-    let mut index = load_account_index_checked()?;
-    let has_usage = usage.is_some();
-    let mut updated = snapshot_to_account(
-        QoderSnapshot {
-            user_info_raw: Some(user_info),
-            user_plan_raw: plan,
-            credit_usage_raw: usage,
-        },
-        Some(&current),
-    );
-    if verified_openapi_origin.is_some() {
-        updated.verified_openapi_origin = verified_openapi_origin;
-    }
-    updated.quota_query_last_error = quota_error;
-    updated.quota_query_last_error_at = updated
-        .quota_query_last_error
-        .as_ref()
-        .map(|_| chrono::Utc::now().timestamp_millis());
-    // The account card labels quota freshness with `usage_updated_at`, so only a
-    // call that stored a usage snapshot may move it. A token renewal reaches this
-    // function with `usage = None` and would otherwise claim a quota it never read.
-    if has_usage && updated.quota_query_last_error.is_none() {
-        updated.usage_updated_at = Some(now_ts());
-    }
-    save_account_file(&updated)?;
-    refresh_summary(&mut index, &updated);
-    save_account_index(&index)?;
-    Ok(updated)
-}
-
 pub fn upsert_account_from_snapshot(
     user_info_raw: Value,
     user_plan_raw: Option<Value>,
@@ -1018,34 +943,6 @@ pub fn upsert_account_from_snapshot(
         user_plan_raw,
         credit_usage_raw,
     })
-}
-
-/// Builds the account details for a snapshot without touching any store, so
-/// callers that own their own index can persist it themselves.
-pub(crate) fn build_account_from_snapshot(
-    user_info_raw: Value,
-    user_plan_raw: Option<Value>,
-    credit_usage_raw: Option<Value>,
-    existing: Option<&QoderAccount>,
-) -> QoderAccount {
-    snapshot_to_account(
-        QoderSnapshot {
-            user_info_raw: Some(user_info_raw),
-            user_plan_raw,
-            credit_usage_raw,
-        },
-        existing,
-    )
-}
-
-pub fn get_default_qoder_state_db_path() -> Option<PathBuf> {
-    let data_root = crate::modules::qoder_instance::get_default_qoder_user_data_dir().ok()?;
-    Some(
-        data_root
-            .join("User")
-            .join("globalStorage")
-            .join("state.vscdb"),
-    )
 }
 
 fn resolve_state_db_path_for_user_data_dir(user_data_dir: &str) -> PathBuf {
@@ -1090,33 +987,8 @@ fn read_local_session_with_mode(
     }))
 }
 
-fn read_local_session(root: &Path) -> Result<Option<QoderSnapshot>, String> {
-    read_local_session_with_mode(root, false)
-}
-
 fn read_local_session_passive(root: &Path) -> Result<Option<QoderSnapshot>, String> {
     read_local_session_with_mode(root, true)
-}
-
-pub(crate) fn local_session_matches(root: &Path, account: &QoderAccount) -> Result<bool, String> {
-    let Some(snapshot) = read_local_session(root)? else {
-        return Ok(false);
-    };
-    let user_id = extract_snapshot_user_id(&snapshot);
-    let email = extract_snapshot_email(&snapshot);
-    let local_token =
-        crate::modules::qoder_oauth::access_token_from_info(snapshot.user_info_raw.as_ref());
-    let account_token =
-        crate::modules::qoder_oauth::access_token_from_info(account.auth_user_info_raw.as_ref());
-    Ok(
-        same_identity(account, &snapshot, user_id.as_deref(), email.as_deref())
-            && (local_token == account_token
-                || qoder_identity::field(snapshot.user_info_raw.as_ref(), "refreshToken")
-                    .is_some_and(|token| {
-                        qoder_identity::field(account.auth_user_info_raw.as_ref(), "refreshToken")
-                            == Some(token)
-                    })),
-    )
 }
 
 pub fn import_from_local() -> Result<Option<QoderAccount>, String> {

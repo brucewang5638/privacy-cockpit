@@ -1,22 +1,18 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, OnceLock, RwLock, atomic::{AtomicBool, AtomicU64, Ordering}};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, OnceLock, RwLock, atomic::{AtomicBool, Ordering}};
 
-use reqwest::Client;
 use serde_json::{Map, Value};
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::OnceCell;
 
 use super::{
-    atomic_write, codex_account::is_retired_gpt55_model, codex_wakeup::is_codex_model_before_5_5,
-    codex_model_prices::{self, PriceBook}, config, logger,
+    codex_account::is_retired_gpt55_model,
+    codex_model_prices::{self, PriceBook}, config,
 };
 
 pub(crate) const MAX_CATALOG_BYTES: usize = 8 * 1024 * 1024;
-const SOURCE_TIMEOUT: Duration = Duration::from_secs(8);
-const PRIMARY_URL: &str = "https://raw.githubusercontent.com/router-for-me/models/refs/heads/main/codex_client_models.json";
-const SECONDARY_URL: &str = "https://models.router-for.me/codex_client_models.json";
+
 // Upstream jlcodes99/cockpit-tools model/price URLs are intentionally removed;
 // Privacy Cockpit defaults strictly to bundled catalog + bundled prices with no background polling.
 pub(crate) const GPT_6_2_SOL_MODEL_ID: &str = "gpt-6.2-sol";
@@ -46,8 +42,6 @@ static ACTIVE: LazyLock<RwLock<CatalogSnapshot>> = LazyLock::new(|| RwLock::new(
 }));
 static CACHE_LOADED: OnceCell<()> = OnceCell::const_new();
 static WORKER_STARTED: AtomicBool = AtomicBool::new(false);
-static REFRESH_GENERATION: AtomicU64 = AtomicU64::new(0);
-static REFRESH: Mutex<Option<RefreshReport>> = Mutex::const_new(None);
 
 struct CatalogSnapshot {
     models: Arc<Value>,
@@ -55,19 +49,9 @@ struct CatalogSnapshot {
     source: CatalogSource,
 }
 
-#[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RefreshReport {
-    models_updated: bool,
-    prices_updated: bool,
-    model_error: Option<String>,
-    price_error: Option<String>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CatalogSource {
-    Downloaded,
     Cache,
     Embedded,
 }
@@ -89,10 +73,6 @@ fn embedded() -> Arc<Value> {
 
 pub(crate) fn snapshot() -> Arc<Value> {
     ACTIVE.read().unwrap_or_else(|err| err.into_inner()).models.clone()
-}
-
-pub(crate) fn prices() -> Arc<PriceBook> {
-    ACTIVE.read().unwrap_or_else(|err| err.into_inner()).prices.clone()
 }
 
 pub(crate) async fn initialize() {
@@ -135,129 +115,6 @@ async fn load_cached_data() {
     }).await;
 }
 
-pub(crate) async fn refresh() -> RefreshReport {
-    load_cached_data().await;
-    let generation = REFRESH_GENERATION.load(Ordering::Acquire);
-    let mut last = REFRESH.lock().await;
-    if REFRESH_GENERATION.load(Ordering::Relaxed) != generation {
-        if let Some(report) = last.as_ref() {
-            return report.clone();
-        }
-    }
-    let report = refresh_remote().await;
-    if report.model_error.is_some() || report.price_error.is_some() {
-        logger::log_warn(&format!("[Codex catalog] Refresh status: models={:?}, prices={:?}",
-            report.model_error, report.price_error));
-    }
-    *last = Some(report.clone());
-    REFRESH_GENERATION.fetch_add(1, Ordering::Release);
-    if report.models_updated || report.prices_updated {
-        super::codex_local_access::emit_local_access_state_updated();
-    }
-    if source() != CatalogSource::Embedded {
-        super::codex_account::schedule_official_model_sync();
-    }
-    report
-}
-
-async fn refresh_remote() -> RefreshReport {
-    if !config::get_user_config().external_network_enabled {
-        return RefreshReport {
-            models_updated: false,
-            prices_updated: false,
-            model_error: Some("External network disabled; using bundled model catalog".into()),
-            price_error: Some("External network disabled; using bundled model prices".into()),
-        };
-    }
-    let client = Client::builder().https_only(true)
-        .redirect(reqwest::redirect::Policy::limited(3))
-        .timeout(SOURCE_TIMEOUT).connect_timeout(Duration::from_secs(4)).build();
-    let client = match client {
-        Ok(client) => client,
-        Err(error) => return RefreshReport {
-            models_updated: false, prices_updated: false,
-            model_error: Some(error.to_string()), price_error: Some(error.to_string()),
-        },
-    };
-    let models = fetch_configured_catalog(&client).await;
-    let price_bytes: Result<Vec<u8>, String> = Err("Using bundled model prices".into());
-    let result = tokio::task::spawn_blocking(move || {
-        let prices = price_bytes.and_then(|bytes| codex_model_prices::parse_remote(&bytes).map(|book| (book, bytes)));
-        let (models_path, prices_path) = cache_paths();
-        let report = activate_remote(&ACTIVE, &models_path, &prices_path, models, prices);
-        if report.models_updated {
-            super::codex_local_access::refresh_api_service_experimental_model_ids();
-        }
-        report
-    }).await;
-    result.unwrap_or_else(|error| RefreshReport {
-        models_updated: false, prices_updated: false,
-        model_error: Some(error.to_string()), price_error: Some(error.to_string()),
-    })
-}
-
-async fn fetch_configured_catalog(client: &Client) -> Option<Value> {
-    fetch_catalog(client, &[PRIMARY_URL, SECONDARY_URL], SOURCE_TIMEOUT).await
-}
-
-fn activate_remote(
-    active: &RwLock<CatalogSnapshot>,
-    models_path: &Path,
-    prices_path: &Path,
-    models: Option<Value>,
-    prices: Result<(PriceBook, Vec<u8>), String>,
-) -> RefreshReport {
-    let (current_models, current_revision) = {
-        let active = active.read().unwrap_or_else(|err| err.into_inner());
-        (Arc::clone(&active.models), active.prices.revision)
-    };
-    let mut report = RefreshReport {
-        models_updated: false, prices_updated: false,
-        model_error: models.is_none().then(|| "Model catalog sources unavailable".into()),
-        price_error: None,
-    };
-    let downloaded = models.is_some();
-    let models = models.filter(|value| value != current_models.as_ref()).map(|value| {
-        if let Ok(content) = serde_json::to_string(&value) {
-            save_cache(models_path, &content);
-        }
-        Arc::new(value)
-    });
-    let prices = match prices {
-        Ok((book, bytes)) if book.revision > current_revision => {
-            if let Ok(content) = std::str::from_utf8(&bytes) {
-                save_cache(prices_path, content);
-            }
-            Some(Arc::new(book))
-        }
-        Ok(_) => None,
-        Err(error) => {
-            report.price_error = Some(error);
-            None
-        }
-    };
-    // Change both sources as a unit; a failed source keeps its last good value.
-    let mut active = active.write().unwrap_or_else(|err| err.into_inner());
-    if downloaded {
-        active.source = CatalogSource::Downloaded;
-    }
-    if let Some(models) = models {
-        active.models = models;
-        report.models_updated = true;
-    }
-    if let Some(prices) = prices {
-        active.prices = prices;
-        report.prices_updated = true;
-    }
-    report
-}
-
-fn save_cache(path: &Path, content: &str) {
-    if let Err(error) = atomic_write::write_string_atomic(path, content) {
-        logger::log_warn(&format!("[Codex catalog] Failed to persist {:?}: {error}", path.file_name()));
-    }
-}
-
 fn read_cache(path: &Path) -> Result<Value, String> {
     parse_and_merge(&read_cache_bytes(path)?)
 }
@@ -274,44 +131,6 @@ fn read_cache_bytes(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-async fn fetch_bytes(client: &Client, url: &str, timeout: Duration) -> Result<Vec<u8>, String> {
-    tokio::time::timeout(timeout, async {
-            let mut response = client
-                .get(url)
-                .send()
-                .await
-                .map_err(|error| error.to_string())?;
-            if response.status() != reqwest::StatusCode::OK {
-                return Err(format!("HTTP {}", response.status()));
-            }
-            let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-                if chunk.len() > MAX_CATALOG_BYTES - bytes.len() {
-                    return Err("catalog exceeds 8 MiB".to_string());
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok(bytes)
-    }).await.map_err(|_| "Codex catalog request timed out".to_string())?
-}
-
-async fn fetch_catalog(client: &Client, urls: &[&str], timeout: Duration) -> Option<Value> {
-    for url in urls {
-        let result = match fetch_bytes(client, url, timeout).await {
-            Ok(bytes) => tokio::task::spawn_blocking(move || parse_and_merge(&bytes)).await
-                .map_err(|error| error.to_string()).and_then(|parsed| parsed),
-            Err(error) => Err(error),
-        };
-        match result {
-            Ok(catalog) => return Some(catalog),
-            Err(error) => logger::log_warn(&format!(
-                "[Codex model catalog] Rejected source {url}: {error}"
-            )),
-        }
-    }
-    None
-}
-
 fn parse_and_merge(bytes: &[u8]) -> Result<Value, String> {
     if bytes.len() > MAX_CATALOG_BYTES {
         return Err("catalog exceeds 8 MiB".to_string());
@@ -320,7 +139,6 @@ fn parse_and_merge(bytes: &[u8]) -> Result<Value, String> {
     validate_catalog(&catalog)?;
     normalize_integer_fields(&mut catalog);
     let models = catalog["models"].as_array_mut().unwrap();
-    models.retain(|model| !is_codex_model_before_5_5(model["slug"].as_str().unwrap()));
     let present: HashSet<String> = models
         .iter()
         .map(|model| normalized_id(model["slug"].as_str().unwrap()))
@@ -367,12 +185,6 @@ fn parse_and_merge(bytes: &[u8]) -> Result<Value, String> {
                 }
             }
         }
-    }
-    if let Some(overrides) = catalog
-        .get_mut("model_overrides")
-        .and_then(Value::as_array_mut)
-    {
-        overrides.retain(|model| !is_codex_model_before_5_5(model["slug"].as_str().unwrap()));
     }
     validate_catalog(&catalog)?;
     if serde_json::to_vec(&catalog)
@@ -579,12 +391,6 @@ pub(crate) fn bundled_recommended_models() -> Vec<(String, String)> {
     recommended_models_from_catalog(&embedded())
 }
 
-pub(crate) fn bundled_model_supports_vision(model_id: &str) -> Option<bool> {
-    let catalog = embedded();
-    let model = catalog["models"].as_array()?.iter().find(|model| model["slug"] == model_id)?;
-    Some(model["input_modalities"].as_array().is_some_and(|values| values.iter().any(|value| value == "image")))
-}
-
 pub(crate) fn recommended_model_rank(id: &str) -> Option<usize> {
     RECOMMENDED_FRONTIER_MODELS
         .into_iter()
@@ -608,7 +414,6 @@ fn recommended_models_from_catalog(catalog: &Value) -> Vec<(String, String)> {
             || matches!(normalized.as_str(), "gpt-reserve" | "codex-auto-review")
             || normalized.contains("image")
             || is_retired_gpt55_model(id)
-            || is_codex_model_before_5_5(id)
         {
             continue;
         }
@@ -634,8 +439,19 @@ fn recommended_models_from_catalog(catalog: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-pub(crate) fn is_recommended_model(id: &str) -> bool {
-    recommended_models()
+#[test]
+fn recommendations_keep_other_versions_when_a_builtin_model_retires() {
+    // 旧过滤器从未屏蔽较早版本。保留用户当前可用的模型，仅排除已退役的内置型号。
+    let models: Vec<_> = ["gpt-5.4", "gpt-5.5", "gpt-5.5-pro", "gpt-5.6"]
         .iter()
-        .any(|model| model.0.eq_ignore_ascii_case(id.trim()))
+        .map(|id| serde_json::json!({
+            "slug": id, "display_name": id, "supported_in_api": true, "visibility": "list"
+        }))
+        .collect();
+    let mut ids: Vec<_> = recommended_models_from_catalog(&serde_json::json!({"models": models}))
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    ids.sort();
+    assert_eq!(ids, ["gpt-5.4", "gpt-5.6"]);
 }

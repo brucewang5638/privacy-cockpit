@@ -1,6 +1,6 @@
 import type { PlatformId } from '../types/platform';
 import type { UnifiedVaultAccount } from './vault/vaultTypes';
-import { auditAccountEgressConsistency, makeAccountPrivacyKey, type AccountPrivacyProfile } from '../stores/useAccountPrivacyStore';
+import { auditAccountEgressConsistency, makeAccountPrivacyKey, type AccountPrivacyProfile } from '../stores/privacy/useAccountPrivacyStore';
 import {
   buildUnifiedProtectionDimensions,
   evaluatePrivacyOverview,

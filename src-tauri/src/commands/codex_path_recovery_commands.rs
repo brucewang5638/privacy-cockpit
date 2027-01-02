@@ -1,30 +1,27 @@
-/// Native menus and background switches do not pass through the frontend
-/// recovery coordinator. Keep their exact operation, not a generic start,
-/// when an early preflight/stop or late startup reports a missing path.
+/// 原生菜单和后台切号不经过前端协调器。仅恢复原来的切号操作，保留账号和启动参数。
 fn codex_path_recovery_payload(
-    command: &str,
     args: serde_json::Value,
     managed: Option<bool>,
     error: &str,
 ) -> Option<serde_json::Value> {
-    if managed == Some(true)
-        || !matches!(
-            command,
-            "switch_codex_account" | "codex_local_access_activate"
-        )
-    {
+    if managed == Some(true) || error.trim() != "APP_PATH_NOT_FOUND:codex" {
         return None;
     }
-    let error = error.trim();
-    let missing = error == "APP_PATH_NOT_FOUND:codex"
-        || error.strip_prefix("Codex API Service 已激活，但客户端启动失败: ")
-            == Some("APP_PATH_NOT_FOUND:codex");
-    missing.then(|| {
-        serde_json::json!({
-            "app": "codex",
-            "retry": { "kind": "codexCommand", "command": command, "args": args }
-        })
-    })
+    Some(serde_json::json!({
+        "app": "codex",
+        "retry": { "kind": "codexCommand", "command": "switch_codex_account", "args": args }
+    }))
+}
+
+#[test]
+fn path_recovery_only_resumes_unmanaged_switches_missing_the_codex_client() {
+    let args = serde_json::json!({"accountId": "a", "launchMode": "cli"});
+    let missing = "APP_PATH_NOT_FOUND:codex";
+    let recovery = codex_path_recovery_payload(args.clone(), None, missing).unwrap();
+    assert_eq!(recovery["retry"]["command"], "switch_codex_account");
+    assert_eq!(recovery["retry"]["args"], args);
+    assert!(codex_path_recovery_payload(args.clone(), Some(true), missing).is_none());
+    assert!(codex_path_recovery_payload(args, None, "APP_PATH_NOT_FOUND:other").is_none());
 }
 
 #[tauri::command]
@@ -83,37 +80,7 @@ async fn switch_codex_account_with_path_recovery(
     ))
     .await;
     if let Err(error) = &result {
-        if let Some(payload) =
-            codex_path_recovery_payload("switch_codex_account", args, path_recovery_managed, error)
-        {
-            let _ = app.emit("app:path_missing", payload);
-        }
-    }
-    result
-}
-
-#[tauri::command]
-pub async fn codex_local_access_activate(
-    app: AppHandle,
-    auto_repair_mode: Option<codex_session_visibility::CodexSessionVisibilityAutoRepairMode>,
-    instance_id: Option<String>,
-    launch_after_switch: Option<bool>,
-    path_recovery_managed: Option<bool>,
-) -> Result<CodexLocalAccessState, String> {
-    let args = serde_json::json!({
-        "autoRepairMode": auto_repair_mode,
-        "instanceId": instance_id,
-        "launchAfterSwitch": launch_after_switch,
-    });
-    let result: Result<CodexLocalAccessState, String> =
-        Err("AI 中转站功能已移除".to_string());
-    if let Err(error) = &result {
-        if let Some(payload) = codex_path_recovery_payload(
-            "codex_local_access_activate",
-            args,
-            path_recovery_managed,
-            error,
-        ) {
+        if let Some(payload) = codex_path_recovery_payload(args, path_recovery_managed, error) {
             let _ = app.emit("app:path_missing", payload);
         }
     }

@@ -1226,7 +1226,7 @@ pub(super) fn extract_selected_zip(
 mod tests {
     use super::*;
     use crate::modules::client_extensions::{
-        discover_targets_with_instance_roots, CodexInstanceRoot,
+        discover_targets_with_instance_roots,
     };
 
     #[test]
@@ -1291,14 +1291,6 @@ mod tests {
         let skill_dir = dir.join(name);
         fs::create_dir_all(&skill_dir).unwrap();
         fs::write(skill_dir.join("SKILL.md"), skill_md).unwrap();
-    }
-
-    fn instance_root(id: &str, name: &str, user_data_dir: &Path) -> CodexInstanceRoot {
-        CodexInstanceRoot {
-            id: id.to_string(),
-            name: name.to_string(),
-            user_data_dir: user_data_dir.to_string_lossy().into_owned(),
-        }
     }
 
     #[test]

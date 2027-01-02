@@ -1,5 +1,7 @@
+import type { ClaudeClient } from '../../types/claude';
+import type { ActiveStates } from './accountIdentity';
 import type { PlatformId } from '../../types/platform';
-import type { AccountSwitchResult } from '../songsongVaultService';
+import type { AccountSwitchResult } from './executeAccountSwitch';
 import type { PlatformActiveAccountState } from './vaultTypes';
 import { maskAccountLabel, maskEmailsInText } from '../../utils/privacy';
 
@@ -81,6 +83,15 @@ export interface SwitchBannerState {
 export interface SwitchNoticeState {
   text: string;
   error?: boolean;
+  confirmedClient?: { key: ClaudeClient; id: string };
+}
+
+// 后续核对可能已经退出、换号或读不到登录态，不能继续展示旧的绿色成功提示。
+export function visibleSwitchNotice(notice: SwitchNoticeState | null, states: ActiveStates) {
+  const target = notice?.confirmedClient;
+  if (!target) return notice;
+  const config = states[target.key]?.localConfig;
+  return config?.status === 'confirmed' && config.accountId === target.id ? notice : null;
 }
 
 export interface SwitchUiFeedback {

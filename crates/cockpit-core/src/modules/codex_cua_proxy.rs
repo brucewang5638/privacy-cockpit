@@ -383,7 +383,7 @@ fn watch(home: &Path, proxy: Option<Proxy>, lifetime: Duration) {
 }
 
 #[cfg(windows)]
-pub(crate) fn prepare(home: Option<&Path>, pairs: &[(&str, String)], inherit: bool) {
+pub fn prepare(home: Option<&Path>, pairs: &[(&str, String)], inherit: bool) {
     let proxy = resolve(pairs, || if inherit { system_proxy() } else { None });
     if let Some(home) = home
         .map(Path::to_owned)

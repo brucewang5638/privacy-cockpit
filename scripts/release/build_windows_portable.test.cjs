@@ -57,7 +57,7 @@ test('builds a portable archive with Tauri Windows root-relative resource_dir() 
   assert.ok(collected.includes('privacy-cockpit.exe'));
   assert.ok(collected.includes('cockpit-cli-bundled.exe'));
   assert.ok(collected.includes('WebView2Loader.dll'));
-  assert.ok(collected.includes('resources/sidecar.exe'));
+  assert.ok(!collected.includes('resources/sidecar.exe'), 'unlisted sidecar must not ship');
   assert.ok(
     collected.includes('scripts/claude-desktop-auth-helper.cjs'),
     'Claude Desktop helper must live at root-relative scripts/ path matching Tauri resource_dir()',
@@ -93,4 +93,53 @@ test('builds a portable archive with Tauri Windows root-relative resource_dir() 
   assert.ok(zipEntrySet.has(`${archivePrefix}README.txt`));
   assert.ok(zipEntrySet.has(`${archivePrefix}cockpit-portable`));
   assert.ok(!zipEntries.some((entry) => entry.includes('cockpit-cliproxy')));
+});
+
+test('便携包只采用当前声明的资源，排除增量构建残留与旧授权脚本', (t) => {
+  const releaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-stale-'));
+  t.after(() => fs.rmSync(releaseDir, { recursive: true, force: true }));
+  const executablePath = path.join(releaseDir, 'privacy-cockpit.exe');
+  const helper = 'scripts/claude-desktop-auth-helper.cjs';
+  for (const name of ['privacy-cockpit.exe', 'cockpit-cli.exe', helper, 'scripts/old.cjs',
+    'licenses/stale.txt', 'resources/auth.json', 'resources/old.exe', 'obsolete.dll']) {
+    const file = path.join(releaseDir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'stale');
+  }
+  const files = collectPortableFiles({ releaseDir, executablePath });
+  const resources = loadDeclaredBundleResources(path.resolve(__dirname, '../..'));
+  assert.deepEqual(files.map(file => file.archivePath).sort(),
+    ['privacy-cockpit.exe', 'cockpit-cli-bundled.exe', ...resources.map(r => r.dstRel)].sort());
+  for (const { srcPath, dstRel } of resources) {
+    assert.deepEqual(fs.readFileSync(files.find(f => f.archivePath === dstRel).sourcePath),
+      fs.readFileSync(srcPath), dstRel);
+  }
+});
+
+test('从成品 ZIP 复核内容，拒绝错版 CLI 和缺失的便携标记', (t) => {
+  const { spawnSync } = require('node:child_process');
+  if (process.platform !== 'win32' && spawnSync('pwsh', ['-Version']).error) {
+    return t.skip('需要 PowerShell 7');
+  }
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-verify-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'privacy-cockpit.exe'), 'app');
+  const cli = path.join(root, 'cockpit-cli.exe');
+  fs.writeFileSync(cli, 'cli');
+  const version = require('../../src-tauri/tauri.conf.json').version;
+  const zip = buildWindowsPortableArchive({ releaseDir: root, outputDir: root, version });
+  const verify = () => spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File',
+    path.join(__dirname, 'verify-windows-portable.ps1'), '-Archive', zip, '-ReleaseDir', root],
+    { windowsHide: true, encoding: 'utf8', timeout: 30000 });
+  const good = verify();
+  assert.equal(good.status, 0, good.stderr || good.error?.message);
+  fs.writeFileSync(cli, 'old');
+  assert.match(verify().stderr, /Content mismatch.*cockpit-cli-bundled/);
+  fs.writeFileSync(cli, 'cli');
+  const bytes = fs.readFileSync(zip);
+  const offset = bytes.lastIndexOf('cockpit-portable');
+  assert.ok(offset > 0);
+  bytes[offset] = 0x78;
+  fs.writeFileSync(zip, bytes);
+  assert.match(verify().stderr, /Unexpected.*xockpit-portable/);
 });

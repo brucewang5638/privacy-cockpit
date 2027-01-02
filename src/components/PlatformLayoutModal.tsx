@@ -31,7 +31,7 @@ import {
 } from 'lucide-react';
 import apiKeyFunIcon from '../assets/icons/apikey-fun.png';
 import { isMenuVisiblePlatform, isTrayPlatform, MENU_VISIBLE_PLATFORM_IDS, PlatformId } from '../types/platform';
-import { useSponsorStore } from '../stores/useSponsorStore';
+import { useSponsorStore } from '../stores/shell/useSponsorStore';
 import { useSideNavEntries } from './layout/useSideNavEntries';
 import { saveDurableUiSetting, WORKSPACE_PINS_KEY } from '../utils/durableUiSettings';
 import { moveLayoutPins, setWorkspacePins } from './workspace/workspaceNavigation';
@@ -51,7 +51,7 @@ import {
   resolveGroupChildName,
   makePlatformEntryId,
   usePlatformLayoutStore,
-} from '../stores/usePlatformLayoutStore';
+} from '../stores/shell/usePlatformLayoutStore';
 import { getPlatformLabel, renderPlatformIcon } from '../utils/platformMeta';
 import { scrollElementIntoView } from '../utils/reducedMotion';
 import {

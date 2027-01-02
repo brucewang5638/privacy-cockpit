@@ -260,6 +260,7 @@ mod windows_impl {
         String::from_utf16_lossy(&buf[..len as usize])
     }
 
+    #[cfg(test)]
     pub(super) fn read_window_app_user_model_id(window: HWND) -> Result<Option<String>, String> {
         let store: IPropertyStore =
             unsafe { SHGetPropertyStoreForWindow(window) }.map_err(|e| e.to_string())?;

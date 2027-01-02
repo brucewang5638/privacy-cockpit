@@ -201,6 +201,7 @@ pub fn restart_specified_app_by_path(custom_path: &str, timeout_secs: u64) -> Re
     start_custom_app_from_path(&path)
 }
 
+#[cfg(not(windows))]
 fn filter_entries_by_expected_launch_path(
     app_label: &str,
     entries: Vec<(u32, Option<String>)>,
@@ -209,6 +210,7 @@ fn filter_entries_by_expected_launch_path(
     filter_entries_by_expected_launch_path_with_options(app_label, entries, expected, false)
 }
 
+#[cfg(not(windows))]
 fn filter_antigravity_entries_by_expected_launch_path(
     app_label: &str,
     entries: Vec<(u32, Option<String>)>,
@@ -217,6 +219,7 @@ fn filter_antigravity_entries_by_expected_launch_path(
     filter_entries_by_expected_launch_path_with_options(app_label, entries, expected, true)
 }
 
+#[cfg(not(windows))]
 fn filter_entries_by_expected_launch_path_with_options(
     app_label: &str,
     entries: Vec<(u32, Option<String>)>,
@@ -1350,9 +1353,10 @@ mod windows_antigravity_legacy_process_tests {
             .spawn()
             .unwrap();
 
-        let reader = std::io::BufReader::new(child.stdout.take().unwrap());
+        // 子测试收到结束信号后还会输出测试摘要。只借用读取器，避免提前断开管道。
+        let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
         assert!(
-            reader
+            (&mut reader)
                 .lines()
                 .map_while(Result::ok)
                 .any(|line| line.trim() == "ready"),
@@ -1364,7 +1368,9 @@ mod windows_antigravity_legacy_process_tests {
             "cockpit-sysinfo-probe-fallback.exe",
         );
         drop(child.stdin.take());
-        let _ = child.wait();
+        std::io::copy(&mut reader, &mut std::io::sink()).unwrap();
+        let status = child.wait().unwrap();
+        assert!(status.success(), "sysinfo probe child failed: {status}");
 
         assert!(
             !probe.needs_powershell_fallback(),
@@ -1657,13 +1663,6 @@ pub(crate) fn same_qoder_profile_path(left: &Path, right: &Path) -> bool {
         == normalize_path_for_compare(&right.to_string_lossy())
 }
 
-fn resolve_trae_target_and_fallback(user_data_dir: Option<&str>) -> Option<(String, bool)> {
-    resolve_trae_target_and_fallback_for_platform(
-        user_data_dir,
-        crate::modules::trae_account::TraePlatformKind::Trae,
-    )
-}
-
 fn resolve_trae_target_and_fallback_for_platform(
     user_data_dir: Option<&str>,
     platform: crate::modules::trae_account::TraePlatformKind,
@@ -1740,12 +1739,6 @@ fn get_default_codex_windows_app_user_data_dirs(default_codex_home: &str) -> Has
         }
     }
     dirs
-}
-
-#[cfg(target_os = "windows")]
-fn is_codex_windows_main_process_command_line(cmdline: &str) -> bool {
-    let lower = cmdline.to_ascii_lowercase();
-    !lower.is_empty() && !is_helper_command_line(&lower) && !lower.contains("crashpad_handler")
 }
 
 #[cfg(target_os = "windows")]
@@ -1960,15 +1953,6 @@ pub fn resolve_qoder_pid(last_pid: Option<u32>, user_data_dir: Option<&str>) -> 
     resolve_qoder_pid_from_entries(last_pid, user_data_dir, &entries)
 }
 
-pub fn resolve_trae_pid_from_entries(
-    last_pid: Option<u32>,
-    user_data_dir: Option<&str>,
-    entries: &[(u32, Option<String>)],
-) -> Option<u32> {
-    let (target, allow_none_for_target) = resolve_trae_target_and_fallback(user_data_dir)?;
-    resolve_pid_from_entries_by_user_data_dir(last_pid, &target, allow_none_for_target, entries)
-}
-
 pub(crate) fn resolve_trae_pid_from_entries_for_platform(
     last_pid: Option<u32>,
     user_data_dir: Option<&str>,
@@ -1978,11 +1962,6 @@ pub(crate) fn resolve_trae_pid_from_entries_for_platform(
     let (target, allow_none_for_target) =
         resolve_trae_target_and_fallback_for_platform(user_data_dir, platform)?;
     resolve_pid_from_entries_by_user_data_dir(last_pid, &target, allow_none_for_target, entries)
-}
-
-pub fn resolve_trae_pid(last_pid: Option<u32>, user_data_dir: Option<&str>) -> Option<u32> {
-    let entries = collect_trae_process_entries();
-    resolve_trae_pid_from_entries(last_pid, user_data_dir, &entries)
 }
 
 pub fn resolve_trae_pid_for_platform(
@@ -3257,10 +3236,6 @@ pub fn collect_qoder_process_entries() -> Vec<(u32, Option<String>)> {
     }
 }
 
-pub fn collect_trae_process_entries() -> Vec<(u32, Option<String>)> {
-    collect_trae_process_entries_for_platform(crate::modules::trae_account::TraePlatformKind::Trae)
-}
-
 pub fn collect_trae_process_entries_for_platform(
     platform: crate::modules::trae_account::TraePlatformKind,
 ) -> Vec<(u32, Option<String>)> {
@@ -3848,12 +3823,6 @@ fn get_default_qoder_user_data_dir_for_os() -> Option<String> {
     crate::modules::qoder_instance::get_default_qoder_user_data_dir()
         .ok()
         .map(|value| value.to_string_lossy().to_string())
-}
-
-fn get_default_trae_user_data_dir_for_os() -> Option<String> {
-    get_default_trae_user_data_dir_for_platform_for_os(
-        crate::modules::trae_account::TraePlatformKind::Trae,
-    )
 }
 
 fn get_default_trae_user_data_dir_for_platform_for_os(

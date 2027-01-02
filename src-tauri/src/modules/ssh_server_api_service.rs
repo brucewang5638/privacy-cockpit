@@ -126,10 +126,6 @@ pub(crate) fn close_api_service_tunnels() {
     tunnels().close(false);
 }
 
-pub(crate) fn api_service_activated() {
-    CHANGED.notify_one();
-}
-
 pub(crate) fn default_binding_saved(binding: Option<&str>) {
     if !binding.is_some_and(codex_instance::is_api_service_bind_account_id) {
         tunnels().close(true);

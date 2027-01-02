@@ -613,7 +613,7 @@ fn out_of_scope_accounts_dropped_in_window(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn analyze_window(
+fn analyze_window(
     id: String,
     index: usize,
     is_current: bool,
@@ -1241,7 +1241,6 @@ fn compute_tier_smart_estimates_and_breakdowns(
         start_ms: i64,
         end_ms: i64,
         account_id: String,
-        tier: String,
         delta: i64,
         start_rem: i32,
         end_rem: i32,
@@ -1300,7 +1299,6 @@ fn compute_tier_smart_estimates_and_breakdowns(
                             start_ms: prev_ts,
                             end_ms: ts,
                             account_id: acc_id.to_string(),
-                            tier: tier.to_string(),
                             delta,
                             start_rem: prev_floor,
                             end_rem: rem,

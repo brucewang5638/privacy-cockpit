@@ -86,7 +86,7 @@ test('dataManagerService enforces browser-preview fail-closed guards and forward
   await assert.rejects(() => preview.exports.deleteAgentSessions('codex', ['p']), /浏览器预览/);
   await assert.rejects(() => preview.exports.exportAgentBackup({}), /浏览器预览/);
   await assert.rejects(() => preview.exports.previewAgentBackup('x.zip'), /浏览器预览/);
-  await assert.rejects(() => preview.exports.importAgentBackup({ archivePath: 'x.zip', conflictPolicy: 'skip' }), /浏览器预览/);
+  await assert.rejects(() => preview.exports.importAgentBackup({ archivePath: 'x.zip', previewId: 'preview', conflictPolicy: 'skip' }), /浏览器预览/);
   await assert.rejects(() => preview.exports.cleanSelfAppTargets(['c1']), /浏览器预览/);
 
   const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
@@ -106,7 +106,7 @@ test('dataManagerService enforces browser-preview fail-closed guards and forward
   await desktop.exports.deleteAgentSessions('codex', ['/tmp/s.jsonl']);
   await desktop.exports.exportAgentBackup({ includeSessions: true });
   await desktop.exports.previewAgentBackup('b.zip');
-  await desktop.exports.importAgentBackup({ archivePath: 'b.zip', conflictPolicy: 'skip' });
+  await desktop.exports.importAgentBackup({ archivePath: 'b.zip', previewId: 'checked', conflictPolicy: 'skip' });
   await desktop.exports.scanOrphanInstances();
   await desktop.exports.deleteOrphanInstances(['/tmp/orphan']);
   await desktop.exports.scanAcpCache();
@@ -131,5 +131,6 @@ test('dataManagerService enforces browser-preview fail-closed guards and forward
   ]);
   assert.equal(plainCalls[1].args.deleteMode, 'trash');
   assert.equal(plainCalls[2].args.backupBeforeDelete, true);
+  assert.equal(plainCalls[5].args.request.previewId, 'checked');
   assert.equal(plainCalls[9].args.includeRecovery, true);
 });

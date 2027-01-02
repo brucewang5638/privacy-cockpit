@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { FolderOpen, RefreshCw, X } from 'lucide-react';
-import { isCodexPathMissingError, useCodexPathRecoveryStore } from '../../stores/useCodexPathRecoveryStore';
+import { isCodexPathMissingError, useCodexPathRecoveryStore } from '../../stores/accounts/useCodexPathRecoveryStore';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { useEscCloseTopmost } from '../../hooks/useEscClose';
 import { useModalScrollLock } from '../../hooks/useModalScrollLock';

@@ -169,50 +169,9 @@ pub async fn set_app_path(app: String, path: String, validate: Option<bool>) -> 
 }
 
 #[tauri::command]
-pub fn set_claude_app_scan_roots(scan_roots: String) -> Result<(), String> {
-    let normalized = scan_roots.trim().to_string();
-    config::patch_user_config(move |current| {
-        current.claude_app_scan_roots = normalized;
-        Ok(())
-    })?;
-    Ok(())
-}
-
-#[tauri::command]
-pub fn set_trae_app_scan_roots(app: Option<String>, scan_roots: String) -> Result<(), String> {
-    let normalized = scan_roots.trim().to_string();
-    let target = app
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("trae")
-        .to_string();
-    config::patch_user_config(move |current| {
-        match target.as_str() {
-            "trae" => current.trae_app_scan_roots = normalized,
-            "trae_solo" => current.trae_solo_app_scan_roots = normalized,
-            "trae_cn" => current.trae_cn_app_scan_roots = normalized,
-            "trae_solo_cn" => current.trae_solo_cn_app_scan_roots = normalized,
-            _ => return Err("鏈煡搴旂敤绫诲瀷".to_string()),
-        }
-        Ok(())
-    })?;
-    Ok(())
-}
-
-#[tauri::command]
 pub fn set_codex_launch_on_switch(enabled: bool) -> Result<(), String> {
     config::patch_user_config(|current| {
         current.codex_launch_on_switch = enabled;
-        Ok(())
-    })?;
-    Ok(())
-}
-
-#[tauri::command]
-pub fn set_codex_local_access_entry_visible(enabled: bool) -> Result<(), String> {
-    config::patch_user_config(|current| {
-        current.codex_local_access_entry_visible = enabled;
         Ok(())
     })?;
     Ok(())
@@ -614,71 +573,6 @@ mod import_bundle_tests {
             .unwrap_err()
             .contains("UTF-8"));
     }
-}
-
-/// 打开指定文件夹（如不存在则创建）
-#[tauri::command]
-pub async fn open_folder(path: String) -> Result<(), String> {
-    let folder_path = std::path::Path::new(&path);
-
-    // 如果目录不存在则创建
-    if !folder_path.exists() {
-        std::fs::create_dir_all(folder_path).map_err(|e| format!("创建文件夹失败: {}", e))?;
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(&path)
-            .spawn()
-            .map(crate::modules::process::background_child_pid)
-            .map_err(|e| format!("打开文件夹失败: {}", e))?;
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer")
-            .arg(&path)
-            .spawn()
-            .map(crate::modules::process::background_child_pid)
-            .map_err(|e| format!("打开文件夹失败: {}", e))?;
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(&path)
-            .spawn()
-            .map(crate::modules::process::background_child_pid)
-            .map_err(|e| format!("打开文件夹失败: {}", e))?;
-    }
-
-    Ok(())
-}
-
-/// 删除损坏的文件（会先备份）
-#[tauri::command]
-pub async fn delete_corrupted_file(path: String) -> Result<(), String> {
-    let file_path = std::path::Path::new(&path);
-
-    if !file_path.exists() {
-        // 文件不存在，直接返回成功
-        return Ok(());
-    }
-
-    // 创建备份文件名
-    let timestamp = chrono::Utc::now().timestamp();
-    let backup_name = format!("{}.corrupted.{}", path, timestamp);
-
-    // 备份文件
-    std::fs::rename(&path, &backup_name).map_err(|e| format!("备份损坏文件失败: {}", e))?;
-
-    modules::logger::log_info(&format!(
-        "已备份并删除损坏文件: {} -> {}",
-        path, backup_name
-    ));
-
-    Ok(())
 }
 
 #[tauri::command]

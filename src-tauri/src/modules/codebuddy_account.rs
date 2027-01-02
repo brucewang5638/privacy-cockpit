@@ -138,10 +138,6 @@ fn load_account_index_checked() -> Result<CodebuddyAccountIndex, String> {
     )
 }
 
-fn save_account_index(index: &CodebuddyAccountIndex) -> Result<(), String> {
-    crate::modules::provider_account_index::save(&get_accounts_index_path()?, index)
-}
-
 fn repair_account_index_from_details(reason: &str) -> Option<CodebuddyAccountIndex> {
     let accounts_dir = get_data_dir().ok()?.join(ACCOUNTS_DIR);
     let mut accounts = crate::modules::account_index_repair::load_accounts_from_details(

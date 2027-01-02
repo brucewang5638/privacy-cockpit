@@ -1602,7 +1602,7 @@ fn audit_30_real_sessions_ground_truth() {
         } else {
             String::new()
         };
-        println!("  codex   {:<42} size={:>6.1}MB zst={} ref_delta={:>11} ref_last={:>11} db_tok={:>11} tok_ev={:>4} tools={}/{} up={}/{} fork={} {} {}",
+        println!("  codex   {:<42} size={:>6.1}MB zst={} ref_delta={:>11} ref_last={:>11} db_tok={:>11} tok_ev={:>4} tools={}/{} up={}/{} fork={} oversized={r_oversized_u} duplicate={r_dup_ord} injected={r_auto_injected} {} {}",
             &f.file_key[..f.file_key.len().min(42)], f.size as f64 / 1e6, f.compressed as u8, r_tot_tok, r_last_tok, d_tot, r_tok_events, r_tools, d_tools, r_prompts, d_prompts,
             fork_cutoff_ts_ms.is_some() as u8,
             parent_check,

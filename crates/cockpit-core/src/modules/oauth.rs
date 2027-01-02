@@ -9,7 +9,6 @@ const DEFAULT_OAUTH_CLIENT_KEY: &str = "antigravity_enterprise";
 const TOKEN_REFRESH_SKEW_SECONDS: i64 = 900;
 pub const FLEXIBLE_API_SCOPE: &str = "https://www.googleapis.com/auth/flexible-api";
 pub const UNIFIED_OAUTH_CLIENT_KEY: &str = "antigravity_unified";
-#[path = "../../../../src-tauri/src/modules/oauth_agent.rs"]
 mod oauth_agent;
 
 fn cached_desktop_version() -> Option<String> {

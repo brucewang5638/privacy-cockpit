@@ -1,3 +1,4 @@
+import type { ClaudeClient } from '../../types/claude';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import type { PlatformId } from '../../types/platform';
@@ -9,6 +10,9 @@ import {
   submitOAuthCallbackUrl,
 } from '../accountService';
 import {
+  openClaudeCliLogin,
+  getClaudeCliLoginStatus,
+  importClaudeCliFromLocal,
   claudeDesktopLoginCancel,
   claudeDesktopLoginComplete,
   claudeDesktopLoginStart,
@@ -145,7 +149,10 @@ export function setGlobalOAuthBrowserMode(mode: OAuthBrowserMode): void {
   }
 }
 
+export class ClaudeReauthMismatch extends Error {}
+
 export interface VaultOAuthSession {
+  claudeClient?: ClaudeClient;
   platformId: PlatformId;
   loginId: string;
   accountId?: string;
@@ -230,6 +237,7 @@ export async function reopenVaultOAuthUrl(
 export async function startVaultOAuthSession(
   platformId: PlatformId,
   options?: {
+    claudeClient?: ClaudeClient;
     antigravityMode?: 'unified' | 'legacy';
     accountId?: string;
     expectedEmail?: string;
@@ -280,13 +288,24 @@ export async function startVaultOAuthSession(
       break;
     }
     case 'claude_manager': {
+      if (targetAccountId && !options?.claudeClient) throw new Error('请先核对目标账号所属的 Claude 客户端。');
+      if (options?.claudeClient === 'claude_code') {
+        await openClaudeCliLogin();
+        // CLI 登录由用户在终端内完成，不创建或取消 Desktop 登录任务。
+        return {
+          platformId: pid, claudeClient: 'claude_code', accountId: targetAccountId, loginId: '',
+          completionMode: 'manual_confirm', supportsManualCallback: false,
+          instruction: '请在终端完成 Claude Code 登录，核对当前账号后再导入。关闭此窗口不会撤销终端登录。',
+        };
+      }
       const started = await claudeDesktopLoginStart();
       return {
+        claudeClient: 'claude_desktop', accountId: targetAccountId,
         platformId: pid,
         loginId: started.loginId,
         completionMode: 'manual_confirm',
         supportsManualCallback: false,
-        instruction: '已在独立窗口打开 Claude 登录页。登录完成后点击下方「我已完成登录，导入账号」。',
+        instruction: '已在独立窗口打开 Claude Desktop 登录页。登录完成后点击下方「我已完成登录，导入账号」。',
       };
     }
     case 'github-copilot': {
@@ -488,7 +507,15 @@ export async function completeVaultOAuthSession(
       account = await completeOAuthLogin(session.loginId, undefined, session.expectedEmail);
       break;
     case 'claude_manager':
-      account = await claudeDesktopLoginComplete(session.loginId);
+      if (session.claudeClient === 'claude_code') {
+        if (!await getClaudeCliLoginStatus()) throw new Error('尚未确认 Claude Code 已登录，请在终端完成登录后重试。');
+        account = await importClaudeCliFromLocal();
+      } else {
+        account = await claudeDesktopLoginComplete(session.loginId);
+      }
+      if (session.accountId && (account as { id?: string })?.id !== session.accountId) {
+        throw new ClaudeReauthMismatch('已导入的账号与目标账号不同，原账号的授权尚未确认。请核对账号和工作区。');
+      }
       break;
     case 'github-copilot':
       account = await completeGitHubCopilotOAuthLogin(session.loginId);
@@ -583,7 +610,7 @@ export async function cancelVaultOAuthSession(session: VaultOAuthSession): Promi
         await cancelOAuthLogin(session.loginId);
         break;
       case 'claude_manager':
-        await claudeDesktopLoginCancel(session.loginId);
+        if (session.claudeClient !== 'claude_code') await claudeDesktopLoginCancel(session.loginId);
         break;
       case 'github-copilot':
         await cancelGitHubCopilotOAuthLogin(session.loginId);

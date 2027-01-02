@@ -1439,10 +1439,6 @@ fn detect_zed_exec_path() -> Option<std::path::PathBuf> {
     None
 }
 
-fn detect_trae_exec_path() -> Option<std::path::PathBuf> {
-    detect_trae_exec_path_for_platform(crate::modules::trae_account::TraePlatformKind::Trae)
-}
-
 fn detect_trae_exec_path_for_platform(
     platform: crate::modules::trae_account::TraePlatformKind,
 ) -> Option<std::path::PathBuf> {
@@ -2590,10 +2586,6 @@ pub fn ensure_codebuddy_cn_launch_path_configured() -> Result<(), String> {
     resolve_codebuddy_cn_launch_path().map(|_| ())
 }
 
-pub fn ensure_trae_launch_path_configured() -> Result<(), String> {
-    resolve_trae_launch_path().map(|_| ())
-}
-
 pub fn ensure_workbuddy_launch_path_configured() -> Result<(), String> {
     resolve_workbuddy_launch_path().map(|_| ())
 }
@@ -2870,10 +2862,6 @@ pub fn resolve_zed_launch_path() -> Result<std::path::PathBuf, String> {
     }
 
     Err(app_path_missing_error("zed"))
-}
-
-fn resolve_trae_launch_path() -> Result<std::path::PathBuf, String> {
-    resolve_trae_launch_path_for_platform(crate::modules::trae_account::TraePlatformKind::Trae)
 }
 
 fn trae_configured_app_path(

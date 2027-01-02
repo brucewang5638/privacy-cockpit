@@ -1,6 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde_json::{json, Value};
@@ -48,21 +48,19 @@ async fn probe_acp_support(binary: &Path) -> AcpSupport {
     };
     configure_acp_command(&mut command);
     command.arg("--help");
-    let probe = async {
-        antigravity_background::spawn(command, antigravity_background::Input::Null)
-            .await?
-            .wait_with_output()
-            .await
-    };
-    let output = match tokio::time::timeout(PROBE_TIMEOUT, probe).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(_)) => return AcpSupport::Unavailable,
-        Err(_) => return AcpSupport::TimedOut,
-    };
+    // 使用公共进程适配器，同时读取两个管道，超时后回收子进程。
+    let (status, stdout, stderr) =
+        match crate::modules::antigravity_cli_quota::run(command, PROBE_TIMEOUT).await {
+            Ok(result) => result,
+            Err(crate::modules::antigravity_cli_quota::QuotaError::Timeout) => {
+                return AcpSupport::TimedOut
+            }
+            Err(_) => return AcpSupport::Unavailable,
+        };
     // agy can print help to stderr when its output is piped.
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let supported = output.status.success()
+    let stdout = String::from_utf8_lossy(&stdout);
+    let stderr = String::from_utf8_lossy(&stderr);
+    let supported = status.success()
         && [
             "--gemini-dir",
             "--app-data-dir",
@@ -135,7 +133,6 @@ pub(super) async fn wake(
     let _slot = await_with_cancel(cancel, RUN_SLOTS.acquire())
         .await?
         .map_err(|_| PROCESS_FAILED.to_string())?;
-    let start = Instant::now();
     let binary = await_with_cancel(cancel, resolve_binary()).await??;
     let attempt = || async {
         let mut failed_stage = None;
@@ -145,7 +142,6 @@ pub(super) async fn wake(
             prompt,
             cancel,
             &binary,
-            start,
             &mut failed_stage,
         )
         .await;
@@ -233,7 +229,6 @@ async fn wake_once(
     prompt: &str,
     cancel: Option<&watch::Receiver<bool>>,
     binary: &Path,
-    start: Instant,
     failed_stage: &mut Option<&'static str>,
 ) -> Result<WakeupResponse, String> {
     let account_id = account_id.to_owned();
@@ -250,7 +245,7 @@ async fn wake_once(
         cancel,
         tokio::task::spawn_blocking(move || {
             let account = account::load_account(&account_id)?;
-            if account.require_saved_login().is_err() {
+            if account.disabled || account.require_saved_login().is_err() {
                 return Err(AUTH_REQUIRED.into());
             }
             let temp = tempfile::Builder::new()
@@ -277,8 +272,8 @@ async fn wake_once(
     let profile = temp.path().join("profile");
     let cwd = temp.path().join("workspace");
     let tmp = profile.join("antigravity-acp/tmp");
-    let mut command = antigravity_background::command_with_pid(binary)
-        .map_err(|_| PROCESS_FAILED.to_string())?;
+    let mut command =
+        antigravity_background::command_with_pid(binary).map_err(|_| PROCESS_FAILED.to_string())?;
     configure_acp_command(&mut command);
     command
         .arg("--gemini-dir")
@@ -372,6 +367,12 @@ async fn wake_once(
             .get("sessionId")
             .and_then(Value::as_str)
             .ok_or(PROCESS_FAILED)?;
+        // 只从当前已校验账号的会话里选择模型，不借用其他账号的配额或默认身份。
+        let model = if model.is_empty() {
+            session_model(&session).ok_or("未获取到可用于预热的模型")?
+        } else {
+            model
+        };
         let (method, params) = model_selection(&session, session_id, model)?;
         request(&mut input, &mut output, 4, method, params, None).await?;
         let mut reply = String::new();
@@ -394,15 +395,7 @@ async fn wake_once(
         {
             return Err(INVALID_REPLY.into());
         }
-        Ok(WakeupResponse {
-            reply,
-            prompt_tokens: None,
-            completion_tokens: None,
-            total_tokens: None,
-            trace_id: None,
-            response_id: None,
-            duration_ms: start.elapsed().as_millis() as u64,
-        })
+        Ok(WakeupResponse { reply })
     };
     let result = await_with_cancel(
         cancel,
@@ -419,6 +412,45 @@ async fn wake_once(
         crate::modules::logger::log_warn("[AG Wakeup] ACP worker or profile cleanup failed");
     }
     result?.map_err(|_| TIMEOUT.to_string())?
+}
+
+fn session_model(session: &Value) -> Option<&str> {
+    if let Some(options) = session["configOptions"].as_array().and_then(|options| {
+        options
+            .iter()
+            .find(|o| o["id"] == "model" && o["type"] == "select")
+    }) {
+        if let Some(value) = options["currentValue"].as_str().filter(|v| !v.is_empty()) {
+            return Some(value);
+        }
+        for item in options["options"].as_array()? {
+            if let Some(value) = item["value"]
+                .as_str()
+                .or_else(|| item.pointer("/options/0/value").and_then(Value::as_str))
+            {
+                return Some(value);
+            }
+        }
+    }
+    session
+        .pointer("/models/currentModelId")
+        .or_else(|| session.pointer("/models/availableModels/0/modelId"))
+        .and_then(Value::as_str)
+}
+
+#[test]
+fn model_comes_from_the_current_session_only() {
+    assert_eq!(
+        session_model(
+            &json!({"configOptions":[{"id":"model","type":"select","options":[{"options":[{"value":"m"}]}]}]})
+        ),
+        Some("m")
+    );
+    assert_eq!(
+        session_model(&json!({"models":{"availableModels":[{"modelId":"fallback"}]}})),
+        Some("fallback")
+    );
+    assert_eq!(session_model(&json!({})), None);
 }
 
 fn model_selection(
@@ -548,8 +580,9 @@ async fn request(
 
 fn account_disabled_reply(text: &str) -> bool {
     let lower = text.trim_start().to_ascii_lowercase();
-    lower.starts_with("this service has been disabled in this account for violation of terms of service")
-        || lower.starts_with("your account is blocked due to a terms of service violation")
+    lower.starts_with(
+        "this service has been disabled in this account for violation of terms of service",
+    ) || lower.starts_with("your account is blocked due to a terms of service violation")
 }
 
 fn acp_failure(frame: &Value, fallback: &str) -> String {
@@ -781,18 +814,33 @@ mod protocol_tests {
     #[tokio::test]
     async fn regression_disabled_account_reply_is_not_success() {
         for (text, denied) in [
-            ("This service has been disabled in this account for violation of Terms of Service.", true),
-            ("Your account is blocked due to a Terms of Service violation.", true),
+            (
+                "This service has been disabled in this account for violation of Terms of Service.",
+                true,
+            ),
+            (
+                "Your account is blocked due to a Terms of Service violation.",
+                true,
+            ),
             ("We discussed a Terms of Service violation.", false),
         ] {
-            let stream = format!("{}\n{}\n",
+            let stream = format!(
+                "{}\n{}\n",
                 json!({"method":"session/update","params":{"sessionId":"s","update":{
                     "sessionUpdate":"agent_message_chunk","content":{"text":text}}}}),
-                json!({"id":5,"result":{"stopReason":"end_turn"}}));
+                json!({"id":5,"result":{"stopReason":"end_turn"}})
+            );
             let mut output = BufReader::new(stream.as_bytes()).lines();
             let mut reply = String::new();
-            let result = request(&mut Vec::new(), &mut output, 5, "session/prompt",
-                json!({}), Some(("s", &mut reply))).await;
+            let result = request(
+                &mut Vec::new(),
+                &mut output,
+                5,
+                "session/prompt",
+                json!({}),
+                Some(("s", &mut reply)),
+            )
+            .await;
             if denied {
                 assert!(result.unwrap_err().contains("tos_violation"));
             } else {

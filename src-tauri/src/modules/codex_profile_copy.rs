@@ -22,6 +22,7 @@ const HOST_MAPS: [&str; 3] = [
     "app-server-migrated-pinned-thread-ids-by-host",
 ];
 
+#[cfg(test)]
 pub fn copy_profile(source: &Path, target: &Path) -> Result<(), String> {
     copy_profile_with_cancellation(source, target, &AtomicBool::new(false))
 }
@@ -43,6 +44,7 @@ impl CopyBudget<'_> {
     }
 }
 
+#[cfg(test)]
 pub fn copy_profile_with_cancellation(
     source: &Path,
     target: &Path,

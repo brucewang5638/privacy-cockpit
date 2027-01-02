@@ -53,7 +53,10 @@ impl Policy {
         }
         Ok(())
     }
+}
 
+#[cfg(test)]
+impl Policy {
     pub(crate) fn has_overrides(&self) -> bool {
         !self.accounts.is_empty()
             || !self.providers.is_empty()
@@ -62,11 +65,16 @@ impl Policy {
     }
 
     pub(crate) fn needs_account(&self, id: &str, known_api: Option<bool>) -> bool {
-        if self.accounts.get(id).is_some_and(|choice| *choice != Choice::Inherit) {
+        if self
+            .accounts
+            .get(id)
+            .is_some_and(|choice| *choice != Choice::Inherit)
+        {
             return false;
         }
         (known_api != Some(false) && !self.providers.is_empty())
-            || (known_api.is_none() && (self.subscription == Choice::Deny || self.api == Choice::Deny))
+            || (known_api.is_none()
+                && (self.subscription == Choice::Deny || self.api == Choice::Deny))
     }
 
     pub(crate) fn allows(&self, id: &str, api: Option<bool>, provider: Option<&str>) -> bool {
@@ -85,42 +93,6 @@ impl Policy {
             .find(|v| *v != Choice::Inherit)
             != Some(Choice::Deny)
     }
-
-    pub(crate) fn forget(&mut self, id: &str) {
-        self.accounts.remove(id);
-    }
-}
-
-#[derive(Serialize)]
-pub(crate) struct Settings {
-    pub enabled: bool,
-    pub policy: Policy,
-}
-
-impl From<&super::UserConfig> for Settings {
-    fn from(config: &super::UserConfig) -> Self {
-        Self {
-            enabled: config.codex_app_native_predictions_enabled,
-            policy: config.codex_pool_predictions.clone(),
-        }
-    }
-}
-
-pub(crate) fn current() -> Result<Settings, String> {
-    let config = super::get_runtime_state()
-        .read()
-        .map_err(|_| "CODEX_PREDICTION_SETTINGS_UNAVAILABLE")?;
-    Ok(Settings::from(&config.user_config))
-}
-
-pub(crate) fn forget_deleted_account(id: &str) -> Result<(), String> {
-    if current()?.policy.accounts.contains_key(id) {
-        super::patch_user_config(|config| {
-            config.codex_pool_predictions.forget(id);
-            Ok(())
-        })?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

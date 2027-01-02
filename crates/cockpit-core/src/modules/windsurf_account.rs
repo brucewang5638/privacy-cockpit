@@ -57,6 +57,32 @@ pub fn load_account(account_id: &str) -> Option<WindsurfAccount> {
 
 include!("windsurf_account_identity.rs");
 
+pub(crate) fn schedule_identity_maintenance() {
+    if cfg!(test) {
+        return;
+    }
+    let Ok(store) = index_store() else {
+        return;
+    };
+    let host = IdentityHost {
+        lock: &WINDSURF_ACCOUNT_INDEX_LOCK,
+        path: |id| Ok(get_accounts_dir()?.join(format!("{id}.json"))),
+        load: load_account,
+        instances: crate::modules::windsurf_instance::load_instance_store,
+        merge: merge_account_group,
+        save_detail: |account, index| {
+            save_account_file_indexed(account, index)?;
+            refresh_summary(index, account);
+            Ok(())
+        },
+        save_index: save_account_index,
+    };
+    crate::modules::schedule_identity_job(
+        format!("windsurf-identity:{}", store.legacy_path().display()),
+        identity_job(store, host),
+    );
+}
+
 fn save_account_file(account: &WindsurfAccount) -> Result<(), String> {
     let path = get_accounts_dir()?.join(format!("{}.json", account.id));
     crate::modules::secure_account_storage::write_account_file(&path, "windsurf", account)
@@ -638,7 +664,7 @@ pub fn upsert_account(payload: WindsurfOAuthCompletePayload) -> Result<WindsurfA
 
     // 以 github_id 唯一标识区分账号，同邮箱不同 GitHub 账号不合并
     let account_id = index.accounts.iter()
-        .find(|summary| summary_matches_payload(summary, payload.github_id, payload_api_key.as_deref()))
+        .find(|summary| summary_matches_payload(load_account, summary, payload.github_id, payload_api_key.as_deref()))
         .map(|summary| summary.id.clone())
         .unwrap_or(generated_id);
 
@@ -647,6 +673,7 @@ pub fn upsert_account(payload: WindsurfOAuthCompletePayload) -> Result<WindsurfA
     let created_at = existing.as_ref().map(|acc| acc.created_at).unwrap_or(now);
 
     let mut account = existing.unwrap_or(WindsurfAccount {
+        last_switched_at: None,
         id: account_id.clone(),
         github_login: normalized_login.clone(),
         github_id: payload.github_id,

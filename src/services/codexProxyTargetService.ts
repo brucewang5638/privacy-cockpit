@@ -1,4 +1,4 @@
-import { useCodexAccountStore } from '../stores/useCodexAccountStore';
+import { useCodexAccountStore } from '../stores/accounts/useCodexAccountStore';
 import { updateCodexAccountEgressProxy } from './codexService';
 import { invoke } from '@tauri-apps/api/core';
 import type { CodexAccount } from '../types/codex';

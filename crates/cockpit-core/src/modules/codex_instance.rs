@@ -786,6 +786,8 @@ pub fn create_instance(params: CreateInstanceParams) -> Result<InstanceProfile, 
     ensure_instance_shared_skills(&user_dir_path)?;
 
     let instance = InstanceProfile {
+        app_speed: Default::default(),
+        model_routing: None,
         id: Uuid::new_v4().to_string(),
         name,
         user_data_dir,

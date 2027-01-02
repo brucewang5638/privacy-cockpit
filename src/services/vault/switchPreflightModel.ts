@@ -45,68 +45,51 @@ export function buildSwitchPreflightPlan(params: {
   const caps = getPlatformCapabilities(pid);
   const maskedTargetLabel = maskSensitiveValue(targetAccount.label, true);
   const runtimeStatus = activeState?.runtimeClient.status ?? 'not_checked';
-  const runtimeConfirmed = runtimeStatus === 'confirmed';
-  const runtimeProblem =
-    runtimeStatus === 'read_error' ||
-    runtimeStatus === 'conflict' ||
-    runtimeStatus === 'unmanaged';
   const fpSupported = Boolean(caps.supportsDeviceFingerprint);
-
-  const runningTasksCheck: SwitchPreflightCheckItem = runtimeConfirmed
-    ? {
-        id: 'running_tasks',
-        title: '运行中任务',
-        status: 'ok',
-        summary: '已确认当前客户端运行态身份。',
-        detail: '如果客户端仍在运行，切号后可能需要重启客户端才会读取新账号配置。',
-      }
-    : runtimeProblem
-      ? {
-          id: 'running_tasks',
-          title: '运行中任务',
-          status: 'warn',
-          summary:
-            runtimeStatus === 'read_error'
-              ? `探测运行中的 ${platformLabel} 状态失败，请手动确认无进行中任务。`
-              : runtimeStatus === 'conflict'
-                ? `检测到运行中的 ${platformLabel} 身份冲突，切号前请先核对。`
-                : `检测到未纳管的运行中 ${platformLabel} 会话，切号前请先核对。`,
-          detail:
-            activeState?.runtimeClient.detail ||
-            '如果客户端仍在运行，切号后可能需要重启客户端才会读取新账号配置。',
-        }
-      : {
-          id: 'running_tasks',
-          title: '运行中任务',
-          status: 'unknown',
-          summary: `尚未直接探测运行中的 ${platformLabel} 任务；切号前建议确认没有正在执行的请求。`,
-          detail: '如果客户端仍在运行，切号后可能需要重启客户端才会读取新账号配置。',
-        };
+  // 身份探测没有任务状态。即使已读到登录账号，也不能推断请求已经完成。
+  const runtimeWarning = {
+    read_error: '读取客户端身份失败。',
+    conflict: '客户端身份存在冲突。',
+    unmanaged: '客户端存在未纳管的会话。',
+  };
+  const warning = runtimeStatus === 'read_error' || runtimeStatus === 'conflict' || runtimeStatus === 'unmanaged'
+    ? runtimeWarning[runtimeStatus] : '';
+  const runningTasksCheck: SwitchPreflightCheckItem = {
+    id: 'running_tasks',
+    title: '运行中任务',
+    status: warning ? 'warn' : 'unknown',
+    summary: `${warning}无法确认是否还有任务在运行。`,
+    detail: targetAccount.claudeClient === 'claude_code'
+      ? '切换会更新 Claude Code 授权。请先等终端任务结束，已打开的终端可能需要重新启动。'
+      : targetAccount.claudeClient === 'claude_desktop'
+        ? '切换会关闭并重新打开 Claude Desktop。请先保存工作，等待请求结束。'
+        : `切换可能会重启 ${platformLabel}。请先保存工作，等正在执行的请求结束后再切换。`,
+  };
 
   const checks: SwitchPreflightCheckItem[] = [
     runningTasksCheck,
     {
       id: 'project_files',
-      title: '本地项目与大上下文',
+      title: '项目目录',
       status: 'ok',
-      summary: '全部保留，不执行全量复制。',
-      detail: '代码仓库、项目文件与本地索引继续原地保留，只切换账号授权配置。',
+      summary: '项目文件留在原目录。',
+      detail: '如有尚未保存的编辑，请先在客户端保存。',
     },
     {
       id: 'history_sessions',
       title: '历史会话能否继续',
       status: 'warn',
-      summary: '本地记录保留，但能否在新账号下继续取决于客户端与服务端权限。',
-      detail: '项目文件、历史会话与账号授权相互独立；换号后原对话可能无法在云端继续续聊。',
+      summary: '能否继续取决于客户端和新账号的权限。',
+      detail: '即使本机留有历史记录，新账号也可能无法继续原对话。',
     },
     {
       id: 'next_request_account',
       title: '下一次请求使用的账号',
-      status: 'ok',
-      summary: `目标账号：${maskedTargetLabel}`,
+      status: 'warn',
+      summary: `计划使用 ${maskedTargetLabel}，切换后请核对客户端中的账号。`,
       detail: fingerprintSyncEnabled
         ? fpSupported
-          ? '已开启自动应用应用层软件编号（下次切号生效；不修改 Windows MachineGuid 或物理 MAC）。'
+          ? '已开启设备编号同步，切号时将尝试更新本机软件设置。'
           : `当前 ${platformLabel} 暂不支持软件设备编号写入，将仅切换账号授权。`
         : '未开启软件设备编号自动同步，将沿用客户端现有本机配置。',
     },
@@ -114,10 +97,8 @@ export function buildSwitchPreflightPlan(params: {
       id: 'unconfirmed_items',
       title: '暂时无法确认的事项',
       status: 'unknown',
-      summary: runtimeConfirmed
-        ? '服务端风控与会话关联策略无法由本机核验。'
-        : '运行中客户端实际采用的账号、以及服务端风控与会话关联策略暂无法确认。',
-      detail: '松松工作台不会承诺绝对账号隔离，请按实际范围与验证证据判断。',
+      summary: '无法提前确认客户端何时读取新授权。',
+      detail: '如果仍显示原账号，请先核对切换结果，必要时重启客户端。要切回原账号，需要它的授权仍然有效。',
     },
   ];
 
@@ -128,7 +109,10 @@ export function buildSwitchPreflightPlan(params: {
     fingerprintSyncEnabled,
     checks,
     unconfirmedCount: checks.filter((c) => c.status === 'unknown').length,
-    boundaryNote:
-      '本操作仅切换本机客户端授权配置（及已支持的软件编号），不复制项目与对话数据，也不代表绝对防关联。',
+    boundaryNote: targetAccount.claudeClient === 'claude_code'
+      ? '只更新 Claude Code 的登录配置，不切换 Claude Desktop。'
+      : targetAccount.claudeClient === 'claude_desktop'
+        ? '只切换 Claude Desktop，不更改 Claude Code 的授权。会话列表沿用已有同步设置。'
+        : '换号会更新本机授权，不复制项目与对话数据。不同账号仍可能共用客户端设置。',
   };
 }

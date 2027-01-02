@@ -766,7 +766,8 @@ fn resolve_macos_exec_path(path_str: &str) -> Option<PathBuf> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+// Linux 复用启动路径入口，仅检查可执行文件是否存在。
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn resolve_macos_exec_path(path_str: &str) -> Option<PathBuf> {
     let path = PathBuf::from(path_str);
     if path.exists() {
@@ -1054,197 +1055,6 @@ fn resolve_windows_claude_launch_target(
 }
 
 #[cfg(target_os = "windows")]
-fn split_scan_roots(value: Option<&str>) -> Vec<PathBuf> {
-    value
-        .unwrap_or("")
-        .lines()
-        .flat_map(|line| line.split(';'))
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(PathBuf::from)
-        .collect()
-}
-
-#[cfg(target_os = "windows")]
-fn windows_drive_roots() -> Vec<PathBuf> {
-    ('C'..='Z')
-        .map(|drive| PathBuf::from(format!("{}:\\", drive)))
-        .filter(|path| path.exists())
-        .collect()
-}
-
-#[cfg(target_os = "windows")]
-fn windows_claude_scan_roots(scan_roots: Option<&str>) -> Vec<PathBuf> {
-    let configured = split_scan_roots(scan_roots);
-    if !configured.is_empty() {
-        return configured;
-    }
-
-    let mut roots = Vec::new();
-    let mut seen = HashSet::new();
-    for root in windows_drive_roots() {
-        let key = normalize_path_for_compare(root.to_string_lossy().as_ref());
-        if key.is_empty() || !seen.insert(key) {
-            continue;
-        }
-        roots.push(root);
-    }
-    roots
-}
-
-#[cfg(target_os = "windows")]
-fn push_claude_exe_candidate(
-    candidates: &mut Vec<ClaudeDesktopLaunchCandidate>,
-    seen: &mut HashSet<String>,
-    path: PathBuf,
-    source: &str,
-) {
-    if !is_windows_claude_desktop_exec_path(&path) {
-        return;
-    }
-    let target = path.to_string_lossy().to_string();
-    let key = format!("exe:{}", normalize_path_for_compare(&target));
-    if !seen.insert(key) {
-        return;
-    }
-    candidates.push(ClaudeDesktopLaunchCandidate {
-        target_type: "exe".to_string(),
-        label: "Claude.exe".to_string(),
-        target,
-        source: source.to_string(),
-        supports_multi_instance: true,
-    });
-}
-
-#[cfg(target_os = "windows")]
-fn windows_apps_dir_for_scan_root(root: &Path) -> Option<PathBuf> {
-    let mut current = if root.is_file() {
-        root.parent()?.to_path_buf()
-    } else {
-        root.to_path_buf()
-    };
-
-    loop {
-        let is_windows_apps_dir = current
-            .file_name()
-            .and_then(|value| value.to_str())
-            .map(|value| value.eq_ignore_ascii_case("WindowsApps"))
-            .unwrap_or(false);
-        if is_windows_apps_dir {
-            return Some(current);
-        }
-        if !current.pop() {
-            break;
-        }
-    }
-
-    let program_files_windows_apps = root.join("Program Files").join("WindowsApps");
-    if program_files_windows_apps.exists() {
-        return Some(program_files_windows_apps);
-    }
-
-    let direct_windows_apps = root.join("WindowsApps");
-    if direct_windows_apps.exists() {
-        return Some(direct_windows_apps);
-    }
-
-    None
-}
-
-#[cfg(target_os = "windows")]
-fn scan_windows_apps_claude_exe_under_root(
-    root: &Path,
-    candidates: &mut Vec<ClaudeDesktopLaunchCandidate>,
-    seen: &mut HashSet<String>,
-) -> bool {
-    let Some(windows_apps_dir) = windows_apps_dir_for_scan_root(root) else {
-        return false;
-    };
-    let entries = match fs::read_dir(&windows_apps_dir) {
-        Ok(entries) => entries,
-        Err(_) => return false,
-    };
-
-    let mut package_dirs = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|value| value.to_str())
-                .map(|value| value.to_ascii_lowercase().starts_with("claude"))
-                .unwrap_or(false)
-        })
-        .collect::<Vec<_>>();
-    package_dirs.sort_by(|left, right| {
-        right
-            .file_name()
-            .and_then(|value| value.to_str())
-            .cmp(&left.file_name().and_then(|value| value.to_str()))
-    });
-
-    let mut found = false;
-    for package_dir in package_dirs {
-        let exe = package_dir.join("app").join("claude.exe");
-        let before = candidates.len();
-        push_claude_exe_candidate(candidates, seen, exe, "windows_apps");
-        found = found || candidates.len() > before;
-    }
-    found
-}
-
-#[cfg(target_os = "windows")]
-fn scan_claude_exe_under_root(
-    root: &Path,
-    candidates: &mut Vec<ClaudeDesktopLaunchCandidate>,
-    seen: &mut HashSet<String>,
-) {
-    if !root.exists() {
-        return;
-    }
-    if root.is_file() {
-        push_claude_exe_candidate(candidates, seen, root.to_path_buf(), "manual");
-        return;
-    }
-
-    let mut stack = vec![(root.to_path_buf(), 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
-        if depth > 4 {
-            continue;
-        }
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(_) => continue,
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() {
-                let is_claude_exe = path
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .map(|value| value.eq_ignore_ascii_case("Claude.exe"))
-                    .unwrap_or(false);
-                if is_claude_exe {
-                    push_claude_exe_candidate(candidates, seen, path, "scan");
-                }
-                continue;
-            }
-            if !path.is_dir() {
-                continue;
-            }
-            let name = path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if depth == 0 || name.contains("claude") || name.contains("anthropic") {
-                stack.push((path, depth + 1));
-            }
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
 pub(super) fn scan_windows_start_apps_for_claude(
     candidates: &mut Vec<ClaudeDesktopLaunchCandidate>,
     seen: &mut HashSet<String>,
@@ -1287,102 +1097,6 @@ pub(super) fn scan_windows_start_apps_for_claude(
             supports_multi_instance: false,
         });
     }
-}
-
-#[cfg(target_os = "windows")]
-fn scan_windows_appx_packages_for_claude(
-    scan_roots: Option<&str>,
-    candidates: &mut Vec<ClaudeDesktopLaunchCandidate>,
-    seen: &mut HashSet<String>,
-) -> bool {
-    let configured_roots = split_scan_roots(scan_roots);
-    let normalized_roots = configured_roots
-        .iter()
-        .map(|root| normalize_path_for_compare(root.to_string_lossy().as_ref()))
-        .filter(|root| !root.is_empty())
-        .collect::<Vec<_>>();
-
-    let mut command = modules::process_timeout::build_powershell_command(
-        "powershell.exe",
-        &[
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "Get-AppxPackage | Where-Object { $_.Name -like '*Claude*' -or $_.PackageFamilyName -like '*Claude*' -or $_.PackageFullName -like '*Claude*' } | ForEach-Object { $_.InstallLocation }",
-        ],
-    );
-    let output =
-        modules::process_timeout::output_with_timeout(&mut command, WINDOWS_CLAUDE_PROBE_TIMEOUT);
-    let Ok(output) = output else {
-        return false;
-    };
-    if !output.status.success() {
-        return false;
-    }
-
-    let mut found = false;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for line in stdout.lines() {
-        let install_location = line.trim();
-        if install_location.is_empty() {
-            continue;
-        }
-        let install_dir = PathBuf::from(install_location);
-        let normalized_install_dir = normalize_path_for_compare(install_location);
-        if !normalized_roots.is_empty()
-            && !normalized_roots.iter().any(|root| {
-                normalized_install_dir.starts_with(root.as_str())
-                    || root.starts_with(normalized_install_dir.as_str())
-            })
-        {
-            continue;
-        }
-        let before = candidates.len();
-        push_claude_exe_candidate(
-            candidates,
-            seen,
-            install_dir.join("app").join("claude.exe"),
-            "windows_appx",
-        );
-        found = found || candidates.len() > before;
-    }
-    found
-}
-
-#[cfg(target_os = "windows")]
-pub fn scan_claude_desktop_launch_targets(
-    scan_roots: Option<&str>,
-) -> Vec<ClaudeDesktopLaunchCandidate> {
-    let mut candidates = Vec::new();
-    let mut seen = HashSet::new();
-
-    let has_configured_roots = !split_scan_roots(scan_roots).is_empty();
-    let roots = windows_claude_scan_roots(scan_roots);
-    let mut found_windows_apps_exe = false;
-    for root in &roots {
-        if scan_windows_apps_claude_exe_under_root(root, &mut candidates, &mut seen) {
-            found_windows_apps_exe = true;
-            if !has_configured_roots {
-                break;
-            }
-        }
-    }
-
-    if !found_windows_apps_exe
-        && scan_windows_appx_packages_for_claude(scan_roots, &mut candidates, &mut seen)
-    {
-        found_windows_apps_exe = true;
-    }
-
-    if has_configured_roots && !found_windows_apps_exe {
-        for root in &roots {
-            scan_claude_exe_under_root(root, &mut candidates, &mut seen);
-        }
-    }
-
-    scan_windows_start_apps_for_claude(&mut candidates, &mut seen, WINDOWS_CLAUDE_PROBE_TIMEOUT);
-
-    candidates
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1926,9 +1640,6 @@ fn sanitize_macos_gui_launch_env(cmd: &mut Command) {
     cmd.env_remove("XPC_SERVICE_NAME");
 }
 
-#[cfg(not(target_os = "macos"))]
-fn sanitize_macos_gui_launch_env(_cmd: &mut Command) {}
-
 #[cfg(target_os = "windows")]
 fn spawn_claude_windows(
     launch_target: &ClaudeWindowsLaunchTarget,
@@ -2059,7 +1770,6 @@ fn spawn_claude_unix(
 ) -> Result<u32, String> {
     let mut cmd = Command::new(launch_path);
     crate::modules::process::apply_platform_proxy_env_to_command(&mut cmd, "claude");
-    sanitize_macos_gui_launch_env(&mut cmd);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

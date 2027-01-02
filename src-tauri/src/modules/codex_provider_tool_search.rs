@@ -1,10 +1,10 @@
 //! Model-scoped client tool search advertised by a provider's existing /models request.
 //! No inference probe. A catalog for one key or protocol cannot grant support to another.
-use crate::models::codex::CodexAccount;
+#[cfg(test)]
+use std::io::Read;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -128,6 +128,7 @@ impl Discovery {
     }
 }
 
+#[cfg(test)]
 fn load(root: &Path, id: String) {
     let read = || -> Result<Models, String> {
         let file = match std::fs::File::open(cache_file(root, &id)) {
@@ -158,29 +159,8 @@ fn load(root: &Path, id: String) {
 }
 
 // Called from the same blocking workers that load provider accounts and catalogs.
-pub(crate) fn warm(account: &CodexAccount) {
-    if !account.is_api_key_auth() {
-        return;
-    }
-    let (Some(base), Some(key)) = (
-        account.api_base_url.as_deref(),
-        account.openai_api_key.as_deref(),
-    ) else {
-        return;
-    };
-    let protocol = account.api_wire_api.as_deref().unwrap_or("responses");
-    if matches!(protocol, "responses" | "chat_completions") {
-        let id = scope(base, key, protocol);
-        if !CACHE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&id)
-        {
-            load(&super::config::get_shared_dir(), id);
-        }
-    }
-}
 
+#[cfg(test)]
 pub(crate) fn supported(base: &str, key: &str, protocol: &str, upstream: &str) -> bool {
     let id = scope(base, key, protocol);
     CACHE
@@ -190,16 +170,6 @@ pub(crate) fn supported(base: &str, key: &str, protocol: &str, upstream: &str) -
         .and_then(|entry| entry.models.get(upstream.trim()))
         .copied()
         == Some(true)
-}
-
-#[cfg(test)]
-pub(crate) fn fixture(base: &str, key: &str, protocol: &str, page: Value) {
-    let mut discovery = Discovery::default();
-    discovery.add_page(&page);
-    CACHE
-        .lock()
-        .unwrap()
-        .insert(scope(base, key, protocol), discovery);
 }
 
 #[cfg(test)]

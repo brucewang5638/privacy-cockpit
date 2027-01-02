@@ -2,7 +2,7 @@ import { displayError } from '../utils/displayError';
 import { X } from 'lucide-react';
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useGlobalModalStore, type GlobalModalAction } from '../stores/useGlobalModalStore';
+import { useGlobalModalStore, type GlobalModalAction } from '../stores/shell/useGlobalModalStore';
 import { useEscCloseTopmost } from '../hooks/useEscClose';
 import { useEnterConfirm } from '../hooks/useEnterConfirm';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap';

@@ -594,6 +594,7 @@ fn to_start_response(state: &OAuthState) -> CodexOAuthLoginStartResponse {
     }
 }
 
+#[cfg(feature = "desktop")]
 fn clear_oauth_state_if_matches(expected_state: &str, expected_login_id: &str) {
     let should_clear = {
         let oauth_state = OAUTH_STATE.lock().unwrap();

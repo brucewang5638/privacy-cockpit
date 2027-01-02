@@ -127,14 +127,6 @@ pub struct HardeningResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RotateIdsResult {
-    pub rotated: Vec<String>,
-    pub backups_created: Vec<String>,
-    pub skipped: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DeployRulesResult {
     pub rules_path: String,
     pub codexignore_path: Option<String>,
@@ -683,6 +675,15 @@ fn write_or_append_ignore_file(path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+fn selected_project(workspace: Option<&str>, home: &Path) -> Option<PathBuf> {
+    let path = PathBuf::from(workspace?.trim());
+    // 比较实际目录以识别子目录回退和链接别名，界面仍显示用户所选的原始路径。
+    if !path.is_dir() || fs::canonicalize(&path).ok()? == fs::canonicalize(home).ok()? {
+        return None;
+    }
+    Some(path)
+}
+
 #[tauri::command]
 pub fn privacy_scan_audit(workspace_path: Option<String>) -> Result<PrivacyAuditReport, String> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -698,13 +699,8 @@ pub fn privacy_scan_audit(workspace_path: Option<String>) -> Result<PrivacyAudit
         .unwrap_or_default();
 
     // NEVER treat user home directory as the selected project workspace!
-    let explicit_ws = workspace_path
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p != &home);
-    let workspace = match explicit_ws {
-        Some(ref ws_path) if ws_path.is_dir() => scan_workspace(ws_path, &os_username),
+    let workspace = match selected_project(workspace_path.as_deref(), &home) {
+        Some(ref ws_path) => scan_workspace(ws_path, &os_username),
         _ => WorkspaceAudit {
             workspace_selected: false,
             workspace_path: String::new(),
@@ -2353,14 +2349,16 @@ pub fn privacy_observe_client_connections(
 
     let mut extra_ports = Vec::new();
     let cfg = config::get_user_config();
-    if let Some(p) = crate::modules::privacy_net_guard::extract_port_from_addr(&cfg.global_proxy_url) {
-        extra_ports.push(p);
+    if cfg.global_proxy_enabled {
+        if let Some(p) = crate::modules::privacy_net_guard::extract_port_from_addr(&cfg.global_proxy_url) {
+            extra_ports.push(p);
+        }
     }
 
     let mut report = crate::modules::privacy_net_guard::observe_watched_client_tcp_connections(
         &host_env,
         &extra_ports,
-    );
+    )?;
     let hits = crate::modules::codex_proxy_activity::telemetry_hits_in_memory();
     if !hits.is_empty() {
         report.telemetry_domain_hits = hits;
@@ -2379,6 +2377,19 @@ pub fn privacy_observe_client_connections(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_scope_excludes_home_aliases_and_missing_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let project = home.join("project");
+        fs::create_dir(&project).unwrap();
+        assert_eq!(selected_project(None, home), None);
+        assert_eq!(selected_project(home.to_str(), home), None);
+        assert_eq!(selected_project(project.join("..").to_str(), home), None);
+        assert_eq!(selected_project(home.join("missing").to_str(), home), None);
+        assert_eq!(selected_project(project.to_str(), home), Some(project.clone()));
+    }
 
     fn temp_test_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

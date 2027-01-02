@@ -14,7 +14,7 @@ function renderHeader(options: { classic: boolean; remote?: boolean }) {
       ManualHelpIconButton: (props: { className?: string }) =>
         createElement('button', { type: 'button', className: props.className }, 'help'),
     },
-    '../../stores/useRemoteEnvironmentStore': {
+    '../../stores/shell/useRemoteEnvironmentStore': {
       LOCAL_ENVIRONMENT_ID: 'local',
       useRemoteEnvironmentStore: (selector: (state: { activeEnvironmentId: string }) => unknown) =>
         selector({ activeEnvironmentId: options.remote ? 'remote-1' : 'local' }),

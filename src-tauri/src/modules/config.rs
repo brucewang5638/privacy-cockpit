@@ -7,9 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, RwLock};
 
-#[path = "../../../crates/cockpit-core/src/modules/antigravity_launch_preferences.rs"]
-mod antigravity_launch_preferences;
-pub use antigravity_launch_preferences::{AntigravityDesktopLayout, AntigravityDesktopPermission};
+pub use cockpit_core::modules::config::{AntigravityDesktopLayout, AntigravityDesktopPermission};
 
 #[path = "codex_prediction_policy.rs"]
 pub(crate) mod prediction;
@@ -848,12 +846,6 @@ impl TrayIconStyle {
         }
     }
 
-    pub fn from_str(value: &str) -> Self {
-        match value {
-            "color" => TrayIconStyle::Color,
-            _ => TrayIconStyle::Template,
-        }
-    }
 }
 
 impl Default for TrayIconStyle {
@@ -2944,28 +2936,14 @@ pub(crate) fn persist_codex_native_predictions_default() {
     }
 }
 
-/// 保存完整用户配置。
-pub fn save_user_config(config: &UserConfig) -> Result<(), String> {
-    let replacement = config.clone();
-    patch_runtime_state(
-        get_runtime_state(),
-        |cached| {
-            let lock_path = get_data_dir()?.join(USER_CONFIG_LOCK_FILE);
-            let guard = acquire_config_file_lock(&lock_path)?;
-            Ok((cached.clone(), guard))
-        },
-        persist_user_config,
-        finish_user_config_update,
-        move |current| {
-            *current = replacement;
-            Ok(())
-        },
-    )?;
-
-    Ok(())
+/// 获取用户配置（从内存）
+// 自动导入逐平台读取授权，避免每次检查都复制整份配置。锁异常时停止后台扫描。
+pub(super) fn auto_import_from_local_enabled() -> bool {
+    get_runtime_state()
+        .read()
+        .is_ok_and(|state| state.user_config.auto_import_from_local_enabled)
 }
 
-/// 获取用户配置（从内存）
 pub fn get_user_config() -> UserConfig {
     get_runtime_state()
         .read()

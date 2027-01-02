@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { getUpdateRuntimeInfo } from '../services/updateService';
 import type { UpdateRuntimeInfo } from '../types/updater';
 import { sanitizeUpdaterErrorMessage } from '../utils/updaterRetry';
 
@@ -14,7 +14,7 @@ export function useUpdaterRuntime(writeUpdateLog: (level: 'warn', message: strin
       return updateRuntimeInfoRef.current;
     }
     if (!updateRuntimeInfoPromiseRef.current) {
-      updateRuntimeInfoPromiseRef.current = invoke<UpdateRuntimeInfo>('get_update_runtime_info')
+      updateRuntimeInfoPromiseRef.current = getUpdateRuntimeInfo()
         .then((info) => {
           updateRuntimeInfoRef.current = info;
           setUpdateRuntimeInfo(info);

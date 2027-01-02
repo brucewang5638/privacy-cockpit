@@ -32,9 +32,9 @@ test('a desktop automation event refreshes the CodeBuddy CN current account from
     assert.fail(`Unexpected command: ${command}`);
   }, { shouldMockEvents: true });
 
-  const { useCodebuddyCnAccountStore: store } = await import('../stores/useCodebuddyCnAccountStore');
+  const { useCodebuddyCnAccountStore: store } = await import('../stores/accounts/useCodebuddyCnAccountStore');
   const harness = loadHookModule(new URL('./useCodebuddyCnAccountSync.ts', import.meta.url), {
-    '../stores/useCodebuddyCnAccountStore': { useCodebuddyCnAccountStore: store },
+    '../stores/accounts/useCodebuddyCnAccountStore': { useCodebuddyCnAccountStore: store },
   });
   const dispatch = async (payload: AccountSyncEventPayload) => {
     await emit(CURRENT_ACCOUNT_CHANGED_EVENT, payload);

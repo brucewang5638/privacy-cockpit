@@ -163,22 +163,6 @@ fn supports_file_storage(mut reader: impl Read) -> io::Result<bool> {
     }
 }
 
-pub(crate) fn delete_home(instance_id: &str) -> Result<(), String> {
-    let home = instance_home(instance_id)?;
-    for path in [home.parent().expect("instance home parent"), &home] {
-        match fs::symlink_metadata(path) {
-            Ok(metadata)
-                if metadata.is_dir() && metadata.file_attributes() & WINDOWS_REPARSE_POINT == 0 => {
-            }
-            Ok(_) => return Err("Antigravity 独立登录目录不能是链接或重解析点".into()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(format!("无法检查 Antigravity 独立实例目录: {error}")),
-        }
-    }
-    trash::delete(&home)
-        .map_err(|error| format!("移动 Antigravity 实例登录目录到回收站失败: {error}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

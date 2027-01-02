@@ -964,7 +964,6 @@ dependencies = [
  "aes",
  "aes-gcm",
  "age",
- "anyhow",
  "base64 0.22.1",
  "cbc",
  "chrono",
@@ -1014,6 +1013,18 @@ dependencies = [
  "uuid",
  "windows 0.58.0",
  "winreg 0.55.0",
+]
+
+[[package]]
+name = "cockpit-profiling"
+version = "0.1.2"
+dependencies = [
+ "chrono",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -1228,15 +1239,6 @@ name = "crossbeam-epoch"
 version = "0.9.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b82ac4a3c2ca9c3460964f020e1402edd5753411d7737aa39c3714ad1b5420e"
-dependencies = [
- "crossbeam-utils",
-]
-
-[[package]]
-name = "crossbeam-queue"
-version = "0.3.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03e8bd762f7479489c70ed6c768ddca99d7296857de437a68dcb2a94365b3fae"
 dependencies = [
  "crossbeam-utils",
 ]
@@ -1725,12 +1727,6 @@ dependencies = [
  "selectors 0.36.1",
  "tendril 0.5.0",
 ]
-
-[[package]]
-name = "dotenvy"
-version = "0.15.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
 name = "downcast-rs"
@@ -4820,7 +4816,6 @@ version = "0.1.2"
 dependencies = [
  "aes",
  "aes-gcm",
- "age",
  "anyhow",
  "async-compression",
  "axum",
@@ -4828,10 +4823,11 @@ dependencies = [
  "brotli",
  "cbc",
  "chrono",
+ "cockpit-core",
+ "cockpit-profiling",
  "core-foundation 0.10.1",
  "crypto_box",
  "dirs 5.0.1",
- "dotenvy",
  "ed25519-dalek",
  "flate2",
  "fontdue",
@@ -4920,7 +4916,6 @@ dependencies = [
  "windows-core 0.61.2",
  "winreg 0.55.0",
  "wry",
- "yawc",
  "zip",
  "zstd",
 ]
@@ -5010,8 +5005,6 @@ dependencies = [
 [[package]]
 name = "proc-macro-error2"
 version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11ec05c52be0a07b08061f7dd003e7d7092e0472bc731b4af7bb1ef876109802"
 dependencies = [
  "proc-macro-error-attr2",
  "proc-macro2",
@@ -9318,39 +9311,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17bb3549cc1321ae1296b9cdc2698e2b6cb1992adfa19a8c72e5b7a738f44cd"
 dependencies = [
  "time",
-]
-
-[[package]]
-name = "yawc"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7b69940f68e6cbe7d7f85350b81e51fafe62786d812b92c263727addc13a272"
-dependencies = [
- "axum-core",
- "base64 0.22.1",
- "bytes",
- "crossbeam-queue",
- "flate2",
- "futures",
- "getrandom 0.2.17",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "js-sys",
- "log",
- "nom 8.0.0",
- "percent-encoding",
- "pin-project",
- "rand 0.8.5",
- "sha1",
- "thiserror 2.0.18",
- "tokio",
- "tokio-util",
- "url",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]

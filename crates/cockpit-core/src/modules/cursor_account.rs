@@ -142,7 +142,37 @@ fn remove_account_detail(path: &std::path::Path) -> Result<(), String> {
 // Index operations
 // ---------------------------------------------------------------------------
 
-include!("cursor_account_index_flow.rs");
+#[path = "cursor_account_index_flow.rs"]
+pub mod index_flow;
+use crate::modules::antigravity_account_index_store::IndexStore;
+use crate::modules::cursor_account_recovery;
+pub use index_flow::accounts_index_path_string;
+use index_flow::{index_store, save_account_index};
+
+fn load_account_index_checked() -> Result<CursorAccountIndex, String> {
+    index_flow::load_index(schedule_cursor_recovery)
+}
+
+fn normalize_account_index(index: &mut CursorAccountIndex) -> Result<Vec<CursorAccount>, String> {
+    index_flow::normalize(
+        index, load_account, merge_duplicate_account, save_account_file,
+        delete_account_file, cursor_recovery_busy,
+    )
+}
+
+pub fn list_accounts() -> Vec<CursorAccount> {
+    list_accounts_checked().unwrap_or_else(|error| {
+        logger::log_warn(&format!("[Cursor Account] {error}"));
+        Vec::new()
+    })
+}
+
+pub fn list_accounts_checked() -> Result<Vec<CursorAccount>, String> {
+    let _lock = CURSOR_ACCOUNT_INDEX_LOCK
+        .lock()
+        .map_err(|_| "获取 Cursor 账号锁失败".to_string())?;
+    normalize_account_index(&mut load_account_index_checked()?)
+}
 
 fn refresh_summary(index: &mut CursorAccountIndex, account: &CursorAccount) {
     if let Some(summary) = index.accounts.iter_mut().find(|item| item.id == account.id) {
@@ -502,6 +532,7 @@ pub fn upsert_account(payload: CursorImportPayload) -> Result<CursorAccount, Str
     let created_at = existing.as_ref().map(|acc| acc.created_at).unwrap_or(now);
 
     let mut account = existing.unwrap_or(CursorAccount {
+        last_switched_at: None,
         id: account_id.clone(),
         email: payload.email.clone(),
         auth_id: incoming_auth_id.clone(),
@@ -882,7 +913,9 @@ pub fn import_from_local() -> Result<Option<CursorAccount>, String> {
 // Inject (write auth fields back to Cursor's state.vscdb)
 // ---------------------------------------------------------------------------
 
-include!("cursor_auth_write.rs");
+#[path = "cursor_auth_write.rs"]
+pub mod auth_write;
+use auth_write::write_cursor_auth;
 
 pub fn inject_to_cursor(account_id: &str) -> Result<(), String> {
     inject_to_cursor_at_path(&get_default_cursor_state_db_path()?, account_id)

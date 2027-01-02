@@ -1,5 +1,5 @@
 import { getCodexPlanFilterKey, getCodexPlanBadgePresentation, isCodexChatgptPlanAccount, type CodexAccount } from '../types/codex';
-import type { ChatGptPlanAccount } from '../services/chatgptPlanService';
+import type { ChatGptPlanAccount } from '../types/chatgptPlan';
 
 export const chatGptPlanOverviewId = (id: string) => `chatgpt_plan_${id}`;
 

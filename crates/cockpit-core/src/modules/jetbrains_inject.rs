@@ -329,27 +329,42 @@ pub fn list_plugin_installed_config_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
-/// 向所有装了插件的 JetBrains 配置目录注入账号登录态，返回写入的目录数。
-pub fn inject_to_all_installed(account_id: &str) -> Result<(usize, Vec<String>), String> {
+// 不接受任意路径。以本机重新扫描的安装目录为准，只写入用户核对过的那个目标。
+fn selected_target(installed: &[PathBuf], expected: &str) -> Result<PathBuf, String> {
+    installed
+        .iter()
+        .find(|path| path.to_str() == Some(expected))
+        .cloned()
+        .ok_or_else(|| "目标 IDE 或插件已变化，请重新扫描。".to_string())
+}
+
+pub fn inject_to_selected(
+    account_id: &str,
+    config_dir: &str,
+) -> Result<(usize, Vec<String>), String> {
+    let dir = selected_target(&list_plugin_installed_config_dirs(), config_dir)?;
     let account = crate::modules::codebuddy_cn_account::load_account(account_id)
         .ok_or_else(|| format!("CodeBuddy CN account not found: {}", account_id))?;
-    let dirs = list_plugin_installed_config_dirs();
-    if dirs.is_empty() {
-        return Err("未找到已安装 CodeBuddy 插件的 JetBrains IDE。请先在 IDEA / PyCharm 中安装 Tencent Cloud CodeBuddy 插件后重试。".to_string());
-    }
-    let mut written = Vec::new();
-    for dir in &dirs {
-        let existing = read_secret_for(dir)?;
-        let payload = build_ext_session_json(&account, existing.as_deref());
-        write_secret_for(dir, &payload)?;
-        written.push(dir.to_string_lossy().to_string());
-    }
-    Ok((written.len(), written))
+    let existing = read_secret_for(&dir)?;
+    let payload = build_ext_session_json(&account, existing.as_deref());
+    write_secret_for(&dir, &payload)?;
+    Ok((1, vec![config_dir.to_string()]))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_ide_must_still_be_installed_and_only_that_target_is_used() {
+        let list = vec![PathBuf::from("IDE-A"), PathBuf::from("IDE-B")];
+        assert_eq!(selected_target(&list, "IDE-B").unwrap(), PathBuf::from("IDE-B"));
+        for stale in ["", "IDE-C", "../IDE-B"] {
+            assert!(selected_target(&list, stale).is_err());
+        }
+        assert!(selected_target(&[], "IDE-B").is_err());
+    }
+
 
     #[test]
     fn discovers_plugins_in_the_separate_linux_data_root() {

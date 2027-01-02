@@ -1,8 +1,17 @@
+import { AccountTransferDialog } from '../components/vault/AccountTransferDialog';
+import { TRANSFER_SCHEMA } from '../services/selectedAccountTransfer';
+import { DesktopTools } from '../components/settings/DesktopTools';
+import { SpecialStorageCleanup } from '../components/settings/SpecialStorageCleanup';
+import { WebdavSettings } from '../components/settings/WebdavSettings';
+import { SoftwarePathsSection } from '../components/settings/SoftwarePathsSection';
 import { displayError } from '../utils/displayError';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SettingsRecovery } from '../components/privacy/SettingsRecovery';
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
+import {
+  getUpdateSettings, normalizeUpdateSettings, patchUpdateSettings, type UpdateSettingsPatch,
+} from '../services/updateService';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { Download, FolderOpen, RefreshCw, ScrollText, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import type { UpdateAction } from '../types/updater';
@@ -34,14 +43,10 @@ import {
 import { isTauriRuntime } from '../services/privacyShieldService';
 import {
   cleanSelfAppTargets,
-  clearAcpCache,
-  deleteOrphanInstances,
   formatBytes,
   getDataDirectorySettings,
   openAgentDataPath,
   openSelfDataFolder,
-  scanAcpCache,
-  scanOrphanInstances,
   scanSelfAppStorage,
   setDataDirectory,
   type AgentStorageEntry,
@@ -51,8 +56,8 @@ import {
   inspectLocalStorageUsage,
   useSelfPrivacyStore,
   type RetentionDays,
-} from '../stores/useSelfPrivacyStore';
-import { usePrivacyAuditStore } from '../stores/usePrivacyAuditStore';
+} from '../stores/privacy/useSelfPrivacyStore';
+import { usePrivacyAuditStore } from '../stores/privacy/usePrivacyAuditStore';
 import { Eli5Tip } from '../components/common/Eli5Tip';
 import './SongsongSettingsPage.css';
 
@@ -61,47 +66,6 @@ interface SongsongSettingsPageProps {
   updateAction?: UpdateAction;
   onOpenUpdateModal?: () => void;
 }
-
-interface UpdateSettingsState {
-  auto_check: boolean;
-  auto_install: boolean;
-  remind_on_update: boolean;
-  skipped_version: string;
-}
-
-const DEFAULT_UPDATE_SETTINGS: UpdateSettingsState = {
-  auto_check: true,
-  auto_install: true,
-  remind_on_update: true,
-  skipped_version: '',
-};
-
-interface GeneralPathsConfig {
-  codex_app_path: string;
-  claude_app_path: string;
-  cursor_app_path: string;
-  antigravity_app_path: string;
-  windsurf_app_path: string;
-  language?: string;
-  theme?: string;
-  [key: string]: unknown;
-}
-
-const DEFAULT_PATHS: GeneralPathsConfig = {
-  codex_app_path: '',
-  claude_app_path: '',
-  cursor_app_path: '',
-  antigravity_app_path: '',
-  windsurf_app_path: '',
-};
-
-const PATH_FIELDS: Array<{ key: keyof GeneralPathsConfig; label: string; placeholder: string }> = [
-  { key: 'codex_app_path', label: 'Codex 程序路径', placeholder: '留空自动识别' },
-  { key: 'claude_app_path', label: 'Claude 程序路径', placeholder: '留空自动识别' },
-  { key: 'cursor_app_path', label: 'Cursor 程序路径', placeholder: '留空自动识别' },
-  { key: 'antigravity_app_path', label: 'Antigravity 程序路径', placeholder: '留空自动识别' },
-  { key: 'windsurf_app_path', label: 'Windsurf 程序路径', placeholder: '留空自动识别' },
-];
 
 export function SongsongSettingsPage({
   onOpenLogViewer,
@@ -113,6 +77,7 @@ export function SongsongSettingsPage({
   const [autoWarmupOn, setAutoWarmupOn] = useState<boolean>(getAutoWarmupEnabled);
   const [lastWarmupRun, setLastWarmupRun] = useState(() => getLastAutoWarmupRun());
   const [backupBusy, setBackupBusy] = useState(false);
+  const [transportFile, setTransportFile] = useState<string | null>(null);
   const [pendingImport, setPendingImport] = useState<{
     json: string;
     fileName: string;
@@ -142,7 +107,6 @@ export function SongsongSettingsPage({
       // Ignore storage errors.
     }
   }, []);
-  const [config, setConfig] = useState<GeneralPathsConfig>(DEFAULT_PATHS);
   const [lang, setLang] = useState<'zh-cn' | 'en'>(() =>
     getCurrentLanguage().startsWith('zh') ? 'zh-cn' : 'en',
   );
@@ -157,10 +121,9 @@ export function SongsongSettingsPage({
     window.addEventListener(OAUTH_BROWSER_MODE_CHANGED_EVENT, sync);
     return () => window.removeEventListener(OAUTH_BROWSER_MODE_CHANGED_EVENT, sync);
   }, []);
-  const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [appVersion, setAppVersion] = useState('0.1.0');
-  const [updateSettings, setUpdateSettings] = useState<UpdateSettingsState>(DEFAULT_UPDATE_SETTINGS);
+  const [updateSettings, setUpdateSettings] = useState(() => normalizeUpdateSettings());
   const [updateSaving, setUpdateSaving] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateCheckStatus, setUpdateCheckStatus] = useState('');
@@ -188,11 +151,8 @@ export function SongsongSettingsPage({
   const [selfStorage, setSelfStorage] = useState<AgentStorageEntry | null>(null);
   const [selfStorageLoading, setSelfStorageLoading] = useState(false);
   const [selfCleaning, setSelfCleaning] = useState(false);
+  const [confirmStatsClear, setConfirmStatsClear] = useState(false);
   const [confirmSelfClean, setConfirmSelfClean] = useState(false);
-  const [orphanInfo, setOrphanInfo] = useState<{ count: number; bytes: number; paths: string[] } | null>(null);
-  const [acpInfo, setAcpInfo] = useState<{ previewId: string; bytes: number } | null>(null);
-  const [specialBusy, setSpecialBusy] = useState(false);
-
   const loadSelfStorage = useCallback(async () => {
     if (!inTauri) return;
     setSelfStorageLoading(true);
@@ -300,48 +260,6 @@ export function SongsongSettingsPage({
     }
   };
 
-  const handleScanSpecial = async (kind: 'orphan' | 'acp') => {
-    setSpecialBusy(true);
-    try {
-      if (kind === 'orphan') {
-        const res = await scanOrphanInstances();
-        const dirs = res?.dirs ?? [];
-        setOrphanInfo({
-          count: dirs.length,
-          bytes: res?.totalBytes ?? dirs.reduce((s, d) => s + (d.bytes ?? 0), 0),
-          paths: dirs.map((d) => d.path),
-        });
-      } else {
-        const res = await scanAcpCache();
-        setAcpInfo({ previewId: res?.previewId ?? '', bytes: res?.totalBytes ?? 0 });
-      }
-    } catch (err) {
-      setNotice({ text: `扫描失败：${displayError(err)}`, error: true });
-    } finally {
-      setSpecialBusy(false);
-    }
-  };
-
-  const handleCleanSpecial = async (kind: 'orphan' | 'acp') => {
-    setSpecialBusy(true);
-    try {
-      if (kind === 'orphan' && orphanInfo?.paths.length) {
-        await deleteOrphanInstances(orphanInfo.paths);
-        setOrphanInfo(null);
-        setNotice({ text: '已清理孤儿实例目录。' });
-      } else if (kind === 'acp' && acpInfo?.previewId) {
-        await clearAcpCache(acpInfo.previewId, false);
-        setAcpInfo(null);
-        setNotice({ text: '已清理 ACP 代理缓存。' });
-      }
-      await loadSelfStorage();
-    } catch (err) {
-      setNotice({ text: `清理失败：${displayError(err)}`, error: true });
-    } finally {
-      setSpecialBusy(false);
-    }
-  };
-
   const handleExportPrivacyPrefs = () => {
     const json = exportPrivacySettingsJson();
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
@@ -361,30 +279,29 @@ export function SongsongSettingsPage({
   };
 
   const handleClearProfilingCache = () => {
-    const removed = clearLocalProfilingData();
+    if (!confirmStatsClear) return;
+    setConfirmStatsClear(false);
+    // 此操作严格限于 WebView 的统计缓存，保留后端索引、授权设置和对话。
+    let removed: number;
+    try {
+      removed = clearLocalProfilingData();
+    } catch {
+      setNotice({ text: '统计界面缓存未能完全清除，请检查本机存储权限。', error: true });
+      return;
+    }
     setStorageInfo(inspectLocalStorageUsage());
     addEvent({
       module: 'self',
-      action: '清除本地画像缓存',
+      action: '清除统计界面缓存',
       resultStatus: 'configured',
       summary: `已清理 ${removed} 项缓存记录。`,
     });
-    setNotice({ text: `已清除 ${removed} 项本地画像缓存。` });
+    setNotice({ text: `已清除 ${removed} 项统计界面缓存。统计索引和原始对话仍保留。` });
   };
 
   useEffect(() => {
     void hydrateConsentFromBackend();
   }, [hydrateConsentFromBackend]);
-
-  useEffect(() => {
-    void invoke<GeneralPathsConfig>('get_general_config')
-      .then((res) => {
-        if (res && typeof res === 'object') {
-          setConfig({ ...DEFAULT_PATHS, ...res });
-        }
-      })
-      .catch(() => {});
-  }, []);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -393,16 +310,7 @@ export function SongsongSettingsPage({
         if (v) setAppVersion(v);
       })
       .catch(() => {});
-    void invoke<Partial<UpdateSettingsState>>('get_update_settings')
-      .then((res) => {
-        if (!res) return;
-        setUpdateSettings({
-          auto_check: res.auto_check ?? true,
-          auto_install: res.auto_install ?? true,
-          remind_on_update: res.remind_on_update ?? true,
-          skipped_version: (res.skipped_version ?? '').trim(),
-        });
-      })
+    void getUpdateSettings().then(setUpdateSettings)
       .catch(() => {});
   }, []);
 
@@ -434,21 +342,11 @@ export function SongsongSettingsPage({
     };
   }, []);
 
-  const patchUpdatePref = async (patch: {
-    autoCheck?: boolean;
-    autoInstall?: boolean;
-    remindOnUpdate?: boolean;
-    skippedVersion?: string;
-  }) => {
+  const patchUpdatePref = async (patch: UpdateSettingsPatch) => {
     setUpdateSaving(true);
     try {
-      const updated = await invoke<UpdateSettingsState>('patch_update_settings', patch);
-      setUpdateSettings({
-        auto_check: updated.auto_check ?? true,
-        auto_install: updated.auto_install ?? true,
-        remind_on_update: updated.remind_on_update ?? true,
-        skipped_version: (updated.skipped_version ?? '').trim(),
-      });
+      const updated = await patchUpdateSettings(patch);
+      setUpdateSettings(updated);
       if (patch.remindOnUpdate !== undefined) {
         window.dispatchEvent(
           new CustomEvent('update-reminder-changed', {
@@ -488,20 +386,6 @@ export function SongsongSettingsPage({
     }
     return updateCheckStatus || `当前版本 v${appVersion}`;
   })();
-
-  const handleSavePaths = async () => {
-    setSaving(true);
-    try {
-      if (isTauriRuntime()) {
-        await invoke('save_general_config', { config });
-      }
-      setNotice({ text: '软件路径已保存。' });
-    } catch (err) {
-      setNotice({ text: `保存失败：${displayError(err)}`, error: true });
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const handleLangChange = async (next: 'zh-cn' | 'en') => {
     setLang(next);
@@ -608,6 +492,16 @@ export function SongsongSettingsPage({
     if (!file) return;
     try {
       const text = await file.text();
+      // 加密迁移包只恢复所选账号，不能交给全量备份的设置覆盖流程。
+      let schema: unknown;
+      // 原始解析错误可能携带文件内容，仅显示通用提示。
+      try { schema = JSON.parse(text)?.schema; }
+      catch { throw new Error('文件不是有效的 JSON 格式。'); }
+      if (schema === TRANSFER_SCHEMA) {
+        setPendingImport(null);
+        setTransportFile(text);
+        return;
+      }
       const preview = inspectFullEnvironmentBackup(text);
       setPendingImport({ json: text, fileName: file.name, preview });
     } catch (err) {
@@ -624,9 +518,11 @@ export function SongsongSettingsPage({
       setPendingImport(null);
       setNotice({
         text: `已恢复 ${result.importedAccountCount} 个账号` +
-          (result.restoredConfig ? '与全部应用配置' : '') +
+          (result.restoredConfig ? '与应用配置' : '') +
           (result.restoredPrivacyExtras ? '（含网络出口、指纹开关、自动预热与界面偏好）' : '') +
-          '。各 AI 客户端的聊天上下文与会话不受影响。',
+          '。各 AI 客户端的聊天上下文与会话不受影响。' +
+          (result.warnings.length ? ' ' + result.warnings.join('。') : ''),
+        error: result.warnings.length > 0,
       });
     } catch (err) {
       setNotice({ text: `导入失败：${displayError(err)}`, error: true });
@@ -869,9 +765,9 @@ export function SongsongSettingsPage({
             <div className="dt-row">
               <div className="dt-row-info">
                 <span className="dt-row-label">
-                  本地缓存管理（{(storageInfo.totalBytes / 1024).toFixed(1)} KB）
+                  本机界面存储总量（{(storageInfo.totalBytes / 1024).toFixed(1)} KB）
                 </span>
-                <span className="dt-row-desc">查看占用、导出隐私设置或清理统计缓存。</span>
+                <span className="dt-row-desc">可清除统计界面缓存和时间范围偏好。保留统计索引、原始对话及授权设置。</span>
               </div>
               <div className="dt-row-control" style={{ flexWrap: 'wrap' }}>
                 <button
@@ -885,12 +781,19 @@ export function SongsongSettingsPage({
                   <Download size={12} />
                   <span>导出隐私偏好（不含密钥）</span>
                 </button>
-                <button type="button" className="dt-btn" onClick={handleClearProfilingCache}>
+                <button type="button" className="dt-btn" onClick={() => setConfirmStatsClear(true)}>
                   <Trash2 size={12} />
-                  <span>清除画像缓存</span>
+                  <span>清除统计界面缓存</span>
                 </button>
               </div>
             </div>
+            {confirmStatsClear && <div className="ss-set-review" role="alert">
+              仅清除本机统计界面缓存和时间范围偏好。保留统计索引、原始对话及授权设置。清除后无法撤销，可重新选择时间范围。
+              <div className="dt-row-control">
+                <button type="button" className="dt-btn" onClick={() => setConfirmStatsClear(false)}>取消</button>
+                <button type="button" className="dt-btn dt-danger" onClick={handleClearProfilingCache}>确认清除</button>
+              </div>
+            </div>}
           </div>
         </section>
 
@@ -1035,105 +938,11 @@ export function SongsongSettingsPage({
               </div>
             )}
 
-            <div className="dt-row">
-              <div className="dt-row-info">
-                <span className="dt-row-label">孤儿实例目录</span>
-                <span className="dt-row-desc">
-                  {orphanInfo
-                    ? `检测到 ${orphanInfo.count} 个孤儿目录（${formatBytes(orphanInfo.bytes)}）`
-                    : '清理删除账号或意外退出后留下的闲置目录。'}
-                </span>
-              </div>
-              <div className="dt-row-control">
-                <button
-                  type="button"
-                  className="dt-btn"
-                  disabled={!inTauri || specialBusy}
-                  onClick={() => void handleScanSpecial('orphan')}
-                >
-                  扫描
-                </button>
-                {orphanInfo && orphanInfo.count > 0 && (
-                  <button
-                    type="button"
-                    className="dt-btn-primary"
-                    disabled={!inTauri || specialBusy}
-                    onClick={() => void handleCleanSpecial('orphan')}
-                  >
-                    清理
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="dt-row">
-              <div className="dt-row-info">
-                <span className="dt-row-label">ACP 代理缓存</span>
-                <span className="dt-row-desc">
-                  {acpInfo
-                    ? `检测到可清理 ACP 缓存 ${formatBytes(acpInfo.bytes)}`
-                    : '清理当前会话没在用的 ACP 缓存。'}
-                </span>
-              </div>
-              <div className="dt-row-control">
-                <button
-                  type="button"
-                  className="dt-btn"
-                  disabled={!inTauri || specialBusy}
-                  onClick={() => void handleScanSpecial('acp')}
-                >
-                  扫描
-                </button>
-                {acpInfo && acpInfo.bytes > 0 && (
-                  <button
-                    type="button"
-                    className="dt-btn-primary"
-                    disabled={!inTauri || specialBusy}
-                    onClick={() => void handleCleanSpecial('acp')}
-                  >
-                    清理
-                  </button>
-                )}
-              </div>
-            </div>
+            <SpecialStorageCleanup enabled={inTauri} onClean={() => void loadSelfStorage()} />
           </div>
         </section>
 
-        {/* Section 3: Optional Software Paths */}
-        <section className="dt-section">
-          <div className="dt-section-head">
-            <h2 className="dt-section-label">常用软件路径（可选）</h2>
-            <button
-              type="button"
-              className="dt-btn-primary"
-              disabled={saving}
-              onClick={() => void handleSavePaths()}
-            >
-              {saving ? '保存中…' : '保存路径'}
-            </button>
-          </div>
-          <div className="dt-group">
-            {PATH_FIELDS.map((field) => (
-              <div className="dt-row" key={String(field.key)}>
-                <div className="dt-row-info">
-                  <span className="dt-row-label">{field.label}</span>
-                </div>
-                <input
-                  type="text"
-                  className="dt-input dt-input-mono ss-set-path-input"
-                  value={String(config[field.key] ?? '')}
-                  placeholder={field.placeholder}
-                  onChange={(e) =>
-                    setConfig((prev) => ({ ...prev, [field.key]: e.target.value }))
-                  }
-                />
-              </div>
-            ))}
-            <div className="dt-row dt-row-note">
-              <span>通常会自动找到软件。切换账号时找不到软件，再填写安装路径。</span>
-            </div>
-          </div>
-        </section>
+        <SoftwarePathsSection onNotice={setNotice} />
 
         {/* Section 4: Software Updates */}
         <section className="dt-section">
@@ -1243,6 +1052,8 @@ export function SongsongSettingsPage({
           </div>
         </section>
 
+        <DesktopTools enabled={inTauri} />
+
         {/* Section 5: Full Environment Backup & About */}
         <section className="dt-section" id="settings-full-backup-section">
           <div className="dt-section-head">
@@ -1271,7 +1082,7 @@ export function SongsongSettingsPage({
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <Upload size={13} />
-                  <span>导入备份</span>
+                  <span>导入备份或迁移包</span>
                 </button>
                 <button
                   type="button"
@@ -1284,6 +1095,9 @@ export function SongsongSettingsPage({
                 </button>
               </div>
             </div>
+
+            {transportFile && <AccountTransferDialog file={transportFile} onClose={() => setTransportFile(null)} />}
+            <WebdavSettings disabled={backupBusy || !!pendingImport} />
 
             {pendingImport && (
               <div className="dt-row ss-set-confirm-strip" role="alert">

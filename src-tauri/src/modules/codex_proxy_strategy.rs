@@ -45,8 +45,6 @@ pub struct StrategyOptions {
     pub timeout: Option<i64>,
     #[serde(default)]
     pub tolerance: Option<i64>,
-    #[serde(default)]
-    pub lazy: Option<bool>,
 }
 
 /// 待复制的节点定义：由调用方从原来源解析出来，本模块只负责组装。

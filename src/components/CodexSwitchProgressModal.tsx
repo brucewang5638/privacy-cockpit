@@ -15,8 +15,7 @@ import {
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
-import { useCodexAccountStore } from "../stores/useCodexAccountStore";
-import * as codexLocalAccessService from "../services/codexLocalAccessService";
+import { useCodexAccountStore } from "../stores/accounts/useCodexAccountStore";
 import type { CodexInstanceModelRouting, InstanceLaunchMode } from "../types/instance";
 import { requestCodexOpenAddAccount } from "../utils/codexAddAccountRequest";
 import { conciseCodexCredentialFailure } from "../utils/codexCredentialProgress";
@@ -130,7 +129,6 @@ export function CodexSwitchProgressModal() {
   const [failedCountdown, setFailedCountdown] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<{ id: string; seconds: number } | null>(null);
   useCodexCountryProgress(setState);
-  const [actionBusy, setActionBusy] = useState<"api" | null>(null);
   const [retryBusy, setRetryBusy] = useState<"retry" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const projectWarningRef = useRef<HTMLDivElement>(null);
@@ -152,7 +150,6 @@ export function CodexSwitchProgressModal() {
         detail.authFailure === undefined;
       if (!isEmptyBackendError) {
         if (detail.type === "error") presentProxyEnginePrerequisite(detail.error);
-        setActionBusy(null);
         setActionError(null);
         setRetryBusy(null);
       }
@@ -547,38 +544,6 @@ export function CodexSwitchProgressModal() {
     });
   };
 
-  const handleUseForApiService = async () => {
-    if (!authFailure?.apiOnlyAvailable || actionBusy) return;
-    setActionBusy("api");
-    setActionError(null);
-    try {
-      const result =
-        await codexLocalAccessService.appendCodexLocalAccessAccounts([
-          state.accountId,
-        ]);
-      if (!result.syncedAccountIds.includes(state.accountId)) {
-        const skipped = result.skippedAccounts.find(
-          (item) => item.accountId === state.accountId,
-        );
-        throw new Error(skipped?.reason || "not_available");
-      }
-      setState(null);
-      window.dispatchEvent(
-        new CustomEvent("app-request-navigate", {
-          detail: "codex-api-service",
-        }),
-      );
-    } catch (error) {
-      setActionError(
-        t("codex.switchAuth.apiServiceAddFailed", {
-          error: String(error).replace(/^Error:\s*/, ""),
-        }),
-      );
-    } finally {
-      setActionBusy(null);
-    }
-  };
-
   const retrySwitch = async () => {
     if (retryBusy) return;
     setRetryBusy("retry");
@@ -712,9 +677,7 @@ export function CodexSwitchProgressModal() {
           {authFailure && (
             <div className="codex-switch-auth-summary">
               <p>
-                {authFailure.apiOnlyAvailable
-                  ? t("codex.switchAuth.apiTokenUsableDescription")
-                  : t("codex.switchAuth.reauthorizeDescription")}
+                {t("codex.switchAuth.reauthorizeDescription")}
               </p>
               <div className="codex-switch-auth-reason" role="alert">
                 <strong>{t("codex.switchAuth.reasonLabel")}</strong>
@@ -769,30 +732,17 @@ export function CodexSwitchProgressModal() {
               type="button"
               className="btn btn-secondary"
               onClick={() => setState(null)}
-              disabled={actionBusy !== null}
             >
               {t("common.cancel", "取消")}
             </button>
-            {authFailure.apiOnlyAvailable && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => void handleUseForApiService()}
-                disabled={actionBusy !== null}
-              >
-                {actionBusy === "api"
-                  ? t("common.loading", "加载中...")
-                  : t("codex.localAccess.entryAction", "添加至 API 服务")}
-              </button>
-            )}
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={handleReauthorize}
-                  disabled={actionBusy !== null || retryBusy !== null}
-                >
-                  {t("common.reauthorize", "重新授权")}
-                </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleReauthorize}
+              disabled={retryBusy !== null}
+            >
+              {t("common.reauthorize", "重新授权")}
+            </button>
           </div>
         )}
 

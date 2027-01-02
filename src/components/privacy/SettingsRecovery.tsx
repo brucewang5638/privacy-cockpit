@@ -3,7 +3,7 @@ import {
   cleanupBackups, getBackupSummary, isTauriRuntime, listPrivacyOperations, restorePrivacyOperation,
   type BackupRetentionSummary, type PrivacyOperationRecord,
 } from '../../services/privacyShieldService';
-import { usePrivacyOverviewStore } from '../../stores/usePrivacyOverviewStore';
+import { usePrivacyOverviewStore } from '../../stores/privacy/usePrivacyOverviewStore';
 import { PrivacyHistoryTab } from './PrivacyHistoryTab';
 import '../../pages/PrivacyShieldPage.css';
 

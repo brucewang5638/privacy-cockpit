@@ -24,7 +24,7 @@ jobs:
     name: 📝 Prepare Privacy Cockpit Release
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     outputs:
       version: ${{ steps.app_version.outputs.VERSION }}
       publish: ${{ steps.publish_mode.outputs.PUBLISH }}
@@ -93,6 +93,9 @@ jobs:
       - name: 🔐 Signing and updater fail-closed gate
         id: signing_gate
         env:
+          HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERTIFICATE != '' && secrets.WINDOWS_CERTIFICATE_PASSWORD != '' }}
+          HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
+          HAS_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
           HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           RELEASE_PUBLISH: ${{ steps.publish_mode.outputs.PUBLISH }}
         shell: bash
@@ -111,6 +114,10 @@ jobs:
           ')"
           echo "UPDATER_ENABLED=${UPDATER_CONFIGURED}" >> "$GITHUB_OUTPUT"
           if [ "${RELEASE_PUBLISH}" = "true" ]; then
+            if [[ "$HAS_WINDOWS_CERT" != true || "$HAS_APPLE_CERT" != true || "$HAS_NOTARY" != true ]]; then
+              echo "Both Windows and Apple signing credentials and Apple notarization are required."
+              exit 1
+            fi
             if [ "${UPDATER_CONFIGURED}" != "true" ] || [ "${HAS_SIGNING_KEY}" != "true" ]; then
               echo "Refusing to publish: independent plugins.updater.pubkey/endpoints and TAURI_SIGNING_PRIVATE_KEY secret must both be configured."
               exit 1
@@ -193,6 +200,12 @@ jobs:
       - name: 📦 Install frontend dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
+      - name: Verify updater signatures with an isolated test key
+        run: |
+          sudo apt-get update && sudo apt-get install --yes minisign
+          command -v minisign
+          node --test scripts/release/assemble-desktop-release.test.cjs
+
       - name: 🏗️ Build production frontend assets
         run: |
           npm run typecheck
@@ -206,9 +219,7 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-  # Primary release target: Windows x64 (MSI, NSIS, portable ZIP, PE check, SHA256SUMS).
-  # Cross-platform macOS/Linux release jobs and Homebrew Cask publishing are paused until
-  # platform-specific signing and notarization are configured for Privacy Cockpit.
+  # 三个构建使用同一前端、标签和版本。只有汇总任务可以创建发布草稿。
   build-windows-x64:
     name: "🏗️ Build: Windows x64"
     needs:
@@ -217,7 +228,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
-      contents: write
+      contents: read
     env:
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.prepare-release.outputs.version }}
@@ -257,20 +268,65 @@ jobs:
           name: build-inputs-release-frontend
           path: dist
 
+      - name: Import Windows signing certificate on the ephemeral runner
+        if: needs.prepare-release.outputs.publish == 'true'
+        shell: pwsh
+        env:
+          CERT: ${{ secrets.WINDOWS_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = (Get-ItemProperty 'HKLM:/SOFTWARE/Microsoft/Windows Kits/Installed Roots').KitsRoot10
+          $signTool = Get-ChildItem (Join-Path $sdk 'bin/*/x64/signtool.exe') -File |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if (!$signTool) { throw 'Windows SDK signing tool missing' }
+          "WINDOWS_SIGNTOOL=$($signTool.FullName)" >> $env:GITHUB_ENV
+          $file = Join-Path $env:RUNNER_TEMP 'desktop-signing.pfx'
+          try {
+            [IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($env:CERT))
+            $password = ConvertTo-SecureString $env:CERT_PASSWORD -AsPlainText -Force
+            $cert = @(Import-PfxCertificate -FilePath $file -Password $password -CertStoreLocation Cert:\CurrentUser\My |
+              Where-Object { $_.HasPrivateKey })
+            if ($cert.Count -ne 1) { throw 'Expected one Windows signing identity' }
+            "CERT_THUMBPRINT=$($cert[0].Thumbprint)" >> $env:GITHUB_ENV
+          } finally {
+            Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue
+          }
+
       - name: 🏗️ Build Windows x64 installers
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.prepare-release.outputs.publish == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.prepare-release.outputs.publish == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
           set -euo pipefail
-          node scripts/tauri.cjs build --ci --target "${WINDOWS_TARGET}" --bundles msi,nsis --config src-tauri/tauri.prebuilt-frontend.conf.json
+          config='{"bundle":{"createUpdaterArtifacts":false}}'
+          if [[ "$RELEASE_PUBLISH" == true ]]; then
+            config="$(node -p 'JSON.stringify({bundle:{windows:{certificateThumbprint:process.env.CERT_THUMBPRINT,digestAlgorithm:"sha256",timestampUrl:"http://timestamp.digicert.com"}}})')"
+          fi
+          node scripts/tauri.cjs build --ci --target "${WINDOWS_TARGET}" --bundles msi,nsis --config src-tauri/tauri.prebuilt-frontend.conf.json --config "$config"
+
+      - name: Verify Windows installer and application signatures
+        if: needs.prepare-release.outputs.publish == 'true'
+        shell: pwsh
+        run: |
+          $release = "target/$env:WINDOWS_TARGET/release"
+          $files = @(Get-ChildItem "$release/bundle" -Recurse -Include '*.msi','*-setup.exe' -File)
+          if ($files.Count -ne 2) { throw 'Expected MSI and NSIS' }
+          $files += Get-Item "$release/privacy-cockpit.exe","$release/cockpit-cli.exe"
+          foreach ($file in $files) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:CERT_THUMBPRINT) {
+              throw "Invalid Windows signature on $($file.Name)"
+            }
+          }
 
       - name: ✅ Check Windows runtime imports
         shell: pwsh
         run: |
           $release = "target/$env:WINDOWS_TARGET/release"
           ./scripts/release/verify-windows-runtime.ps1 -Executable "$release/privacy-cockpit.exe","$release/cockpit-cli.exe"
+          ./scripts/release/verify-windows-installers.ps1 -ReleaseDir $release -EvidenceRoot $env:RUNNER_TEMP -CertificateThumbprint $env:CERT_THUMBPRINT
 
       - name: 📦 Build Windows portable archive
         shell: bash
@@ -281,53 +337,167 @@ jobs:
             --release-dir "target/${WINDOWS_TARGET}/release" \
             --output-dir "portable-assets"
 
-      - name: 📥 Download release metadata
-        uses: actions/download-artifact@v8
-        with:
-          name: release-metadata
-          path: release-metadata
+      - name: Verify Windows portable contents and embedded frontend
+        shell: pwsh
+        run: |
+          $release = "target/$env:WINDOWS_TARGET/release"
+          $archive = "portable-assets/Privacy.Cockpit_${env:VERSION}_x64-portable.zip"
+          ./scripts/release/verify-windows-portable.ps1 -Archive $archive -ReleaseDir $release
+          $exe = (Resolve-Path -LiteralPath "$release/privacy-cockpit.exe").Path
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          ./scripts/release/verify-embedded-frontend.ps1 -Executable $exe -ExpectedSha256 $hash -EvidenceRoot $env:RUNNER_TEMP
 
-      - name: 📦 Stage Windows release assets and checksums
+      - name: Stage Windows artifacts
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/release/stage_release_assets.cjs \
-            --platform windows \
-            --assets-dir "target/${WINDOWS_TARGET}/release/bundle" \
-            --output-dir "release-assets"
-          cp portable-assets/* release-assets/
-          if [ "${UPDATER_ENABLED}" = "true" ] && [ "${RELEASE_PUBLISH}" = "true" ]; then
-            node scripts/release/build_target_latest_json.cjs \
-              --version "${VERSION}" \
-              --repo "${GITHUB_REPOSITORY}" \
-              --assets-dir "release-assets" \
-              --notes-file "release-metadata/release-notes.md" \
-              --published-at "$(cat release-metadata/published-at.txt)" \
-              --targets "windows-x86_64-msi,windows-x86_64-nsis" \
-              --output-dir "release-assets"
-          fi
-          (
-            cd release-assets
-            find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -print0 \
-              | sort -z \
-              | while IFS= read -r -d '' file; do
-                  sha256sum "$file"
-                done \
-              | sed -E 's# [ *]\./#  #; s# \*#  #' \
-              > ../SHA256SUMS.txt
-          )
-          mv SHA256SUMS.txt release-assets/SHA256SUMS.txt
-          test -s release-assets/SHA256SUMS.txt
-          cat release-assets/SHA256SUMS.txt
+          node scripts/release/stage_release_assets.cjs --platform windows \
+            --assets-dir "target/$WINDOWS_TARGET/release/bundle" --output-dir release-assets
+          cp portable-assets/*.zip release-assets/
 
-      - name: 📦 Upload Windows validation artifacts
-        uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v6
         with:
-          name: release-windows-x64-${{ env.VERSION }}
+          name: desktop-windows
+          path: release-assets
+          if-no-files-found: error
+          retention-days: 7
+
+  build-macos:
+    name: "macOS ${{ matrix.arch }}"
+    needs: [prepare-release, prepare-frontend]
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            target: aarch64-apple-darwin
+            cpu: arm64
+          - arch: x64
+            target: x86_64-apple-darwin
+            cpu: x86_64
+    env:
+      VERSION: ${{ needs.prepare-release.outputs.version }}
+      RELEASE_PUBLISH: ${{ needs.prepare-release.outputs.publish }}
+      MAC_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: npm run sync-version
+      - uses: actions/download-artifact@v8
+        with:
+          name: build-inputs-release-frontend
+          path: dist
+      - name: Validate unsigned packages without signing secrets
+        if: needs.prepare-release.outputs.publish != 'true'
+        run: |
+          node scripts/tauri.cjs build --ci --target "$MAC_TARGET" --bundles app,dmg \
+            --config src-tauri/tauri.prebuilt-frontend.conf.json --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: Sign and notarize the macOS app and disk image
+        if: needs.prepare-release.outputs.publish == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/tauri.cjs build --ci --target "$MAC_TARGET" --bundles app,dmg \
+            --config src-tauri/tauri.prebuilt-frontend.conf.json
+          bundle="target/$MAC_TARGET/release/bundle"
+          app="$bundle/macos/Privacy Cockpit.app"
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute "$app"
+          dmg=("$bundle"/dmg/*.dmg)
+          test "${#dmg[@]}" -eq 1
+          xcrun notarytool submit "${dmg[0]}" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_PASSWORD" --wait
+          xcrun stapler staple "${dmg[0]}"
+          xcrun stapler validate "${dmg[0]}"
+      - name: Verify app version, architecture, bundled CLI and stage packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="target/$MAC_TARGET/release/bundle"
+          app="$bundle/macos/Privacy Cockpit.app/Contents"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$VERSION"
+          binary="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")"
+          for file in "$app/MacOS/$binary" "$app/MacOS/cockpit-cli-bundled"; do
+            test -x "$file"
+            lipo -verify_arch ${{ matrix.cpu }} "$file"
+          done
+          dmg=("$bundle"/dmg/*.dmg)
+          test "${#dmg[@]}" -eq 1
+          hdiutil verify "${dmg[0]}"
+          node scripts/release/verify-macos-dmg.cjs "$app" "$binary" "${dmg[0]}"
+          node scripts/release/stage_release_assets.cjs --platform macos --mac-arch ${{ matrix.arch }} \
+            --assets-dir "$bundle" --output-dir release-assets
+      - uses: actions/upload-artifact@v6
+        with:
+          name: desktop-${{ matrix.arch }}
+          path: release-assets
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble-release:
+    name: Validate paired desktop release
+    needs: [prepare-release, build-windows-x64, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.prepare-release.outputs.version }}
+      RELEASE_PUBLISH: ${{ needs.prepare-release.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-metadata
+          path: release-metadata
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-windows
+          path: incoming/windows
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-aarch64
+          path: incoming/aarch64
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-x64
+          path: incoming/x64
+      - name: Install signature verifier
+        if: needs.prepare-release.outputs.publish == 'true'
+        run: sudo apt-get update && sudo apt-get install --yes minisign
+      - name: Validate both platforms before creating a draft
+        run: |
+          node scripts/release/assemble-desktop-release.cjs
+          (cd release-assets && sha256sum --check SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v6
+        with:
+          name: desktop-pair-${{ env.VERSION }}
+          path: release-assets
           retention-days: 7
           if-no-files-found: error
-          path: release-assets
-
       - name: 🚀 Create or update Draft GitHub Release
         if: needs.prepare-release.outputs.publish == 'true'
         env:
@@ -351,25 +521,9 @@ jobs:
           ASSETS=(release-assets/*)
           test "${#ASSETS[@]}" -gt 0
           node scripts/release/upload_release_assets.cjs "${TAG}" "${ASSETS[@]}"
-
-      - name: 🧾 Publish Windows release summary
-        if: always()
-        shell: bash
-        env:
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          shopt -s nullglob
-          assets=(release-assets/*)
-          {
-            echo "### 🪟 Privacy Cockpit Windows x64 Release"
-            echo
-            echo "**Mode:** ${{ needs.prepare-release.outputs.publish == 'true' && 'Draft GitHub Release (manual verification before publish)' || 'Validation artifact only' }}"
-            echo
-            if [ "${#assets[@]}" -gt 0 ]; then
-              for asset in "${assets[@]}"; do
-                printf -- '- `%s`\n' "$(basename "$asset")"
-              done
-            else
-              echo "❌ No staged Windows release packages were produced."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          node -e '
+            const {view} = require("./scripts/release/staged_release.cjs");
+            const {verifyDraft} = require("./scripts/release/assemble-desktop-release.cjs");
+            verifyDraft(view("v" + process.env.VERSION), process.env.VERSION, "release-assets");
+          '
+          echo "Verified Windows and both macOS packages in the same draft. Manual approval required." >> "$GITHUB_STEP_SUMMARY"

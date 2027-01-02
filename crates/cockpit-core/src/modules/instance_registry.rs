@@ -18,7 +18,7 @@ const DATABASE: &str = "instance_registry.sqlite";
 const ROWS: usize = 32;
 const BYTES: u64 = 2 * 1024 * 1024;
 const TIME: Duration = Duration::from_millis(25);
-pub(crate) const REGISTRIES: &[&str] = &[
+pub const REGISTRIES: &[&str] = &[
     "instances.json",
     "antigravity_legacy_instances.json",
     "claude_instances.json",
@@ -42,7 +42,7 @@ pub(crate) const REGISTRIES: &[&str] = &[
 ];
 
 #[derive(Debug, Default)]
-pub(crate) struct Revision(AtomicU64);
+pub struct Revision(AtomicU64);
 
 impl Clone for Revision {
     fn clone(&self) -> Self {
@@ -51,11 +51,11 @@ impl Clone for Revision {
 }
 
 impl Revision {
-    pub(crate) fn get(&self) -> u64 {
+    pub fn get(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn set(&self, value: u64) {
+    pub fn set(&self, value: u64) {
         self.0.store(value, Ordering::Relaxed);
     }
 }
@@ -78,7 +78,7 @@ fn error(cause: impl std::fmt::Display) -> String {
     format!("读写实例登记失败: {cause}")
 }
 
-pub(crate) fn cleanup_gate(root: &Path, exclusive: bool) -> Result<File, String> {
+pub fn cleanup_gate(root: &Path, exclusive: bool) -> Result<File, String> {
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -287,7 +287,7 @@ fn read_active(conn: &Connection, name: &str, state: State) -> Result<InstanceSt
 }
 
 // Also used by desktop proxy recovery, which must not initialize or rewrite storage.
-pub(crate) fn read(
+pub fn read(
     path: &Path,
     max_legacy_bytes: Option<u64>,
 ) -> Result<(InstanceStore, bool), String> {
@@ -311,7 +311,7 @@ pub(crate) fn read(
 // Sampling usage runs every 30 seconds. Read the registry row only for a
 // default client, and never decode per-profile JSON to resolve named clients.
 #[derive(Default)]
-pub(crate) struct AccountBindings {
+pub struct AccountBindings {
     pub default: DefaultInstanceSettings,
     pub named: HashMap<std::path::PathBuf, Option<String>>,
 }
@@ -329,7 +329,7 @@ impl AccountBindings {
     }
 }
 
-pub(crate) fn account_bindings(path: &Path, named: bool) -> Result<AccountBindings, String> {
+pub fn account_bindings(path: &Path, named: bool) -> Result<AccountBindings, String> {
     let (root, name) = registry_parts(path)?;
     if let Some(mut conn) = open(root, true)? {
         let tx = conn.transaction().map_err(error)?;
@@ -408,7 +408,7 @@ fn usage_binding_projection_follows_legacy_and_current_settings_without_reading_
     assert_eq!(bindings.named[key], None);
 }
 
-pub(crate) fn active_revision(path: &Path) -> Result<u64, String> {
+pub fn active_revision(path: &Path) -> Result<u64, String> {
     let (root, name) = registry_parts(path)?;
     open(root, true)?
         .map(|conn| state(&conn, name).map(|state| state.revision))
@@ -424,7 +424,7 @@ fn preserve_unrepresented(next: &mut Value, previous: Value) {
     }
 }
 
-pub(crate) fn save(path: &Path, store: &InstanceStore, preserve_extra: bool) -> Result<(), String> {
+pub fn save(path: &Path, store: &InstanceStore, preserve_extra: bool) -> Result<(), String> {
     let (root, name) = registry_parts(path)?;
     fs::create_dir_all(root).map_err(error)?;
     let _gate = cleanup_gate(root, false)?;
@@ -509,9 +509,9 @@ pub(crate) fn save(path: &Path, store: &InstanceStore, preserve_extra: bool) -> 
     Ok(())
 }
 
-pub(crate) type References = (HashSet<String>, Vec<(String, String)>);
+pub type References = (HashSet<String>, Vec<(String, String)>);
 
-pub(crate) fn active_references(root: &Path) -> Result<References, String> {
+pub fn active_references(root: &Path) -> Result<References, String> {
     let Some(mut conn) = open(root, true)? else {
         return Ok(References::default());
     };
@@ -554,7 +554,7 @@ pub(crate) fn active_references(root: &Path) -> Result<References, String> {
     Ok((names, profiles))
 }
 
-pub(crate) fn migrate_batch(path: &Path) -> Result<bool, String> {
+pub fn migrate_batch(path: &Path) -> Result<bool, String> {
     let (root, name) = registry_parts(path)?;
     if !path.try_exists().map_err(error)? && !legacy_path(path, true).try_exists().map_err(error)? {
         return Ok(true);

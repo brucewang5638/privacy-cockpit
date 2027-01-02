@@ -1,3 +1,4 @@
+import { clientLabel } from './accountIdentity';
 import type { UnifiedVaultAccount } from './vaultTypes';
 
 export type VaultStatusFilter = 'all' | 'healthy' | 'low_or_exhausted' | 'attention';
@@ -113,6 +114,7 @@ function matchesQuery(item: UnifiedVaultAccount, normalizedQuery: string): boole
   if (!normalizedQuery) return true;
   return (
     item.label.toLowerCase().includes(normalizedQuery) ||
+    clientLabel(item, '').toLowerCase().includes(normalizedQuery) ||
     (item.subLabel ?? '').toLowerCase().includes(normalizedQuery) ||
     (item.planBadge ?? '').toLowerCase().includes(normalizedQuery) ||
     item.extras.tags.some((tag) => tag.toLowerCase().includes(normalizedQuery)) ||

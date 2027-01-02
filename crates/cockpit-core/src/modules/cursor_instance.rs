@@ -173,6 +173,8 @@ pub fn create_instance(params: CreateInstanceParams) -> Result<InstanceProfile, 
     }
 
     let instance = InstanceProfile {
+        app_speed: Default::default(),
+        model_routing: None,
         id: Uuid::new_v4().to_string(),
         name,
         user_data_dir,

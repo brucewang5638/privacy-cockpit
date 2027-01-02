@@ -154,7 +154,7 @@ test('cold tool links wait for page initialization, then use the latest registra
     react,
     '../../hooks/useDurableUiSetting': {},
     '../../utils/durableUiSettings': {},
-    '../../stores/useRemoteEnvironmentStore': {},
+    '../../stores/shell/useRemoteEnvironmentStore': {},
     '../layout/useSideNavEntries': {},
   }, { queueMicrotask });
   Object.assign(react, hook.hooks);

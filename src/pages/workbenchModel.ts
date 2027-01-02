@@ -1,3 +1,4 @@
+import { claudeLabel, clientLabel, type ActiveStates } from '../services/vault/accountIdentity';
 import type { Page } from '../types/navigation';
 import type { PlatformId } from '../types/platform';
 import type {
@@ -45,7 +46,7 @@ export interface WorkbenchModelInput {
   tauriLive: boolean;
   loading: boolean;
   accounts: UnifiedVaultAccount[];
-  activeAccountStates?: Partial<Record<PlatformId, PlatformActiveAccountState>>;
+  activeAccountStates?: ActiveStates;
   providersCount: number;
   privacy: PrivacySummary;
   extensionCoverage: {
@@ -161,35 +162,37 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     (a) => !confirmed(a) && !isNeutralNonQuota(a) && !isAuthUnusable(a) && !isResourceUnusable(a),
   );
 
-  const activeAccount = accounts.find((a) => a.active) ?? null;
-  const activeAccountIsUnusable = Boolean(
-    activeAccount && (isAuthUnusable(activeAccount) || isResourceUnusable(activeAccount)),
-  );
+  const accountLabel = (account: UnifiedVaultAccount) => clientLabel(account, platformLabel(account.platformId));
+  const identityLabel = (id: string) => id === 'claude_code' || id === 'claude_desktop'
+    ? claudeLabel(id) : platformLabel(id as PlatformId);
+  const activeAccounts = accounts.filter(account => account.active);
+  const activeAccount = activeAccounts.find(account => isAuthUnusable(account) || isResourceUnusable(account));
+  const hasClaudeClients = activeAccountStates?.claude_code || activeAccountStates?.claude_desktop;
 
   const identityIssues = Object.values(activeAccountStates ?? {}).filter(
     (s): s is PlatformActiveAccountState =>
       Boolean(
         s &&
+          !(s.platformId === 'claude_manager' && hasClaudeClients) &&
           (s.localConfig.status === 'conflict' ||
             s.localConfig.status === 'read_error' ||
             s.localConfig.status === 'unmanaged'),
       ),
   );
 
-  const activeAccountSummary = activeAccount
-    ? [
-        `当前 ${platformLabel(activeAccount.platformId)}`,
-        activeAccount.label,
-        confirmed(activeAccount) ? formatActiveQuota(activeAccount)
-          : activeAccountIsUnusable ? '当前不可用' : '状态待确认',
-      ]
-        .filter(Boolean)
-        .join(' · ')
+  // 两个客户端可以同时有当前配置，不能用账号列表顺序替用户选出一个。
+  const activeAccountSummary = activeAccounts.length
+    ? activeAccounts.map(account => [
+        `当前 ${accountLabel(account)}`,
+        account.label,
+        confirmed(account) ? formatActiveQuota(account)
+          : isAuthUnusable(account) || isResourceUnusable(account) ? '当前不可用' : '状态待确认',
+      ].filter(Boolean).join(' · ')).join(' ｜ ')
     : identityIssues.length > 0
       ? identityIssues
           .slice(0, 1)
           .map((s) => {
-            const pf = platformLabel(s.platformId as PlatformId);
+            const pf = identityLabel(s.platformId);
             if (s.localConfig.status === 'conflict') return `${pf} 本机账号身份冲突（待核对）`;
             if (s.localConfig.status === 'read_error') return `${pf} 本机登录读取失败`;
             return s.localConfig.displayHint
@@ -209,17 +212,18 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
   const allAttentions: WorkbenchAttentionItem[] = [];
 
   for (const issue of identityIssues) {
-    const pid = issue.platformId as PlatformId;
+    const pid = issue.platformId === 'claude_code' || issue.platformId === 'claude_desktop'
+      ? 'claude_manager' : issue.platformId as PlatformId;
     const isErr = issue.localConfig.status === 'conflict' || issue.localConfig.status === 'read_error';
     allAttentions.push({
-      id: `identity-${pid}-${issue.localConfig.status}`,
+      id: `identity-${issue.platformId}-${issue.localConfig.status}`,
       severity: isErr ? 'danger' : 'warning',
       title:
         issue.localConfig.status === 'conflict'
-          ? `${platformLabel(pid)} 检测到本机账号身份冲突`
+          ? `${identityLabel(issue.platformId)} 检测到本机账号身份冲突`
           : issue.localConfig.status === 'read_error'
-            ? `${platformLabel(pid)} 本机登录状态读取失败`
-            : `${platformLabel(pid)} 本机登录账号尚未纳管`,
+            ? `${identityLabel(issue.platformId)} 本机登录状态读取失败`
+            : `${identityLabel(issue.platformId)} 本机登录账号尚未纳管`,
       detail: issue.localConfig.detail ?? undefined,
       actionLabel: '去核对',
       action: { kind: 'open_platform', platformId: pid },
@@ -230,7 +234,7 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     allAttentions.push({
       id: `auth-${acc.platformId}-${acc.id}`,
       severity: 'danger',
-      title: `${platformLabel(acc.platformId)} 账号「${acc.label}」${authIssueLabel(acc)}`,
+      title: `${accountLabel(acc)} 账号「${acc.label}」${authIssueLabel(acc)}`,
       actionLabel: '去处理',
       action: { kind: 'open_platform', platformId: acc.platformId },
     });
@@ -252,7 +256,7 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     allAttentions.push({
       id: `unconfirmed-${first.platformId}-${first.id}`,
       severity: 'warning',
-      title: `${platformLabel(first.platformId)} 账号「${first.label}」状态待确认`,
+      title: `${accountLabel(first)} 账号「${first.label}」状态待确认`,
       detail: first.authStatus === 'pending_oauth' ? '等待登录授权。'
         : first.quotaSnapshot.refreshStatus === 'refreshing' || first.syncStatus === 'syncing' ? '正在刷新额度。'
         : first.quotaSnapshot.refreshStatus === 'failed' || first.syncStatus === 'error'
@@ -268,7 +272,7 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     allAttentions.push({
       id: `active-exhausted-${activeExhausted.platformId}-${activeExhausted.id}`,
       severity: 'warning',
-      title: `当前 ${platformLabel(activeExhausted.platformId)} 账号额度耗尽或已过期`,
+      title: `当前 ${accountLabel(activeExhausted)} 账号额度耗尽或已过期`,
       actionLabel: '切换账号',
       action: { kind: 'open_platform', platformId: activeExhausted.platformId },
     });
@@ -279,7 +283,7 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
       severity: 'warning',
       title:
         exhaustedAccounts.length === 1
-          ? `${platformLabel(first.platformId)} 账号「${first.label}」额度耗尽或已过期`
+          ? `${accountLabel(first)} 账号「${first.label}」额度耗尽或已过期`
           : `${exhaustedAccounts.length} 个账号额度耗尽或已过期`,
       actionLabel: '查看账号',
       action: { kind: 'open_platform', platformId: first.platformId },
@@ -295,7 +299,7 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
       allAttentions.push({
         id: `expiring-${acc.platformId}-${acc.id}`,
         severity: 'info',
-        title: `${platformLabel(acc.platformId)} 订阅将于 ${acc.extras.subscriptionRemainingDays} 天后到期`,
+        title: `${accountLabel(acc)} 订阅将于 ${acc.extras.subscriptionRemainingDays} 天后到期`,
         actionLabel: '查看账号',
         action: { kind: 'open_platform', platformId: acc.platformId },
       });
@@ -308,7 +312,7 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
       allAttentions.push({
         id: `low-quota-${acc.platformId}-${acc.id}`,
         severity: 'info',
-        title: `当前 ${platformLabel(acc.platformId)} 账号剩余额度仅 ${Math.round(acc.quotaPct)}%`,
+        title: `当前 ${accountLabel(acc)} 账号剩余额度仅 ${Math.round(acc.quotaPct)}%`,
         actionLabel: '查看备用',
         action: { kind: 'open_platform', platformId: acc.platformId },
       });
@@ -326,7 +330,7 @@ export function buildWorkbenchModel(input: WorkbenchModelInput): WorkbenchModel 
     primaryAction = { kind: 'one_click_protect', label: '预览防护改动', emphasis: 'primary' };
   } else if (needsReview && conclusion.primaryAction !== 'rescan') {
     primaryAction = { kind: 'open_privacy', label: '查看防护', emphasis: 'primary' };
-  } else if (activeAccountIsUnusable && activeAccount) {
+  } else if (activeAccount) {
     primaryAction = {
       kind: 'switch_account',
       label: '切换可用账号',

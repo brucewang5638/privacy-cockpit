@@ -7,7 +7,7 @@
 //
 // 通过 include! 保持原 modules::codex_account 作用域和私有调用关系。
 
-use crate::models::grok::{GrokAccount, GrokAuthMode};
+use crate::models::grok::GrokAuthMode;
 use crate::modules::grok_account;
 
 /// Grok 供应商账号的 provider id（与前端预设保持一致）。
@@ -88,75 +88,6 @@ pub(crate) fn build_grok_provider_account_id(grok_account_id: &str) -> String {
         "codex_grok_{:x}",
         md5::compute(grok_account_id.trim().as_bytes())
     )
-}
-
-/// 读取该供应商账号绑定的 Grok 平台账号。
-pub(crate) fn grok_upstream_account(account: &CodexAccount) -> Option<GrokAccount> {
-    let grok_account_id = account.upstream_grok_account_id.as_deref()?.trim();
-    if grok_account_id.is_empty() {
-        return None;
-    }
-    grok_account::load_account(grok_account_id)
-}
-
-/// sidecar 中该账号的 xai auth 文件名。
-pub(crate) fn grok_sidecar_auth_file_name(account_id: &str) -> String {
-    format!("xai-{}.json", account_id.trim())
-}
-
-/// 生成 sidecar 使用的 xai OAuth auth 文件内容。
-///
-/// 只写入访问令牌，不写 refresh_token：Cockpit 保持 Token Authority，令牌轮换后
-/// 由宿主回写该文件，sidecar 通过 auth 目录监听热更新，不需要重启网关。
-///
-/// `proxy_url` 为该账号绑定的代理：sidecar 读取 auth 文件里的 `proxy_url` 后，
-/// 会为这个账号单独建立代理传输层，做到同进程内不同账号走不同出口。
-pub(crate) fn grok_sidecar_auth_json(
-    account: &CodexAccount,
-    proxy_url: Option<&str>,
-) -> Result<serde_json::Value, String> {
-    let grok_account = grok_upstream_account(account)
-        .ok_or_else(|| "Grok 供应商账号未绑定可用的 Grok 平台账号".to_string())?;
-    if grok_account.auth_mode == GrokAuthMode::ApiKey {
-        return Err("Grok 供应商账号只支持绑定 OAuth(订阅) 类型的 Grok 账号".to_string());
-    }
-    let access_token = grok_account.access_token.trim();
-    if access_token.is_empty() {
-        return Err("Grok 账号缺少访问令牌，请先在 Grok 页面重新授权".to_string());
-    }
-    let mut value = serde_json::json!({
-        "type": "xai",
-        "auth_kind": "oauth",
-        "access_token": access_token,
-        "token_type": grok_account
-            .token_type
-            .clone()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "Bearer".to_string()),
-        "email": grok_account.email.clone(),
-        "base_url": GROK_CLI_CHAT_PROXY_BASE_URL,
-        // OAuth 账号走 Grok CLI 聊天代理；官方 API 仅用于 compact 等端点。
-        "using_api": false,
-        "grok_account_id": grok_account.id.clone(),
-    });
-    if let Some(proxy_url) = proxy_url.map(str::trim).filter(|value| !value.is_empty()) {
-        value["proxy_url"] = serde_json::json!(proxy_url);
-    }
-    if let Some(expires_at) = grok_account.expires_at {
-        if let Some(expired) = grok_access_token_expired_at(expires_at) {
-            value["expired"] = serde_json::json!(expired);
-        }
-    }
-    Ok(value)
-}
-
-/// Grok 账号的过期时间在本地以 Unix 秒时间戳保存，这里转换成 xAI auth 使用的 RFC3339。
-fn grok_access_token_expired_at(expires_at_seconds: i64) -> Option<String> {
-    if expires_at_seconds <= 0 {
-        return None;
-    }
-    chrono::DateTime::<chrono::Utc>::from_timestamp(expires_at_seconds, 0)
-        .map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
 /// 由 Grok 平台账号创建（或更新）一个 Codex 供应商账号。

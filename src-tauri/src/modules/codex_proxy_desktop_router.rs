@@ -78,10 +78,6 @@ mod entry;
 #[path = "codex_proxy_desktop_routes.rs"]
 mod request_routes;
 
-pub(crate) fn request_route_observer(proxy_url: &str) -> Option<super::codex_proxy_engine::RequestRouteObserver> {
-    request_routes::observer(proxy_url)
-}
-
 #[path = "codex_proxy_desktop_protocol.rs"]
 mod protocol;
 #[path = "codex_proxy_desktop_diagnostics.rs"]
@@ -351,15 +347,6 @@ pub(crate) async fn ensure_account_entry(account_id: &str) -> Result<String, Str
         .await
         .map_err(|_| "PROXY_ENGINE_TIMEOUT".to_string())?
         .map(entry_url)
-}
-
-/// Synchronous, read-only manifest lookup; never creates or waits for a listener.
-pub(crate) fn prepared_url(account_id: &str) -> Result<String, String> {
-    entry_status(account_id)
-        .filter(|status| status.state == "listening")
-        .and_then(|status| status.port)
-        .map(entry_url)
-        .ok_or_else(|| "PROXY_RUNTIME_NOT_READY".to_string())
 }
 
 async fn ensure_route(account_id: &str, path: Option<&Path>) -> Result<u16, String> {

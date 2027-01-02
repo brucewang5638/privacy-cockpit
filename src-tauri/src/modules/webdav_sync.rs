@@ -43,7 +43,33 @@ pub struct WebdavSyncClient {
 impl WebdavSyncClient {
     pub fn new(settings: &WebdavConnectionSettings) -> Result<Self, String> {
         let auth = reqwest_dav::Auth::Basic(settings.username.clone(), settings.password.clone());
+        // DAV 使用工作区已有的 reqwest 0.13。限制单次请求时间，禁止重定向至未选定的服务器。
+        let builder = reqwest_updater_socks::Client::builder();
+        #[cfg(test)]
+        let builder = if settings.base_url.starts_with("http://127.0.0.1:") {
+            builder.no_proxy()
+        } else {
+            builder
+        };
+        let agent = builder
+            .connect_timeout(std::time::Duration::from_secs(12))
+            .timeout(std::time::Duration::from_secs(120))
+            // 兼容同源目录补斜杠的重定向，不能将备份转发到其他来源。
+            .redirect(reqwest_updater_socks::redirect::Policy::custom(|attempt| {
+                let same_origin = attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|original| original.origin() == attempt.url().origin());
+                if same_origin && attempt.previous().len() < 10 {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .build()
+            .map_err(|_| "无法初始化 WebDAV 网络连接".to_string())?;
         let client = reqwest_dav::ClientBuilder::new()
+            .set_agent(agent)
             .set_host(settings.base_url.clone())
             .set_auth(auth)
             .build()
@@ -55,13 +81,16 @@ impl WebdavSyncClient {
         })
     }
 
-    pub async fn check_dir_exists(&self, path: &str) -> bool {
+    async fn check_dir_exists(&self, path: &str) -> Result<bool, String> {
+        // 只有明确的 404 才说明目录不存在。认证或网络失败不能被误报成空列表或触发建目录。
         match self.client.list(path, reqwest_dav::Depth::Number(0)).await {
-            Ok(_) => true,
-            Err(reqwest_dav::Error::Decode(reqwest_dav::DecodeError::StatusMismatched(err))) => {
-                err.response_code != 404
+            Ok(_) => Ok(true),
+            Err(reqwest_dav::Error::Decode(reqwest_dav::DecodeError::StatusMismatched(err)))
+                if err.response_code == 404 =>
+            {
+                Ok(false)
             }
-            Err(_) => false,
+            Err(_) => Err("无法访问 WebDAV 目录，请检查地址、账号、应用密码和权限".into()),
         }
     }
 
@@ -75,7 +104,7 @@ impl WebdavSyncClient {
                 current_dir.push('/');
             }
             current_dir.push_str(part);
-            if self.check_dir_exists(&current_dir).await {
+            if self.check_dir_exists(&current_dir).await? {
                 continue;
             }
             if let Err(err) = self.client.mkcol(&current_dir).await {
@@ -98,7 +127,7 @@ impl WebdavSyncClient {
     pub async fn list_remote_backups(&self) -> Result<Vec<WebdavBackupFileEntry>, String> {
         let mut files = Vec::new();
 
-        if !self.check_dir_exists(&self.remote_dir).await {
+        if !self.check_dir_exists(&self.remote_dir).await? {
             return Ok(files);
         }
 
@@ -233,7 +262,7 @@ impl WebdavSyncClient {
     pub async fn cleanup_remote_backups(&self, retention_days: i32) -> Result<Vec<String>, String> {
         let mut deleted = Vec::new();
 
-        if !self.check_dir_exists(&self.remote_dir).await {
+        if !self.check_dir_exists(&self.remote_dir).await? {
             return Ok(deleted);
         }
 
@@ -305,6 +334,9 @@ pub fn normalize_base_url(raw: &str) -> Result<String, String> {
         "http" | "https" => {}
         _ => return Err("WebDAV 地址必须以 http 或 https 开头".to_string()),
     }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("请在单独的账号和应用密码栏中填写凭据".into());
+    }
     url.set_query(None);
     url.set_fragment(None);
 
@@ -332,7 +364,7 @@ pub fn normalize_remote_dir(raw: &str) -> Result<String, String> {
         }
         let decoded = urlencoding::decode(normalized)
             .map_err(|err| format!("WebDAV 远端目录编码无效: {}", err))?;
-        if decoded == "." || decoded == ".." || decoded.contains('\\') {
+        if decoded == "." || decoded == ".." || decoded.contains(['/', '\\', '?', '#']) {
             return Err("WebDAV 远端目录不能包含路径穿越片段".to_string());
         }
         parts.push(normalized.to_string());
@@ -352,14 +384,19 @@ pub fn is_backup_file_name(file_name: &str) -> bool {
     matches_prefix && matches_suffix
 }
 
-pub fn connection_from_config(config: &UserConfig) -> Result<WebdavConnectionSettings, String> {
+/// 连接测试和实际读写共用外连开关及域名限制，统一使用 URL 解析后的地址。
+pub(crate) fn check_destination(config: &UserConfig, url: &str) -> Result<(), String> {
     if !config.external_network_enabled {
         return Err("已关闭外连：WebDAV 同步不可用".to_string());
     }
     crate::modules::webdav_domain::validate_webdav_url(
-        &config.webdav_sync_url,
+        &normalize_base_url(url)?,
         &config.webdav_allowed_domains,
-    )?;
+    )
+}
+
+pub fn connection_from_config(config: &UserConfig) -> Result<WebdavConnectionSettings, String> {
+    check_destination(config, &config.webdav_sync_url)?;
     connection_from_parts(
         &config.webdav_sync_url,
         &config.webdav_sync_username,
@@ -453,3 +490,6 @@ fn file_kind(file_name: &str) -> &str {
         "json"
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -5,6 +5,7 @@ const DEFAULT_INSTANCE_ID = '__default__';
 
 type RestartHandler = () => Promise<void>;
 
+// Claude Desktop 在切号时已自行重启，Code 由用户在原终端继续。默认启动项无法保证对应本次目标。
 const RESTART_HANDLERS: Partial<Record<PlatformId, RestartHandler>> = {
   antigravity: async () => {
     await invoke('antigravity_launch_current', { runtimeTarget: 'legacy' });
@@ -14,9 +15,6 @@ const RESTART_HANDLERS: Partial<Record<PlatformId, RestartHandler>> = {
   },
   codex: async () => {
     await invoke('codex_start_instance', { instanceId: DEFAULT_INSTANCE_ID });
-  },
-  claude_manager: async () => {
-    await invoke('claude_start_instance', { instanceId: DEFAULT_INSTANCE_ID });
   },
   cursor: async () => {
     await invoke('cursor_launch_current');

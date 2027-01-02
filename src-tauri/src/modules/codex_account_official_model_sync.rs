@@ -117,6 +117,7 @@ fn save_model_definitions_with_official_history(
     .map_err(|error| format!("EXPERIMENTAL_MODEL_CATALOG_CONFIG_WRITE_FAILED: {error}"))
 }
 
+#[cfg(test)]
 fn new_official_model_definitions(
     config: &mut ExperimentalModelCatalogConfig,
     official: &[(String, String)],
@@ -148,6 +149,7 @@ fn new_official_model_definitions(
         .collect()
 }
 
+#[cfg(test)]
 fn sync_official_client_catalog_order(
     base_dir: &Path,
     additions: &[CodexExperimentalModelDefinition],
@@ -203,6 +205,7 @@ fn sync_official_client_catalog_order(
     crate::modules::codex_managed_model_catalog_version::write_managed_catalog_meta(&path)
 }
 
+#[cfg(test)]
 fn sync_official_models_for_profile(
     base_dir: &Path,
     official: &[(String, String)],
@@ -287,93 +290,6 @@ fn sync_official_models_for_profile(
         },
     )?;
     Ok(added)
-}
-
-fn official_model_sync_profile_dirs() -> Result<Vec<PathBuf>, String> {
-    let store = crate::modules::codex_instance::load_instance_store()?;
-    let default_home = get_codex_home();
-    let mut paths = Vec::new();
-    if !store
-        .default_settings
-        .model_routing
-        .is_some_and(|routing| routing.enabled)
-    {
-        paths.push(default_home);
-    }
-    paths.extend(store.instances.into_iter().filter_map(|instance| {
-        let path = instance.user_data_dir.trim();
-        (!path.is_empty()
-            && !instance
-                .model_routing
-                .is_some_and(|routing| routing.enabled))
-        .then(|| PathBuf::from(path))
-    }));
-    paths.sort();
-    paths.dedup();
-    Ok(paths)
-}
-
-pub(crate) fn schedule_official_model_sync() {
-    static WORKER: std::sync::OnceLock<tokio::sync::watch::Sender<()>> = std::sync::OnceLock::new();
-    let worker = WORKER.get_or_init(|| {
-        let (sender, mut receiver) = tokio::sync::watch::channel(());
-        tokio::spawn(async move {
-            while receiver.changed().await.is_ok() {
-                sync_official_models_in_background().await;
-            }
-        });
-        sender
-    });
-    worker.send_replace(());
-}
-
-async fn sync_official_models_in_background() {
-    let paths = match tokio::task::spawn_blocking(official_model_sync_profile_dirs).await {
-        Ok(Ok(paths)) => paths,
-        Ok(Err(error)) => {
-            logger::log_warn(&format!("[Codex模型目录] 读取实例列表失败: {error}"));
-            return;
-        }
-        Err(error) => {
-            logger::log_warn(&format!("[Codex模型目录] 读取实例任务失败: {error}"));
-            return;
-        }
-    };
-    let official = std::sync::Arc::new(crate::modules::codex_model_catalog::recommended_models());
-    let mut changed = false;
-    for batch in paths.chunks(8) {
-        let batch = batch.to_vec();
-        let official = official.clone();
-        match tokio::task::spawn_blocking(move || {
-            let mut changed = false;
-            for base_dir in batch {
-                match sync_official_models_for_profile(&base_dir, &official) {
-                    Ok(added) => changed |= added,
-                    Err(error) => logger::log_warn(&format!(
-                        "[Codex模型目录] 同步新模型失败: path={}, error={error}",
-                        base_dir.display()
-                    )),
-                }
-            }
-            changed
-        })
-        .await
-        {
-            Ok(added) => changed |= added,
-            Err(error) => logger::log_warn(&format!("[Codex模型目录] 同步新模型任务失败: {error}")),
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    if changed {
-        if let Err(error) = tokio::task::spawn_blocking(
-            crate::modules::codex_local_access::refresh_api_service_experimental_model_ids,
-        )
-        .await
-        {
-            logger::log_warn(&format!("[Codex模型目录] 更新共享模型列表失败: {error}"));
-        }
-        crate::modules::codex_local_access::emit_local_access_state_updated();
-    }
 }
 
 #[cfg(test)]

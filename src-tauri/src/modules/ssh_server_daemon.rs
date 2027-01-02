@@ -6,7 +6,7 @@ use super::{
 };
 use crate::modules::{
     codex_account::CodexAccountProjectionBundle, codex_cli_daemon::rpc,
-    codex_ssh::shell_single_quote,
+    ssh_shell::shell_single_quote,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

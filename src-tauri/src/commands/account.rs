@@ -210,9 +210,9 @@ pub async fn delete_accounts(account_ids: Vec<String>) -> Result<(), String> {
 #[tauri::command]
 pub async fn start_antigravity_batch_delete(
     account_ids: Vec<String>,
-) -> Result<super::codex::CodexBatchDeleteJobStatus, String> {
+) -> Result<modules::account_batch_delete::BatchDeleteStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        super::codex::start_account_batch_delete_job(account_ids, true)
+        modules::account_batch_delete::start(account_ids, modules::account_batch_delete::Platform::Antigravity)
     })
     .await
     .map_err(|error| error.to_string())?

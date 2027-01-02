@@ -594,7 +594,7 @@ pub fn upsert_account_from_snapshots(
     config_raw: Value,
 ) -> Result<ClaudeAccount, String> {
     let temp = derive_account_from_snapshots(credentials_raw, config_raw, None)?;
-    let existing = load_account_file(&temp.id);
+    let existing = load_account(&temp.id);
     let account = derive_account_from_snapshots(
         temp.claude_credentials_raw.clone().unwrap_or(Value::Null),
         temp.claude_config_raw.clone().unwrap_or(Value::Null),
@@ -604,6 +604,14 @@ pub fn upsert_account_from_snapshots(
 }
 
 pub fn import_api_key(
+    api_key: &str,
+    account_name: Option<&str>,
+    provider_config: ClaudeApiKeyProviderConfig,
+) -> Result<ClaudeAccount, String> {
+    save_account_and_index(prepare_api_key(api_key, account_name, provider_config)?)
+}
+
+fn prepare_api_key(
     api_key: &str,
     account_name: Option<&str>,
     provider_config: ClaudeApiKeyProviderConfig,
@@ -637,7 +645,7 @@ pub fn import_api_key(
     let display_name =
         build_api_key_display_name(&api_key, account_name, api_provider_name.as_deref());
     let now = now_ts_ms();
-    let mut account = load_account_file(&id).unwrap_or_else(|| ClaudeAccount {
+    let mut account = load_account(&id).unwrap_or_else(|| ClaudeAccount {
         last_switched_at: None,
         id: id.clone(),
         email: display_name.clone(),
@@ -746,7 +754,7 @@ pub fn import_api_key(
         "hasCompletedOnboarding": true,
     }));
     account.last_used = now;
-    save_account_and_index(account)
+    Ok(account)
 }
 
 pub fn import_desktop_gateway(
@@ -759,7 +767,7 @@ pub fn import_desktop_gateway(
     desktop_gateway_upstream_models: Option<Vec<String>>,
     desktop_gateway_model_mappings: Option<Vec<ClaudeDesktopGatewayModelMapping>>,
 ) -> Result<ClaudeAccount, String> {
-    save_desktop_gateway(
+    save_account_and_index(prepare_desktop_gateway(
         None,
         api_key,
         account_name,
@@ -769,7 +777,7 @@ pub fn import_desktop_gateway(
         desktop_gateway_connection_mode,
         desktop_gateway_upstream_models,
         desktop_gateway_model_mappings,
-    )
+    )?)
 }
 
 pub fn update_desktop_gateway(
@@ -783,7 +791,7 @@ pub fn update_desktop_gateway(
     desktop_gateway_upstream_models: Option<Vec<String>>,
     desktop_gateway_model_mappings: Option<Vec<ClaudeDesktopGatewayModelMapping>>,
 ) -> Result<ClaudeAccount, String> {
-    save_desktop_gateway(
+    save_account_and_index(prepare_desktop_gateway(
         Some(account_id),
         api_key,
         account_name,
@@ -793,10 +801,10 @@ pub fn update_desktop_gateway(
         desktop_gateway_connection_mode,
         desktop_gateway_upstream_models,
         desktop_gateway_model_mappings,
-    )
+    )?)
 }
 
-fn save_desktop_gateway(
+fn prepare_desktop_gateway(
     account_id_override: Option<&str>,
     api_key: &str,
     account_name: Option<&str>,
@@ -901,7 +909,7 @@ fn save_desktop_gateway(
         .unwrap_or_else(|| build_desktop_gateway_account_id(&api_key, &api_base_url));
     let display_name =
         build_api_key_display_name(&api_key, account_name, api_provider_name.as_deref());
-    let existing_account = load_account_file(&id);
+    let existing_account = load_account(&id);
     if account_id_override.is_some()
         && existing_account
             .as_ref()
@@ -1037,6 +1045,6 @@ fn save_desktop_gateway(
     }));
     account.claude_usage_raw = None;
     account.last_used = now;
-    save_account_and_index(account)
+    Ok(account)
 }
 

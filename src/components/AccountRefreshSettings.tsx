@@ -14,20 +14,20 @@ import {
   type CurrentAccountRefreshPlatform,
 } from '../utils/currentAccountRefresh';
 import { subscribeDurableUiSetting } from '../utils/durableUiSettings';
-import { useGitHubCopilotAccountStore } from '../stores/useGitHubCopilotAccountStore';
-import { useWindsurfAccountStore } from '../stores/useWindsurfAccountStore';
-import { useKiroAccountStore } from '../stores/useKiroAccountStore';
-import { useCursorAccountStore } from '../stores/useCursorAccountStore';
-import { useGrokAccountStore } from '../stores/useGrokAccountStore';
-import { useClaudeAccountStore } from '../stores/useClaudeAccountStore';
-import { useCodebuddyAccountStore } from '../stores/useCodebuddyAccountStore';
-import { useCodebuddyCnAccountStore } from '../stores/useCodebuddyCnAccountStore';
-import { useMinimaxCodeAccountStore } from '../stores/useMinimaxCodeAccountStore';
-import { useQoderAccountStore } from '../stores/useQoderAccountStore';
-import { useZcodeAccountStore } from '../stores/useZcodeAccountStore';
-import { useT3codeAccountStore } from '../stores/useT3codeAccountStore';
-import { useTraeAccountStore } from '../stores/useTraeAccountStore';
-import { useZedAccountStore } from '../stores/useZedAccountStore';
+import { useGitHubCopilotAccountStore } from '../stores/accounts/useGitHubCopilotAccountStore';
+import { useWindsurfAccountStore } from '../stores/accounts/useWindsurfAccountStore';
+import { useKiroAccountStore } from '../stores/accounts/useKiroAccountStore';
+import { useCursorAccountStore } from '../stores/accounts/useCursorAccountStore';
+import { useGrokAccountStore } from '../stores/accounts/useGrokAccountStore';
+import { useClaudeAccountStore } from '../stores/accounts/useClaudeAccountStore';
+import { useCodebuddyAccountStore } from '../stores/accounts/useCodebuddyAccountStore';
+import { useCodebuddyCnAccountStore } from '../stores/accounts/useCodebuddyCnAccountStore';
+import { useMinimaxCodeAccountStore } from '../stores/accounts/useMinimaxCodeAccountStore';
+import { useQoderAccountStore } from '../stores/accounts/useQoderAccountStore';
+import { useZcodeAccountStore } from '../stores/accounts/useZcodeAccountStore';
+import { useT3codeAccountStore } from '../stores/accounts/useT3codeAccountStore';
+import { useTraeAccountStore } from '../stores/accounts/useTraeAccountStore';
+import { useZedAccountStore } from '../stores/accounts/useZedAccountStore';
 import { getGitHubCopilotAccountDisplayEmail } from '../types/githubCopilot';
 import { getWindsurfAccountDisplayEmail } from '../types/windsurf';
 import { getKiroAccountDisplayEmail } from '../types/kiro';
@@ -44,9 +44,9 @@ import {
   getTraeAccountPlatformId,
 } from '../types/trae';
 import { getZedAccountDisplayEmail } from '../types/zed';
-import { useQoderCnAccountStore } from '../stores/useQoderCnAccountStore';
-import { useWorkbuddyAccountStore } from '../stores/useWorkbuddyAccountStore';
-import { useWorkbuddyAiAccountStore } from '../stores/useWorkbuddyAiAccountStore';
+import { useQoderCnAccountStore } from '../stores/accounts/useQoderCnAccountStore';
+import { useWorkbuddyAccountStore } from '../stores/accounts/useWorkbuddyAccountStore';
+import { useWorkbuddyAiAccountStore } from '../stores/accounts/useWorkbuddyAiAccountStore';
 import { getWorkbuddyAccountDisplayEmail } from '../types/workbuddy';
 import './AccountRefreshSettings.css';
 

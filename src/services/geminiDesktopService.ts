@@ -8,7 +8,6 @@ import type {
   GeminiOAuthStartResponse,
   GeminiRecycledAccount,
   GeminiSwitchResult,
-  GeminiWindowsLoginStartResponse,
 } from '../types/geminiDesktop';
 
 export type { GeminiDesktopStatus } from '../types/geminiDesktop';
@@ -46,10 +45,6 @@ export function readGeminiDesktopStatus(): Promise<GeminiDesktopStatus> {
 
 export function launchGeminiDesktop(): Promise<void> {
   return invoke('gemini_desktop_launch');
-}
-
-export function openGeminiDesktopAccountPicker(): Promise<void> {
-  return invoke('gemini_desktop_open_account_picker');
 }
 
 export function getGeminiDesktopClientInfo(): Promise<GeminiDesktopClientInfo> {
@@ -102,18 +97,6 @@ export function submitGeminiDesktopOAuthCallback(loginId: string, callbackUrlOrC
 
 export function cancelGeminiDesktopOAuth(loginId?: string): Promise<void> {
   return invoke('gemini_desktop_oauth_cancel', { loginId });
-}
-
-export function startGeminiDesktopWindowsLogin(targetAccountId?: string): Promise<GeminiWindowsLoginStartResponse> {
-  return invoke('gemini_desktop_windows_login_start', { targetAccountId });
-}
-
-export function completeGeminiDesktopWindowsLogin(loginId: string): Promise<GeminiDesktopAccount> {
-  return invokeAccount('gemini_desktop_windows_login_complete', { loginId });
-}
-
-export function cancelGeminiDesktopWindowsLogin(loginId?: string): Promise<void> {
-  return invoke('gemini_desktop_windows_login_cancel', { loginId });
 }
 
 const pendingAccountRefreshes = new Map<string, Promise<GeminiDesktopAccount>>();

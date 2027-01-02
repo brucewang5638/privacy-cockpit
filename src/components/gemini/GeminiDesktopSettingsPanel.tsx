@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Monitor, RefreshCw, Zap } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { GEMINI_DEFAULT_REFRESH_MINUTES, launchGeminiDesktop, openGeminiDesktopAccountPicker, type GeminiRefreshConfig } from '../../services/geminiDesktopService';
-import { useGeminiAccountStore } from '../../stores/useGeminiAccountStore';
+import { GEMINI_DEFAULT_REFRESH_MINUTES, launchGeminiDesktop, type GeminiRefreshConfig } from '../../services/geminiDesktopService';
+import { useGeminiAccountStore } from '../../stores/accounts/useGeminiAccountStore';
 import type { GeminiDesktopClientInfo } from '../../types/geminiDesktop';
 import { SingleSelectDropdown } from '../SingleSelectDropdown';
 import { GeminiSessionBoundaries } from './GeminiAccountDetailModal';
@@ -92,9 +92,7 @@ export function GeminiDesktopSettingsPanel({
   const statusDisplay = clientInfo?.version ? `${statusText} · ${clientInfo.version}` : statusText;
   const statusTone = getGeminiClientStatusTone(clientInfo, clientError);
   const nativeAccountManagement = clientInfo?.native_account_management !== false;
-  const usesAccountPicker = clientInfo?.account_picker === true;
-  const switchHelp = usesAccountPicker ? t('geminiDesktop.accountPickerHelp')
-    : nativeAccountManagement ? undefined : t('geminiDesktop.nativeAccountManagementUnavailable');
+  const switchHelp = nativeAccountManagement ? undefined : t('geminiDesktop.nativeAccountManagementUnavailable');
 
   const handleLaunch = async (openClient: () => Promise<void>) => {
     setLaunchState('pending');
@@ -114,13 +112,6 @@ export function GeminiDesktopSettingsPanel({
       onClick={() => void handleLaunch(launchGeminiDesktop)}
     >
       {t(launchState === 'pending' ? 'common.loading' : 'common.open')}
-    </button>
-  );
-  const pickerButton = (
-    <button type="button" className={variant === 'quick' ? 'qs-btn' : 'btn btn-secondary'}
-      disabled={launchState === 'pending' || clientInfo?.status !== 'available'}
-      onClick={() => void handleLaunch(openGeminiDesktopAccountPicker)}>
-      {t('geminiDesktop.openAccountPicker')}
     </button>
   );
   const launchError = launchState === 'failed' && (
@@ -163,10 +154,10 @@ export function GeminiDesktopSettingsPanel({
           <div className="qs-row">
             <div className="qs-row-label">
               <Zap size={15} aria-hidden="true" />
-              <span>{t(usesAccountPicker ? 'common.shared.switchAccount' : 'geminiDesktop.launchOnSwitch')}</span>
+              <span>{t('geminiDesktop.launchOnSwitch')}</span>
             </div>
             <div className="qs-row-control" title={switchHelp}>
-              {usesAccountPicker ? pickerButton : <label className="qs-switch">
+              <label className="qs-switch">
                 <input
                   type="checkbox"
                   checked={launchOnSwitch}
@@ -175,7 +166,7 @@ export function GeminiDesktopSettingsPanel({
                   onChange={(event) => setLaunchOnSwitch(event.target.checked)}
                 />
                 <span className="qs-switch-slider" />
-              </label>}
+              </label>
             </div>
           </div>
           {switchHelp && <p className="qs-hint qs-hint--compact">{switchHelp}</p>}
@@ -253,16 +244,16 @@ export function GeminiDesktopSettingsPanel({
 
       <div className="settings-row">
         <div className="row-label">
-          <div className="row-title">{t(usesAccountPicker ? 'common.shared.switchAccount' : 'geminiDesktop.launchOnSwitch')}</div>
+          <div className="row-title">{t('geminiDesktop.launchOnSwitch')}</div>
           {switchHelp && <div className="row-desc">{switchHelp}</div>}
         </div>
         <div className="row-control">
-          {usesAccountPicker ? pickerButton : <Switch
+          <Switch
             checked={launchOnSwitch}
             aria-label={t('geminiDesktop.launchOnSwitch')}
             disabled={!nativeAccountManagement}
             onChange={(event) => setLaunchOnSwitch(event.target.checked)}
-          />}
+          />
         </div>
       </div>
 

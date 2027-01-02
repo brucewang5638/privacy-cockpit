@@ -1,4 +1,10 @@
-// Shared by desktop and CLI Cursor. Credential serialization stays platform-local.
+//! 索引读取和去重顺序必须一致。详情文件、互斥锁、恢复队列由调用端持有。
+use super::{
+    choose_primary_account_index, get_accounts_index_path, get_data_dir, logger,
+    normalize_email_identity, normalize_token_identity, resolve_account_auth_id,
+    CursorAccount, CursorAccountIndex, ACCOUNTS_DIR, ACCOUNTS_INDEX_FILE,
+};
+use std::collections::{HashMap, HashSet};
 use crate::modules::antigravity_account_index_store::{IndexRead, IndexStore};
 use crate::modules::{cursor_account_recovery, provider_account_index};
 
@@ -10,11 +16,13 @@ pub fn accounts_index_path_string() -> Result<String, String> {
     )
 }
 
-fn index_store() -> Result<IndexStore<CursorAccountIndex>, String> {
+pub fn index_store() -> Result<IndexStore<CursorAccountIndex>, String> {
     provider_account_index::store(&get_accounts_index_path()?)
 }
 
-fn load_account_index_checked() -> Result<CursorAccountIndex, String> {
+pub fn load_index(
+    schedule_cursor_recovery: impl FnOnce(IndexStore<CursorAccountIndex>) -> Result<(), String>,
+) -> Result<CursorAccountIndex, String> {
     let store = index_store()?;
     match store.load()? {
         IndexRead::Active(index) if index.detail_recovery_complete => Ok(index),
@@ -42,11 +50,18 @@ fn load_account_index_checked() -> Result<CursorAccountIndex, String> {
     }
 }
 
-fn save_account_index(index: &CursorAccountIndex) -> Result<(), String> {
+pub fn save_account_index(index: &CursorAccountIndex) -> Result<(), String> {
     index_store()?.replace(index)
 }
 
-fn normalize_account_index(index: &mut CursorAccountIndex) -> Result<Vec<CursorAccount>, String> {
+pub fn normalize(
+    index: &mut CursorAccountIndex,
+    load_account: impl Fn(&str) -> Option<CursorAccount>,
+    merge_duplicate_account: impl Fn(&mut CursorAccount, &CursorAccount),
+    save_account_file: impl Fn(&CursorAccount) -> Result<(), String>,
+    delete_account_file: impl Fn(&str) -> Result<(), String>,
+    cursor_recovery_busy: impl FnOnce() -> String,
+) -> Result<Vec<CursorAccount>, String> {
     let mut accounts = Vec::new();
     let mut unreadable = Vec::new();
     let mut seen_ids = HashSet::new();
@@ -170,18 +185,4 @@ fn normalize_account_index(index: &mut CursorAccountIndex) -> Result<Vec<CursorA
         }
     }
     Ok(normalized)
-}
-
-pub fn list_accounts() -> Vec<CursorAccount> {
-    list_accounts_checked().unwrap_or_else(|error| {
-        logger::log_warn(&format!("[Cursor Account] {error}"));
-        Vec::new()
-    })
-}
-
-pub fn list_accounts_checked() -> Result<Vec<CursorAccount>, String> {
-    let _lock = CURSOR_ACCOUNT_INDEX_LOCK
-        .lock()
-        .map_err(|_| "获取 Cursor 账号锁失败".to_string())?;
-    normalize_account_index(&mut load_account_index_checked()?)
 }

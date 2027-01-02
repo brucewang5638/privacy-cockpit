@@ -4,6 +4,7 @@ import {
   REQUEST_SUPERSEDED_REASON_CODE,
   evaluateFlagshipSwitchConfirmation,
   resolveSwitchUiFeedback,
+  visibleSwitchNotice,
 } from './switchUiFeedback';
 import type { ActiveAccountStatus, PlatformActiveAccountState } from './vaultTypes';
 
@@ -112,4 +113,17 @@ test('resolveSwitchUiFeedback never shows success banner alongside unconfirmed o
   });
   assert.ok(confirmed.banner, 'confirmed switch should display restart banner');
   assert.equal(confirmed.notice, null);
+});
+
+test('重新核对无法确认或发现账号已更换时，撤下旧成功提示，保留其他操作反馈', () => {
+  const notice = { text: '已切换', confirmedClient: { key: 'claude_desktop' as const, id: 'desk' } };
+  const observed = (status: ActiveAccountStatus, accountId: string | null) => ({
+    platformId: 'claude_desktop', localConfig: { status, accountId },
+  }) as PlatformActiveAccountState;
+  assert.equal(visibleSwitchNotice(notice, { claude_desktop: observed('confirmed', 'desk') }), notice);
+  assert.equal(visibleSwitchNotice(notice, { claude_desktop: observed('unsupported', 'desk') }), null);
+  assert.equal(visibleSwitchNotice(notice, { claude_desktop: observed('confirmed', 'other') }), null);
+  assert.equal(visibleSwitchNotice(notice, {}), null);
+  const error = { text: '更新失败', error: true };
+  assert.equal(visibleSwitchNotice(error, {}), error);
 });

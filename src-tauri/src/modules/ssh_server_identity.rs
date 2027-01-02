@@ -438,34 +438,6 @@ pub(super) fn inherit_scoped_owner_local_state(
     changed_keys
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Endpoint {
-    pub host: String,
-    pub user: String,
-    pub port: u16,
-}
-
-pub(super) fn endpoint(text: &str) -> Option<Endpoint> {
-    let mut host = None;
-    let mut user = None;
-    let mut port = None;
-    for line in text.lines() {
-        let (key, value) = line.split_once(char::is_whitespace)?;
-        match key {
-            "hostname" => host = Some(value.trim().to_ascii_lowercase()),
-            "user" => user = Some(value.trim().to_string()),
-            "port" => port = value.trim().parse::<u16>().ok().filter(|port| *port > 0),
-            _ => {}
-        }
-    }
-    let result = Endpoint {
-        host: host?,
-        user: user?,
-        port: port?,
-    };
-    (!result.host.is_empty() && !result.user.is_empty()).then_some(result)
-}
-
 pub(super) fn aliases(state: &Value) -> Vec<(String, String)> {
     let preferences = auto_connect(state);
     state[CONNECTIONS]

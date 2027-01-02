@@ -38,6 +38,7 @@ pub(super) fn package_key(code: &str) -> Option<&'static str> {
     KEYS.get(code).copied()
 }
 
+#[cfg(test)]
 pub(super) fn package_code(key: &str) -> &'static str {
     RULES
         .pro_packages

@@ -67,6 +67,136 @@ pub struct CodebuddyAccount {
 
     pub created_at: i64,
     pub last_used: i64,
+    /// Last successful credential switch; absent for historical/imported accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_switched_at: Option<i64>,
+}
+
+impl CodebuddyAccount {
+    pub fn allows_refresh(
+        &self,
+        automatic: bool,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        const AUTH_RETRY_MS: i64 = 60 * 60 * 1_000;
+        !automatic
+            || self.status.as_deref() != Some("expired")
+            || self.quota_query_last_error_at.is_none_or(|failed_at| {
+                // Current failures are recorded in milliseconds. Older records may use seconds.
+                let failed_at_ms = if (1..100_000_000_000).contains(&failed_at) {
+                    failed_at * 1_000
+                } else {
+                    failed_at
+                };
+                let now_ms = now.timestamp_millis();
+                now_ms < failed_at_ms || now_ms.saturating_sub(failed_at_ms) >= AUTH_RETRY_MS
+            })
+    }
+
+    pub fn quota_auth_failed(error: &str) -> bool {
+        let normalized = error.to_ascii_lowercase();
+        ["http=401", "invalid_grant", "refresh token revoked", "code=12153"]
+            .iter()
+            .any(|signal| normalized.contains(signal))
+    }
+
+    pub fn record_quota_refresh_result(&mut self, error: Option<String>) {
+        if let Some(error) = error {
+            if Self::quota_auth_failed(&error) {
+                self.status = Some("expired".to_owned());
+                self.status_reason = None;
+            }
+            self.quota_query_last_error = Some(error);
+            self.quota_query_last_error_at = Some(chrono::Utc::now().timestamp_millis());
+        } else {
+            self.quota_query_last_error = None;
+            self.quota_query_last_error_at = None;
+            if self.status.as_deref() == Some("expired") {
+                self.status = Some("normal".to_owned());
+                self.status_reason = None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod quota_auth_status_tests {
+    use super::CodebuddyAccount;
+
+    fn account() -> CodebuddyAccount {
+        serde_json::from_value(serde_json::json!({
+            "id": "test",
+            "email": "test@example.com",
+            "access_token": "fixture-token",
+            "quota_raw": {"balance": 8500},
+            "created_at": 0,
+            "last_used": 0
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn codebuddy_quota_auth_failure_marks_expired_and_success_clears_it() {
+        for error in ["http=401 Unauthorized", "invalid_grant", "refresh token revoked", "code=12153"] {
+            let mut account = account();
+            let cached_quota = account.quota_raw.clone();
+            account.record_quota_refresh_result(Some(error.to_owned()));
+            assert_eq!(account.status.as_deref(), Some("expired"));
+            assert_eq!(account.quota_query_last_error.as_deref(), Some(error));
+            assert_eq!(account.quota_raw, cached_quota);
+
+            account.record_quota_refresh_result(Some("request timed out".to_owned()));
+            assert_eq!(account.status.as_deref(), Some("expired"));
+
+            account.record_quota_refresh_result(None);
+            assert_eq!(account.status.as_deref(), Some("normal"));
+            assert!(account.quota_query_last_error.is_none());
+        }
+    }
+
+    #[test]
+    fn codebuddy_quota_non_auth_failure_does_not_mark_expired() {
+        for error in ["http=403 Forbidden", "http=429 Too Many Requests", "http=500", "request timed out"] {
+            let mut account = account();
+            account.record_quota_refresh_result(Some(error.to_owned()));
+            assert!(account.status.is_none());
+            assert_eq!(account.quota_query_last_error.as_deref(), Some(error));
+            assert!(account.allows_refresh(true, chrono::Utc::now()));
+        }
+    }
+
+    #[test]
+    fn codebuddy_automatic_refresh_observes_recorded_failure_time() {
+        let mut account = account();
+        account.record_quota_refresh_result(Some("http=401".into()));
+        let failed_at_ms = account.quota_query_last_error_at.unwrap();
+        let at = |elapsed_ms: i64| {
+            chrono::DateTime::from_timestamp_millis(failed_at_ms + elapsed_ms).unwrap()
+        };
+        for elapsed_ms in [0, 60_000, 3_599_000, 3_599_999] {
+            assert!(!account.allows_refresh(true, at(elapsed_ms)));
+        }
+        assert!(account.allows_refresh(true, at(3_600_000)));
+        assert!(account.allows_refresh(false, at(60_000)));
+        account.record_quota_refresh_result(None);
+        assert!(account.quota_query_last_error_at.is_none());
+        assert!(account.allows_refresh(true, at(60_000)));
+    }
+
+    #[test]
+    fn codebuddy_automatic_refresh_supports_legacy_seconds_and_missing_times() {
+        let mut account = account();
+        account.record_quota_refresh_result(Some("http=401".into()));
+        let failed_at = 1_797_070_257;
+        let at = |seconds: i64| chrono::DateTime::from_timestamp(failed_at + seconds, 0).unwrap();
+        account.quota_query_last_error_at = Some(failed_at);
+        assert!(!account.allows_refresh(true, at(60)));
+        assert!(!account.allows_refresh(true, at(3_599)));
+        assert!(account.allows_refresh(true, at(3_600)));
+        assert!(account.allows_refresh(true, at(-1)));
+        account.quota_query_last_error_at = None;
+        assert!(account.allows_refresh(true, at(60)));
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1865,3 +1865,6 @@ body {
     border-bottom: 1px solid var(--dt-border);
   }
 }
+
+.ss-tool-path { display: block; margin: 6px 0; overflow-wrap: anywhere; white-space: normal; }
+.ss-tool-actions { display: flex; flex-wrap: wrap; gap: 6px; }

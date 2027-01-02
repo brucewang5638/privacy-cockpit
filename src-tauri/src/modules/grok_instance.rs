@@ -3,15 +3,12 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::Utc;
-use uuid::Uuid;
 
 use crate::models::{
-    codex::CodexAppSpeed, DefaultInstanceSettings, InstanceLaunchMode, InstanceProfile,
+    DefaultInstanceSettings, InstanceProfile,
     InstanceStore,
 };
 use crate::modules::{self, instance::InstanceDefaults, instance_store};
-
-pub use crate::modules::instance_store::{CreateInstanceParams, UpdateInstanceParams};
 
 const INSTANCES_FILE: &str = "grok_instances.json";
 static STORE_LOCK: std::sync::LazyLock<Mutex<()>> = std::sync::LazyLock::new(|| Mutex::new(()));
@@ -62,26 +59,6 @@ fn ensure_private_dir(path: &Path) -> Result<(), String> {
 fn ensure_private_dir(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path)
         .map_err(|error| format!("创建 Grok 实例目录失败({}): {}", path.display(), error))
-}
-
-fn ensure_empty_target(path: &Path) -> Result<(), String> {
-    if !path.exists() {
-        return Ok(());
-    }
-    if !path.is_dir() {
-        return Err("所选 Grok 实例路径不是目录".to_string());
-    }
-    if fs::read_dir(path)
-        .map_err(|error| format!("读取 Grok 实例目录失败: {}", error))?
-        .next()
-        .is_some()
-    {
-        return Err(format!(
-            "Grok 实例目标目录必须为空: {}",
-            instance_store::display_path(path)
-        ));
-    }
-    Ok(())
 }
 
 fn normalize_absolute_path(path: &Path) -> Result<PathBuf, String> {
@@ -151,127 +128,8 @@ pub fn ensure_managed_instance_path(path: &Path) -> Result<(), String> {
     ensure_instance_path_within_root(path, &root)
 }
 
-fn is_managed_instance_directory(path: &Path, root: &Path) -> Result<bool, String> {
-    if !path.exists() || !root.exists() {
-        return Ok(false);
-    }
-    let canonical_path =
-        fs::canonicalize(path).map_err(|error| format!("解析 Grok 实例目录失败: {}", error))?;
-    let canonical_root =
-        fs::canonicalize(root).map_err(|error| format!("解析 Grok 实例根目录失败: {}", error))?;
-    Ok(canonical_path != canonical_root && canonical_path.starts_with(canonical_root))
-}
-
-pub fn create_instance(params: CreateInstanceParams) -> Result<InstanceProfile, String> {
-    let directory_preexisted = std::path::Path::new(params.user_data_dir.trim()).exists();
-    let creation_mode = params.init_mode.clone().unwrap_or_else(|| "copy".to_string());
-    let _creation_guard = crate::modules::instance_storage_cleanup::protect_instance_creation()?;
-    let _guard = STORE_LOCK.lock().map_err(|_| "获取 Grok 实例锁失败")?;
-    let mut store = load_instance_store()?;
-    let name = instance_store::normalize_name(&params.name)?;
-    let user_data_dir = params.user_data_dir.trim().to_string();
-    if user_data_dir.is_empty() {
-        return Err("Grok 实例目录不能为空".to_string());
-    }
-    instance_store::ensure_unique(&store, &name, &user_data_dir, None)?;
-
-    let target = PathBuf::from(&user_data_dir);
-    ensure_managed_instance_path(&target)?;
-    ensure_empty_target(&target)?;
-    ensure_private_dir(&target)?;
-
-    let instance = InstanceProfile {
-        id: Uuid::new_v4().to_string(),
-        name,
-        user_data_dir,
-        working_dir: params
-            .working_dir
-            .and_then(|value| (!value.trim().is_empty()).then(|| value.trim().to_string())),
-        extra_args: params.extra_args.trim().to_string(),
-        bind_account_id: params.bind_account_id,
-        model_routing: None,
-        launch_mode: InstanceLaunchMode::Cli,
-        app_speed: CodexAppSpeed::Standard,
-        created_at: Utc::now().timestamp_millis(),
-        last_launched_at: None,
-        last_pid: None,
-    };
-    crate::modules::instance_directory_ownership::record_creation(
-        std::path::Path::new(&instance.user_data_dir), &instance.id, &creation_mode, directory_preexisted,
-    )?;
-    store.instances.push(instance.clone());
-    save_instance_store(&store)?;
-    Ok(instance)
-}
-
-pub fn update_instance(params: UpdateInstanceParams) -> Result<InstanceProfile, String> {
-    let _guard = STORE_LOCK.lock().map_err(|_| "获取 Grok 实例锁失败")?;
-    let mut store = load_instance_store()?;
-    let index = store
-        .instances
-        .iter()
-        .position(|instance| instance.id == params.instance_id)
-        .ok_or_else(|| "Grok 实例不存在".to_string())?;
-    let current_id = store.instances[index].id.clone();
-    let current_dir = store.instances[index].user_data_dir.clone();
-    let next_name = params
-        .name
-        .as_deref()
-        .map(instance_store::normalize_name)
-        .transpose()?;
-    if let Some(name) = next_name.as_deref() {
-        instance_store::ensure_unique(&store, name, &current_dir, Some(&current_id))?;
-    }
-
-    let instance = &mut store.instances[index];
-    if let Some(name) = next_name {
-        instance.name = name;
-    }
-    if let Some(working_dir) = params.working_dir {
-        instance.working_dir =
-            (!working_dir.trim().is_empty()).then(|| working_dir.trim().to_string());
-    }
-    if let Some(extra_args) = params.extra_args {
-        instance.extra_args = extra_args.trim().to_string();
-    }
-    if let Some(bind_account_id) = params.bind_account_id {
-        instance.bind_account_id = bind_account_id;
-    }
-    instance.launch_mode = InstanceLaunchMode::Cli;
-    let updated = instance.clone();
-    save_instance_store(&store)?;
-    Ok(updated)
-}
-
 pub fn load_default_settings() -> Result<DefaultInstanceSettings, String> {
     Ok(load_instance_store()?.default_settings)
-}
-
-pub fn update_default_settings(
-    bind_account_id: Option<Option<String>>,
-    working_dir: Option<String>,
-    extra_args: Option<String>,
-    follow_local_account: Option<bool>,
-) -> Result<DefaultInstanceSettings, String> {
-    let _guard = STORE_LOCK.lock().map_err(|_| "获取 Grok 实例锁失败")?;
-    let mut store = load_instance_store()?;
-    if let Some(value) = bind_account_id {
-        store.default_settings.bind_account_id = value;
-    }
-    if let Some(value) = working_dir {
-        store.default_settings.working_dir =
-            (!value.trim().is_empty()).then(|| value.trim().to_string());
-    }
-    if let Some(value) = extra_args {
-        store.default_settings.extra_args = value.trim().to_string();
-    }
-    if let Some(value) = follow_local_account {
-        store.default_settings.follow_local_account = value;
-    }
-    store.default_settings.launch_mode = InstanceLaunchMode::Cli;
-    let updated = store.default_settings.clone();
-    save_instance_store(&store)?;
-    Ok(updated)
 }
 
 /// 删除账号时调用：清除默认实例与多开实例上对该账号的绑定。
@@ -302,31 +160,6 @@ pub fn unbind_account(account_id: &str) -> Result<Vec<String>, String> {
         save_instance_store(&store)?;
     }
     Ok(unbound_names)
-}
-
-pub fn delete_instance(instance_id: &str) -> Result<(), String> {
-    let _creation_guard = crate::modules::instance_storage_cleanup::protect_instance_creation()?;
-    let _guard = STORE_LOCK.lock().map_err(|_| "获取 Grok 实例锁失败")?;
-    let mut store = load_instance_store()?;
-    let index = store
-        .instances
-        .iter()
-        .position(|instance| instance.id == instance_id)
-        .ok_or_else(|| "Grok 实例不存在".to_string())?;
-    let directory = PathBuf::from(&store.instances[index].user_data_dir);
-    if directory.exists() {
-        let managed_root = get_default_instances_root_dir()?;
-        if is_managed_instance_directory(&directory, &managed_root)? {
-            modules::instance::delete_instance_directory(&directory)?;
-        } else {
-            modules::logger::log_warn(&format!(
-                "[Grok Instance] 外部实例目录仅解除登记，不执行删除: {}",
-                instance_store::display_path(&directory)
-            ));
-        }
-    }
-    store.instances.remove(index);
-    save_instance_store(&store)
 }
 
 pub fn mark_launched(instance_id: &str, pid: Option<u32>) -> Result<InstanceProfile, String> {

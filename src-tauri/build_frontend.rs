@@ -78,5 +78,6 @@ pub fn verify_production_frontend(target: &str) {
     let files = validate(&config, &root)
         .unwrap_or_else(|error| panic!("Frontend packaging guard: {error}"));
     for file in &files { println!("cargo:rerun-if-changed={}", file.display()); }
-    println!("cargo:warning=Frontend packaging guard verified {} local entry/assets", files.len());
+    // 验证通过只写构建日志，缺失资源仍由上面的校验阻断打包。
+    println!("Frontend packaging guard verified {} local entry/assets", files.len());
 }

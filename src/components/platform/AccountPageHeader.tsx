@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { focusWorkspaceTab } from '../workspace/workspaceShortcuts';
 import { ManualHelpIconButton } from '../ManualHelpIconButton';
 import type { PlatformId } from '../../types/platform';
-import { LOCAL_ENVIRONMENT_ID, useRemoteEnvironmentStore } from '../../stores/useRemoteEnvironmentStore';
+import { LOCAL_ENVIRONMENT_ID, useRemoteEnvironmentStore } from '../../stores/shell/useRemoteEnvironmentStore';
 import { WorkspacePlatformTools, useWorkspacePageLinks, useWorkspaceVisit, type WorkspaceLink } from '../workspace/WorkspaceProvider';
 
 interface Props {

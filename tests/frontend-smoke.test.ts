@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 const source = readFileSync(new URL('../src-tauri/src/frontend_smoke.rs', import.meta.url), 'utf8');
 const script = source.split('const SCRIPT: &str = r#"')[1].split('"#;')[0];
 
-function webview(entry: string) {
+function webview(entry: string, shellMounted = true) {
   class Script { constructor(public src: string) {} }
   const documentEvents = new Map<string, (evt: object) => void>();
   const resources: {name: string; responseEnd: number}[] = [];
@@ -25,7 +25,11 @@ function webview(entry: string) {
       addEventListener: (key: string, handler: (evt: object) => void, capture: boolean) => {
         if (capture) documentEvents.set(key, handler);
       },
-      getElementById: () => root, querySelector: () => root, readyState: 'complete',
+      getElementById: () => root,
+    // 只接受实际壳层和它的主内容，避免任意选择器都能通过可见性校验。
+    querySelector: (selector: string) => shellMounted &&
+      ['#root .ss-shell', '#root .ss-shell .main-wrapper'].includes(selector) ? root : null,
+    readyState: 'complete',
       scripts: [new Script(entry)], styleSheets: [{}],
     },
     getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
@@ -63,4 +67,18 @@ test('resource timing must match the document entry and have a completed respons
   assert.equal(page.snapshot().indexScriptLoaded, false);
   page.timing(entry, 2);
   assert.equal(page.snapshot().indexScriptLoaded, true);
+});
+
+test('WebView 必须同时显示工作台壳层及内部主内容，只有根节点不能通过', () => {
+  const entry = 'http://tauri.localhost/assets/index-test.js';
+  const shell = readFileSync(new URL('../src/components/shell/SongsongShell.tsx', import.meta.url), 'utf8');
+  assert.match(shell, /className="ss-shell"/);
+  assert.match(shell, /className="main-wrapper ss-main-inner"/);
+  for (const mounted of [true, false]) {
+    const page = webview(entry, mounted);
+    page.load(entry, true);
+    const snapshot = page.snapshot();
+    assert.equal(snapshot.appVisible, mounted);
+    assert.equal(snapshot.mainVisible, mounted);
+  }
 });

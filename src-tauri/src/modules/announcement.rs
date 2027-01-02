@@ -13,7 +13,6 @@ const ANNOUNCEMENT_FORCE_REFRESH_ATTEMPTS_FILE: &str =
     "announcement_force_refresh_attempt_versions.json";
 const ANNOUNCEMENT_READ_IDS_FILE: &str = "announcement_read_ids.json";
 const ANNOUNCEMENT_LOCAL_OVERRIDE_FILE: &str = "announcements.local.json";
-const CACHE_TTL_MS: i64 = 3_600_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -415,87 +414,6 @@ fn load_cache() -> Result<Option<AnnouncementCache>, String> {
         )),
     }
     Ok(None)
-}
-
-fn save_cache(payload: &AnnouncementResponse) -> Result<(), String> {
-    let cache = AnnouncementCache {
-        time: Utc::now().timestamp_millis(),
-        data: payload.clone(),
-    };
-    let content =
-        serde_json::to_string_pretty(&cache).map_err(|e| format!("序列化公告缓存失败: {}", e))?;
-    crate::modules::atomic_write::write_string_atomic(&get_cache_path()?, &content)
-        .map_err(|e| format!("写入公告缓存失败: {}", e))
-}
-
-fn load_force_refresh_attempt_versions() -> Result<Vec<String>, String> {
-    let path = get_force_refresh_attempts_path()?;
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let content =
-        fs::read_to_string(&path).map_err(|e| format!("读取公告强刷版本状态失败: {}", e))?;
-    if content.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    match serde_json::from_str::<Vec<String>>(&content) {
-        Ok(versions) => Ok(versions),
-        Err(error) => {
-            match crate::modules::atomic_write::quarantine_file(&path, "invalid-json") {
-                Ok(Some(backup_path)) => logger::log_warn(&format!(
-                    "[Announcement] 公告强刷版本状态解析失败，已隔离并重建: path={}, backup={}, error={}",
-                    path.display(),
-                    backup_path.display(),
-                    error
-                )),
-                Ok(None) => logger::log_warn(&format!(
-                    "[Announcement] 公告强刷版本状态解析失败，文件已不存在，将重建: path={}, error={}",
-                    path.display(),
-                    error
-                )),
-                Err(backup_error) => logger::log_warn(&format!(
-                    "[Announcement] 公告强刷版本状态解析失败且隔离失败，将重建: path={}, parse_error={}, backup_error={}",
-                    path.display(),
-                    error,
-                    backup_error
-                )),
-            }
-            Ok(Vec::new())
-        }
-    }
-}
-
-fn save_force_refresh_attempt_versions(versions: &[String]) -> Result<(), String> {
-    let content = serde_json::to_string_pretty(versions)
-        .map_err(|e| format!("序列化公告强刷版本状态失败: {}", e))?;
-    crate::modules::atomic_write::write_string_atomic(&get_force_refresh_attempts_path()?, &content)
-        .map_err(|e| format!("写入公告强刷版本状态失败: {}", e))
-}
-
-fn has_attempted_force_refresh_for_version(current_version: &str) -> Result<bool, String> {
-    let current_version = current_version.trim();
-    if current_version.is_empty() {
-        return Ok(true);
-    }
-    Ok(load_force_refresh_attempt_versions()?
-        .iter()
-        .any(|version| version.trim() == current_version))
-}
-
-fn mark_force_refresh_attempted_for_version(current_version: &str) -> Result<(), String> {
-    let current_version = current_version.trim();
-    if current_version.is_empty() {
-        return Ok(());
-    }
-    let mut versions = load_force_refresh_attempt_versions()?;
-    if !versions
-        .iter()
-        .any(|version| version.trim() == current_version)
-    {
-        versions.push(current_version.to_string());
-        save_force_refresh_attempt_versions(&versions)?;
-    }
-    Ok(())
 }
 
 fn get_read_ids() -> Result<BTreeSet<String>, String> {

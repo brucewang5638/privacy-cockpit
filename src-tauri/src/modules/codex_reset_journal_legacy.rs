@@ -77,7 +77,7 @@ pub(super) fn read(
     let mut items = Vec::new();
     let start = Instant::now();
     if cursor.offset == 0 {
-        input.expect(b'{').map_err(ReadError::into_message)?;
+        input.expect(b'{').map_err(legacy_read_error)?;
     }
     let mut complete = false;
     let mut visited = 0usize;
@@ -86,7 +86,7 @@ pub(super) fn read(
             Ok(Some(item)) => items.push(item),
             Ok(None) => {}
             Err(ReadError::Budget) if cursor.offset > previous_cursor.offset => break,
-            Err(error) => return Err(error.into_message()),
+            Err(error) => return Err(legacy_read_error(error)),
         }
         visited += 1;
         cursor.offset = input.offset;
@@ -184,12 +184,11 @@ fn read_item(
     Ok(item)
 }
 
-impl ReadError {
-    fn into_message(self) -> String {
-        match self {
-            Self::Budget => storage_error("旧用卡记录的单项超出迁移预算"),
-            Self::Format => storage_error("旧用卡记录格式无效，原文件已保留"),
-            Self::Io(error) => storage_error(error),
-        }
+// 错误类型由核心库共享，旧用卡记录的用户提示仍归桌面迁移逻辑所有。
+fn legacy_read_error(error: ReadError) -> String {
+    match error {
+        ReadError::Budget => storage_error("旧用卡记录的单项超出迁移预算"),
+        ReadError::Format => storage_error("旧用卡记录格式无效，原文件已保留"),
+        ReadError::Io(error) => storage_error(error),
     }
 }

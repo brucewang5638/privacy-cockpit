@@ -3,8 +3,7 @@
 #![recursion_limit = "256"]
 
 #[cfg(windows)]
-#[path = "../../crates/cockpit-core/src/modules/codex_cua_proxy.rs"]
-mod codex_cua_proxy;
+use cockpit_core::codex_cua_proxy;
 mod commands;
 pub mod error;
 pub use modules::profiling_index;
@@ -501,6 +500,7 @@ pub fn run() {
             }
         }))
         .setup(move |app| {
+            modules::qoder_oauth::set_launch_path_resolver(modules::process::resolve_qoder_launch_path);
             modules::qoder_oauth::set_account_proxy_resolver(modules::platform_account_proxy::qoder_request_proxy);
             info!("Privacy Cockpit 启动...");
             let current_exe = std::env::current_exe()
@@ -1152,13 +1152,6 @@ pub fn run() {
             commands::system::get_available_terminals,
             commands::system::patch_general_config,
             commands::system::scan_auto_local_import,
-            commands::system::codex_ssh_list_servers,
-            commands::system::codex_ssh_upsert_server,
-            commands::system::codex_ssh_delete_server,
-            commands::system::codex_ssh_select_server,
-            commands::system::codex_ssh_test_connection,
-            commands::system::codex_ssh_sync_current,
-            commands::system::codex_managed_lb_provider_id,
             commands::system::save_refresh_interval_config,
             commands::system::save_tray_platform_layout,
             commands::system::set_app_path,
@@ -1189,15 +1182,26 @@ pub fn run() {
             commands::client_extensions::client_extensions_remove_skill_library,
             commands::system::launch_opencode_current,
             commands::system::validate_codex_app_path,
-            commands::system::set_claude_app_scan_roots,
-            commands::system::set_trae_app_scan_roots,
             commands::system::set_codex_launch_on_switch,
-            commands::system::set_codex_local_access_entry_visible,
             commands::system::detect_app_path,
             commands::system::scan_claude_desktop_launch_targets,
             commands::system::scan_app_launch_targets,
             commands::system::get_antigravity_installed_version_info,
             commands::system::set_wakeup_override,
+            commands::account_warmup::wakeup_initialize_state,
+            commands::account_warmup::wakeup_load_state,
+            commands::account_warmup::wakeup_sync_state,
+            commands::account_warmup::codex_wakeup_get_state,
+            commands::account_warmup::codex_wakeup_save_state,
+            commands::account_warmup::codex_wakeup_cancel_stagger_round,
+            commands::account_warmup::codex_wakeup_load_history,
+            commands::account_warmup::codex_wakeup_get_cli_status,
+            commands::account_warmup::codex_wakeup_update_runtime_config,
+            commands::account_warmup::codex_wakeup_test,
+            commands::account_warmup::warmup_antigravity_account,
+            commands::account_warmup::codex_acp_runtime_ready,
+            commands::codex_prediction::get_codex_prediction_settings,
+            commands::codex_prediction::set_codex_prediction_policy,
             commands::system::handle_window_close,
             commands::system::main_window_take_pending_navigation,
             commands::system::show_floating_card_window,
@@ -1216,15 +1220,12 @@ pub fn run() {
             commands::system::show_main_window_and_navigate,
             commands::system::external_import_take_pending,
             commands::system::external_import_fetch_import_url,
-            commands::system::open_folder,
-            commands::system::delete_corrupted_file,
             commands::system::load_user_memory,
             commands::system::mark_user_memory_dismissed,
             commands::system::save_user_memory_list,
             commands::system::load_ui_preferences,
             commands::system::migrate_ui_preference_values,
             commands::system::update_ui_preference,
-            commands::system::save_ui_preferences,
             // Logs Commands
             commands::logs::logs_get_snapshot,
             commands::logs::logs_open_log_directory,
@@ -1263,7 +1264,6 @@ pub fn run() {
             commands::group::set_group_name,
             commands::group::delete_group,
             commands::group::update_group_order,
-            commands::group::get_display_groups,
             // Codex Commands
             commands::codex::list_codex_accounts,
             commands::codex::get_codex_account,
@@ -1344,7 +1344,6 @@ pub fn run() {
             commands::codex::refresh_all_codex_quotas,
             commands::codex::refresh_current_codex_quota,
             commands::codex::codex_oauth_login_start,
-            commands::chatgpt_plan::chatgpt_plan_list_accounts,
             commands::codex::codex_oauth_device_auth_start,
             modules::authorization_browser::authorization_list_browsers,
             modules::authorization_browser::authorization_validate_browser,
@@ -1429,7 +1428,6 @@ pub fn run() {
             commands::codex::fetch_codex_account_note_mail_url,
             #[cfg(any(unix, windows))]
             modules::codex_cli_daemon::codex_restart_cli_daemon,
-            commands::codex::load_codex_account_groups,
             commands::codex::save_codex_account_groups,
             commands::codex::load_codex_model_providers,
             commands::codex::save_codex_model_providers,
@@ -1464,9 +1462,6 @@ pub fn run() {
             // GitHub Copilot Instance Commands
             commands::github_copilot_instance::github_copilot_get_instance_defaults,
             commands::github_copilot_instance::github_copilot_list_instances,
-            commands::github_copilot_instance::github_copilot_create_instance,
-            commands::github_copilot_instance::github_copilot_update_instance,
-            commands::github_copilot_instance::github_copilot_delete_instance,
             commands::github_copilot_instance::github_copilot_start_instance,
             commands::github_copilot_instance::github_copilot_stop_instance,
             commands::github_copilot_instance::github_copilot_open_instance_window,
@@ -1532,7 +1527,6 @@ pub fn run() {
             commands::codebuddy_cli::codebuddy_cli_terminal_follow_status,
             commands::codebuddy_cli::codebuddy_cli_terminal_follow_install,
             commands::codebuddy_cli::codebuddy_cli_terminal_follow_uninstall,
-            commands::codebuddy_session::codebuddy_list_sessions,
             commands::codebuddy_session::codebuddy_list_session_overview,
             commands::codebuddy_session::workbuddy_rebind_workspace,
             commands::ssh_server::list_ssh_servers,
@@ -1595,7 +1589,6 @@ pub fn run() {
             commands::workbuddy_ai::get_checkin_status_workbuddy_ai,
             commands::workbuddy_ai::checkin_workbuddy_ai,
             commands::workbuddy_ai::get_workbuddy_ai_auto_checkin_config,
-            commands::workbuddy_ai::migrate_workbuddy_ai_auto_checkin_config,
             commands::workbuddy_ai::save_workbuddy_ai_auto_checkin_config,
             commands::workbuddy_ai::get_workbuddy_ai_auto_checkin_logs,
             commands::workbuddy_ai::clear_workbuddy_ai_auto_checkin_logs,
@@ -1666,9 +1659,6 @@ pub fn run() {
             // WorkBuddy Instance Commands
             commands::workbuddy_instance::workbuddy_get_instance_defaults,
             commands::workbuddy_instance::workbuddy_list_instances,
-            commands::workbuddy_instance::workbuddy_create_instance,
-            commands::workbuddy_instance::workbuddy_update_instance,
-            commands::workbuddy_instance::workbuddy_delete_instance,
             commands::workbuddy_instance::workbuddy_start_instance,
             commands::workbuddy_instance::workbuddy_stop_instance,
             commands::workbuddy_instance::workbuddy_open_instance_window,
@@ -1676,9 +1666,6 @@ pub fn run() {
             // MiniMax Code Instance Commands
             commands::minimax_code_instance::minimax_code_get_instance_defaults,
             commands::minimax_code_instance::minimax_code_list_instances,
-            commands::minimax_code_instance::minimax_code_create_instance,
-            commands::minimax_code_instance::minimax_code_update_instance,
-            commands::minimax_code_instance::minimax_code_delete_instance,
             commands::minimax_code_instance::minimax_code_start_instance,
             commands::minimax_code_instance::minimax_code_stop_instance,
             commands::minimax_code_instance::minimax_code_open_instance_window,
@@ -1686,9 +1673,6 @@ pub fn run() {
             // CodeBuddy Instance Commands
             commands::codebuddy_instance::codebuddy_get_instance_defaults,
             commands::codebuddy_instance::codebuddy_list_instances,
-            commands::codebuddy_instance::codebuddy_create_instance,
-            commands::codebuddy_instance::codebuddy_update_instance,
-            commands::codebuddy_instance::codebuddy_delete_instance,
             commands::codebuddy_instance::codebuddy_start_instance,
             commands::codebuddy_instance::codebuddy_launch_current,
             commands::codebuddy_instance::codebuddy_stop_instance,
@@ -1697,9 +1681,6 @@ pub fn run() {
             // CodeBuddy CN Instance Commands
             commands::codebuddy_cn_instance::codebuddy_cn_get_instance_defaults,
             commands::codebuddy_cn_instance::codebuddy_cn_list_instances,
-            commands::codebuddy_cn_instance::codebuddy_cn_create_instance,
-            commands::codebuddy_cn_instance::codebuddy_cn_update_instance,
-            commands::codebuddy_cn_instance::codebuddy_cn_delete_instance,
             commands::codebuddy_cn_instance::codebuddy_cn_start_instance,
             commands::codebuddy_cn_instance::codebuddy_cn_launch_current,
             commands::codebuddy_cn_instance::codebuddy_cn_stop_instance,
@@ -1789,9 +1770,7 @@ pub fn run() {
             // ZCode Instance Commands
             commands::zcode_instance::zcode_get_instance_defaults,
             commands::zcode_instance::zcode_list_instances,
-            commands::zcode_instance::zcode_create_instance,
             commands::zcode_instance::zcode_update_instance,
-            commands::zcode_instance::zcode_delete_instance,
             commands::zcode_instance::zcode_start_instance,
             commands::zcode_instance::zcode_stop_instance,
             commands::zcode_instance::zcode_open_instance_window,
@@ -1857,9 +1836,7 @@ pub fn run() {
             // Qoder Instance Commands
             commands::qoder_instance::qoder_get_instance_defaults,
             commands::qoder_instance::qoder_list_instances,
-            commands::qoder_instance::qoder_create_instance,
             commands::qoder_instance::qoder_update_instance,
-            commands::qoder_instance::qoder_delete_instance,
             commands::qoder_instance::qoder_start_instance,
             commands::qoder_instance::qoder_stop_instance,
             commands::qoder_instance::qoder_open_instance_window,
@@ -1943,9 +1920,6 @@ pub fn run() {
             // Grok Instance Commands
             commands::grok_instance::grok_get_instance_defaults,
             commands::grok_instance::grok_list_instances,
-            commands::grok_instance::grok_create_instance,
-            commands::grok_instance::grok_update_instance,
-            commands::grok_instance::grok_delete_instance,
             commands::grok_instance::grok_start_instance,
             commands::grok_instance::grok_stop_instance,
             commands::grok_instance::grok_close_all_instances,
@@ -1955,9 +1929,6 @@ pub fn run() {
             // Cursor Instance Commands
             commands::cursor_instance::cursor_get_instance_defaults,
             commands::cursor_instance::cursor_list_instances,
-            commands::cursor_instance::cursor_create_instance,
-            commands::cursor_instance::cursor_update_instance,
-            commands::cursor_instance::cursor_delete_instance,
             commands::cursor_instance::cursor_start_instance,
             commands::cursor_instance::cursor_launch_current,
             commands::cursor_instance::cursor_stop_instance,
@@ -1966,9 +1937,6 @@ pub fn run() {
             // Windsurf Instance Commands
             commands::windsurf_instance::windsurf_get_instance_defaults,
             commands::windsurf_instance::windsurf_list_instances,
-            commands::windsurf_instance::windsurf_create_instance,
-            commands::windsurf_instance::windsurf_update_instance,
-            commands::windsurf_instance::windsurf_delete_instance,
             commands::windsurf_instance::windsurf_start_instance,
             commands::windsurf_instance::windsurf_stop_instance,
             commands::windsurf_instance::windsurf_open_instance_window,
@@ -2055,9 +2023,7 @@ pub fn run() {
             commands::antigravity_legacy_instance::antigravity_legacy_get_instance_defaults,
             commands::antigravity_legacy_instance::antigravity_legacy_list_instances,
             commands::antigravity_legacy_instance::antigravity_legacy_active_accounts,
-            commands::antigravity_legacy_instance::antigravity_legacy_create_instance,
             commands::antigravity_legacy_instance::antigravity_legacy_update_instance,
-            commands::antigravity_legacy_instance::antigravity_legacy_delete_instance,
             commands::antigravity_legacy_instance::antigravity_legacy_start_instance,
             commands::antigravity_legacy_instance::antigravity_legacy_stop_instance,
             commands::antigravity_legacy_instance::antigravity_legacy_open_instance_window,

@@ -237,15 +237,6 @@ pub fn touch_last_used(account_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn delete_account_file(account_id: &str) -> Result<(), String> {
-    let path = resolve_account_file_path(account_id)?;
-    if path.exists() {
-        crate::modules::atomic_write::remove_file_locked(&path)
-            .map_err(|e| format!("删除账号文件失败: {}", e))?;
-    }
-    Ok(())
-}
-
 fn load_account_index() -> ZedAccountIndex {
     load_account_index_checked().unwrap_or_else(|error| {
         logger::log_warn(&format!("[Zed Account] {error}"));

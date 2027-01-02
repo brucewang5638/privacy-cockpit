@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Fingerprint,
   Globe,
+  History,
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
@@ -13,9 +14,9 @@ import {
 import { useTranslation } from 'react-i18next';
 import { getPlatformLabel, renderPlatformIcon } from '../utils/platformMeta';
 import { useVaultAccounts } from '../services/songsongVaultService';
-import { useAgentTreeStore } from '../stores/useAgentTreeStore';
-import { useSelfPrivacyStore } from '../stores/useSelfPrivacyStore';
-import { usePrivacyOverview, usePrivacyOverviewStore } from '../stores/usePrivacyOverviewStore';
+import { useAgentTreeStore } from '../stores/shell/useAgentTreeStore';
+import { useSelfPrivacyStore } from '../stores/privacy/useSelfPrivacyStore';
+import { usePrivacyOverview, usePrivacyOverviewStore } from '../stores/privacy/usePrivacyOverviewStore';
 import { CAPABILITY_STATUS_META, evaluateDualSelfTest, type PrivacyOverviewConclusion } from '../services/privacyStatusModel';
 import {
   applyChangePlan,
@@ -456,6 +457,10 @@ export function PrivacyShieldPage() {
         </div>
 
         <div className="dt-toolbar-right">
+          <button type="button" className="dt-btn ps-recovery-link" onClick={openRecovery}>
+            <History size={13} aria-hidden="true" />
+            <span>操作记录与恢复</span>
+          </button>
           <button
             type="button"
             className="dt-btn"
@@ -505,7 +510,7 @@ export function PrivacyShieldPage() {
             <span>{notice.text}</span>
             <div className="ps-btn-row" style={{ marginLeft: 'auto' }}>
               {notice.restoreOpId && (
-                <button type="button" className="dt-btn" onClick={openRecovery}>去设置恢复</button>
+                <button type="button" className="dt-btn" onClick={openRecovery}>查看记录与恢复选项</button>
               )}
               <button
                 type="button"

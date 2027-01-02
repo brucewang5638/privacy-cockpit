@@ -1,3 +1,6 @@
+import { JetBrainsConnection } from '../settings/DesktopTools';
+import { clientLabel } from '../../services/vault/accountIdentity';
+import { QuotaHistoryPanel } from './QuotaHistoryPanel';
 import { displayError } from '../../utils/displayError';
 import { useEffect, useState } from 'react';
 import {
@@ -67,11 +70,12 @@ interface AccountDetailDrawerProps {
   onOpenFingerprint?: (account: UnifiedVaultAccount) => void;
   networkSummary?: AccountNetworkSummary;
   fingerprintSummary?: AccountFingerprintSummary;
-  onOpenBackupSettings?: () => void;
+  onExportAccount?: (account: UnifiedVaultAccount) => void;
   onWarmup?: (account: UnifiedVaultAccount) => void;
   warmingUp?: boolean;
   maskText?: (value: string) => string;
-  onDelete: (account: UnifiedVaultAccount) => void;
+  removing?: boolean;
+  onDelete?: (account: UnifiedVaultAccount) => void;
   onReauthorize?: (account: UnifiedVaultAccount) => void;
   onSaveTags: (account: UnifiedVaultAccount, tags: string[]) => Promise<void>;
   onSaveNote: (account: UnifiedVaultAccount, note: string) => Promise<void>;
@@ -88,11 +92,12 @@ export function AccountDetailDrawer({
   onOpenFingerprint,
   networkSummary,
   fingerprintSummary,
-  onOpenBackupSettings,
+  onExportAccount,
   onWarmup,
   warmingUp = false,
   maskText,
   onDelete,
+  removing,
   onReauthorize,
   onSaveTags,
   onSaveNote,
@@ -160,7 +165,7 @@ export function AccountDetailDrawer({
               <strong>{displayLabel}</strong>
             </button>
             <div className="ss-acc-drawer-sub">
-              <span>{account.capabilities.label}</span>
+              <span>{clientLabel(account, account.capabilities.label)}</span>
               {account.planBadge && (
                 <span
                   className={`ss-acc-plan-badge ${platformPlanBadgeClasses(account.platformId, account.planClass || 'unknown')}`}
@@ -169,7 +174,7 @@ export function AccountDetailDrawer({
                   {account.planBadge}
                 </span>
               )}
-              {account.active && <span className="ss-acc-pill is-ok">当前使用中</span>}
+              {account.active && <span className="ss-acc-pill is-ok">{account.claudeClient ? '当前配置' : '当前使用中'}</span>}
             </div>
           </div>
           <button
@@ -308,6 +313,9 @@ export function AccountDetailDrawer({
             )}
           </section>
 
+          {account.platformId === 'codebuddy_cn' && <JetBrainsConnection key={account.id} accountId={account.id} label={account.label} />}
+          <QuotaHistoryPanel key={account.platformId + ':' + account.id} account={account} />
+
           {/* Platform Specific Detail Fields */}
           {account.extras.detailFields.length > 0 && (
             <section className="ss-drawer-sec">
@@ -340,7 +348,7 @@ export function AccountDetailDrawer({
               />
             </label>
             <label className="ss-vault-field" style={{ marginTop: 8 }}>
-              <span>备注（导出默认不含敏感信息）</span>
+              <span>备注（迁移包可能包含备注，请妥善保管）</span>
               <textarea
                 className="dt-input"
                 rows={2}
@@ -480,21 +488,21 @@ export function AccountDetailDrawer({
               <Fingerprint size={12} /> 设备指纹
             </button>
           )}
-          {onOpenBackupSettings && (
+          {onExportAccount && (
             <button
               type="button"
               className="dt-btn"
               onClick={() => {
                 onClose();
-                onOpenBackupSettings();
+                onExportAccount(account);
               }}
             >
-              <Archive size={12} /> 导出
+              <Archive size={12} /> 导出此账号
             </button>
           )}
-          <button type="button" className="dt-btn dt-danger" onClick={() => onDelete(account)}>
+          {onDelete && <button type="button" className="dt-btn dt-danger" disabled={removing} onClick={() => onDelete(account)}>
             <Trash2 size={12} /> 删除
-          </button>
+          </button>}
         </footer>
       </aside>
     </div>

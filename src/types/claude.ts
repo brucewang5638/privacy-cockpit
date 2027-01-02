@@ -1,3 +1,11 @@
+export type ClaudeClient = 'claude_code' | 'claude_desktop';
+
+// 与 Rust ClaudeAuthMode::client 保持一致，旧快照路径只适合展示，不能决定授权写入目标。
+export function claudeClientForMode(mode: ClaudeAccount['auth_mode']): ClaudeClient {
+  const auth = normalizeClaudeAuthMode(mode);
+  return auth === 'desktop_oauth' || auth === 'desktop_gateway' ? 'claude_desktop' : 'claude_code';
+}
+
 export type ClaudeAuthMode =
   | 'oauth'
   | 'o_auth'
@@ -266,10 +274,6 @@ export function isClaudeDesktopGatewayAccount(account: ClaudeAccount): boolean {
 
 export function isClaudeProviderApiKeyAccount(account: ClaudeAccount): boolean {
   return normalizeClaudeAuthMode(account.auth_mode) === 'api_key' || isClaudeDesktopGatewayAccount(account);
-}
-
-export function isClaudeDesktopRuntimeAccount(account: ClaudeAccount): boolean {
-  return isClaudeDesktopGatewayAccount(account) || isClaudeDesktopOAuthAccount(account);
 }
 
 export function getClaudeAccountDisplayEmail(account: ClaudeAccount): string {

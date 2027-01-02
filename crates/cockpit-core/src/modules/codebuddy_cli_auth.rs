@@ -232,14 +232,14 @@ pub fn write_account_to_cli_auth_file_with_default_domain(
 }
 
 /// 写入指定路径的 cbc 登录态文件。
-pub(crate) fn write_account_to_auth_file_at(
+pub fn write_account_to_auth_file_at(
     account: &CodebuddyAccount,
     auth_file: &Path,
 ) -> Result<(), String> {
     write_account_to_auth_file_at_with_default_domain(account, auth_file, DEFAULT_DOMAIN)
 }
 
-pub(crate) fn write_account_to_auth_file_at_with_default_domain(
+pub fn write_account_to_auth_file_at_with_default_domain(
     account: &CodebuddyAccount,
     auth_file: &Path,
     default_domain: &str,

@@ -33,8 +33,8 @@ import {
   type ProfilingQueryResponse,
   type ProfilingViewId,
 } from '../services/profilingIndexService';
-import { useAgentTreeStore } from '../stores/useAgentTreeStore';
-import { useSelfPrivacyStore } from '../stores/useSelfPrivacyStore';
+import { useAgentTreeStore } from '../stores/shell/useAgentTreeStore';
+import { useSelfPrivacyStore } from '../stores/privacy/useSelfPrivacyStore';
 import { readChartPalette, type ChartPalette } from '../components/charts/EChartBox';
 import { Eli5Tip } from '../components/common/Eli5Tip';
 import {

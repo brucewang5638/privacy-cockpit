@@ -1,3 +1,4 @@
+import { restoredAccountIds } from './accountImportIdentity';
 import { ALL_PLATFORM_IDS, PlatformId } from '../types/platform';
 import * as accountService from './accountService';
 import * as claudeService from './claudeService';
@@ -38,7 +39,7 @@ async function listClaudeManagerTransferAccounts(): Promise<AccountWithId[]> {
 
 interface TransferAdapter {
   listAccounts: () => Promise<AccountWithId[]>;
-  exportAccounts: (accountIds: string[]) => Promise<string>;
+  exportAccounts: typeof accountService.exportAccounts;
   importFromJson: (jsonContent: string) => Promise<
     unknown[] | accountService.FileImportResult | claudeService.ClaudeJsonImportResult
   >;
@@ -215,6 +216,7 @@ export interface AccountTransferImportProgress {
 }
 
 export interface AccountTransferImportOptions {
+  onRestoredIds?: (platform: PlatformId, ids: ReadonlyMap<string, string>) => void;
   onProgress?: (progress: AccountTransferImportProgress) => void;
 }
 
@@ -395,6 +397,7 @@ function parseAccountTransferBundle(jsonContent: string): Record<PlatformId, Acc
 export async function importAccountTransferPlatform(
   platform: PlatformId,
   jsonContent: string,
+  onRestoredIds?: AccountTransferImportOptions['onRestoredIds'],
 ): Promise<AccountTransferPlatformImportDetail> {
   const adapter = PLATFORM_ADAPTERS[platform];
   if (!adapter) throw new Error('unsupported_legacy_account_json');
@@ -413,6 +416,7 @@ export async function importAccountTransferPlatform(
       error = formatCodexProviderImportError(cause, i18n.t);
     }
   }
+  onRestoredIds?.(platform, restoredAccountIds(JSON.parse(jsonContent), accounts));
   return { platform, imported_count: accounts.length, skipped: false, error };
 }
 
@@ -491,7 +495,7 @@ export async function importAllAccountsFromTransferJson(
     emitProgress(platform);
 
     try {
-      const result = await importAccountTransferPlatform(platform, JSON.stringify(data));
+      const result = await importAccountTransferPlatform(platform, JSON.stringify(data), options.onRestoredIds);
       progressDetails[detailIndex] = {
         ...progressDetails[detailIndex],
         status: result.error ? 'failed' : 'success',
@@ -529,4 +533,29 @@ export async function importAllAccountsFromTransferJson(
     platform_skipped_count: platformSkippedCount,
     details,
   };
+}
+
+// 单账号迁移复用现有平台导入器。原始记录不经过全量备份的序列化与全局设置合并。
+export async function exportPortableAccount(platform: PlatformId, id: string): Promise<string> {
+  const adapter = PLATFORM_ADAPTERS[platform];
+  if (!adapter) throw Error('该平台的授权无法迁移，请在新电脑登录。');
+  const report = await adapter.exportAccounts([id], true);
+  if (report.exported !== 1 || report.failedIds.length || report.excludedIds.length ||
+      report.requestedIds.length !== 1 || report.requestedIds[0] !== id ||
+      (report.exportedIds && (report.exportedIds.length !== 1 || report.exportedIds[0] !== id))) {
+    throw Error('当前授权不支持导出或读取失败。');
+  }
+  return report.json;
+}
+
+export async function importPortableAccount(platform: PlatformId, raw: string): Promise<string> {
+  const adapter = PLATFORM_ADAPTERS[platform];
+  if (!adapter) throw Error('当前平台不支持迁移。');
+  const result = await adapter.importFromJson(raw);
+  const accounts = Array.isArray(result) ? result : result.imported;
+  if (accounts.length !== 1 || (!Array.isArray(result) && result.failed.length)) throw Error('未能确认唯一账号。');
+  const row = accounts[0];
+  if (!isRecord(row) || typeof row.id !== 'string' || !row.id) throw Error('未取得目标账号编号。');
+  if (platform === 'codex') await syncImportedCodexModelProviders(accounts as CodexAccount[]);
+  return row.id;
 }

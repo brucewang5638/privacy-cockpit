@@ -160,14 +160,6 @@ fn filter_active_limits(items: &[WorkbuddyLogLimit], now_ms: i64) -> Vec<Workbud
         .collect()
 }
 
-pub fn scan_workbuddy_log_limits_in_roots(
-    roots: &[PathBuf],
-    accounts: &[WorkbuddyAccount],
-    now_ms: i64,
-) -> Vec<WorkbuddyLogLimit> {
-    scan_log_limits_for_uids(roots, &build_uid_map(accounts), now_ms)
-}
-
 fn scan_log_limits_for_uids(
     roots: &[PathBuf],
     account_ids_by_uid: &HashMap<String, Vec<String>>,

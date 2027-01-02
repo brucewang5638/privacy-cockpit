@@ -1,5 +1,5 @@
 import type { PlatformId } from '../../types/platform';
-import type { AccountPrivacyProfile } from '../../stores/useAccountPrivacyStore';
+import type { AccountPrivacyProfile } from '../../stores/privacy/useAccountPrivacyStore';
 import type { FingerprintProfileView, LocalConfigStatus } from '../privacyShieldService';
 
 export type PrivacySummaryTone = 'is-ok' | 'is-info' | 'is-warn' | 'is-err' | 'is-muted';

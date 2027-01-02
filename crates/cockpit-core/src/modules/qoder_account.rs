@@ -15,7 +15,8 @@ const QODER_SECRET_USER_PLAN_KEY: &str = "secret://aicoding.auth.userPlan";
 const QODER_SECRET_CREDIT_USAGE_KEY: &str = "secret://aicoding.auth.creditUsage";
 const QODER_SECRET_ENTERPRISE_USAGE_KEY: &str = "secret://aicoding.auth.enterpriseUsage";
 
-static QODER_ACCOUNT_INDEX_LOCK: std::sync::LazyLock<Mutex<()>> =
+/// 桌面端增删账号和核心库刷新凭据会写同一个索引，必须共用进程内的锁。
+pub static QODER_ACCOUNT_INDEX_LOCK: std::sync::LazyLock<Mutex<()>> =
     std::sync::LazyLock::new(|| Mutex::new(()));
 
 #[derive(Debug, Clone, Default)]

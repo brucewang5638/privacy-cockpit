@@ -53,7 +53,7 @@ test('authorization can be hidden and shows guidance after 30 seconds without en
     '../hooks/useEscClose': { useEscClose: () => {} },
     '../utils/updaterReleaseNotes': { prependUpdaterReleaseHighlights: () => '' },
     '../utils/linuxUpdateProgress': { debInstallCommand },
-    '@tauri-apps/api/core': {},
+    '../services/updateService': {},
     '@tauri-apps/plugin-opener': {},
   }, {
     setTimeout(fn: () => void, timeout: number) { delayed = fn; ms = timeout; return 1; },
@@ -228,7 +228,7 @@ test('UpdateNotification renders manual download CTA when manualDownloadOnly is 
     '../hooks/useEscClose': { useEscClose: () => {} },
     '../utils/updaterReleaseNotes': { prependUpdaterReleaseHighlights: () => '' },
     '../utils/linuxUpdateProgress': { debInstallCommand },
-    '@tauri-apps/api/core': {},
+    '../services/updateService': {},
     '@tauri-apps/plugin-opener': {},
   });
   const baseProps = {
@@ -285,7 +285,7 @@ test('UpdateNotification keeps ready and error banners strictly mutually exclusi
     '../hooks/useEscClose': { useEscClose: () => {} },
     '../utils/updaterReleaseNotes': { prependUpdaterReleaseHighlights: () => '' },
     '../utils/linuxUpdateProgress': { debInstallCommand },
-    '@tauri-apps/api/core': {},
+    '../services/updateService': {},
     '@tauri-apps/plugin-opener': {},
   });
   const updateInfo = {

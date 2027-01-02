@@ -52,7 +52,7 @@ function notification(optionsOrState: 'installing' | 'ready' | NotificationOptio
   const component = loadHookModule(new URL('./UpdateNotification.tsx', import.meta.url), {
     'lucide-react': { X: icon, Download: icon, Sparkles: icon, RefreshCw: icon, Check: icon, XCircle: icon },
     'react-i18next': { useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) },
-    '@tauri-apps/api/core': {},
+    '../services/updateService': {},
     '@tauri-apps/plugin-opener': {
       async openUrl(url: string) {
         openedUrls.push(url);
