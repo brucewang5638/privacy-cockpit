@@ -333,3 +333,39 @@ test('单独恢复账号不解析未选择的损坏配置，也不写入任何�
     else Reflect.deleteProperty(globalThis, 'window');
   }
 });
+
+test('旧备份中的 WebDAV 目的地、凭据、历史和本机目录不会交给配置写入命令', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {} });
+  let applied: unknown;
+  try {
+    mockIPC((command, args) => {
+      if (command === 'data_transfer_apply_user_config') {
+        applied = (args as { config: unknown }).config;
+        // 这里只核对 IPC 边界，后续真实磁盘恢复由隔离的 WebDAV 集成测试覆盖。
+        throw new Error('fixture reached config write');
+      }
+      return [];
+    });
+    const payload = JSON.stringify({
+      schema: 'cockpit-tools.data-transfer', version: 1, sections: { accounts: false, config: true },
+      config: { ...base, user_config: {
+        ...base.user_config, language: 'en', auto_backup_enabled: true, backup_directory: 'device-only',
+        webdav_sync_enabled: true, webdav_sync_url: 'https://example.invalid/dav',
+        webdav_sync_username: 'source', webdav_sync_password: 'fixture-only',
+        webdav_sync_last_download_file_name: 'fixture.zip', webdav_sync_retention_days: 7,
+      } },
+    });
+    await assert.rejects(importDataTransferJson(payload, {
+      includeAccounts: false, includeConfig: true,
+    }), /fixture reached config write/);
+    assert.deepEqual(applied, {
+      language: 'en', auto_backup_enabled: true,
+      auto_switch_selected_account_ids: [], codex_auto_switch_selected_account_ids: [],
+    });
+  } finally {
+    clearMocks();
+    if (original) Object.defineProperty(globalThis, 'window', original);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
+});

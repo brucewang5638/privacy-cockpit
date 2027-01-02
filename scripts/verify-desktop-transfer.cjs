@@ -127,6 +127,8 @@ function useStore(store, entries = []) {
     if (command === 'change_mfa_vault') return { ...progress, revision: 1 };
     if (command === 'data_transfer_get_user_config') return {
       language: 'en', backup_directory: 'local-only', webdav_sync_password: 'never-export',
+      webdav_sync_username: 'fixture-owner', webdav_sync_url: 'https://example.invalid/private-dav',
+      webdav_sync_remote_dir: '/fixture-only', webdav_sync_last_upload_file_name: 'private-file.zip',
       codex_auto_switch_selected_account_ids: entries.filter(entry => entry.platformId === 'codex').map(entry => entry.id),
     };
     if (command === 'get_general_config') return { codex_app_path: '', unrelated: 'never-export' };
@@ -326,7 +328,11 @@ async function verifyDav(port, entries) {
   const { json: text, accountCount, platformCount } = await exportFullEnvironmentBackup();
   assert.equal(accountCount, entries.length);
   assert.equal(platformCount, 2);
-  assert.ok(JSON.parse(text).privacy_cockpit_extras.selfPrivacy);
+  const snapshot = JSON.parse(text);
+  assert.ok(snapshot.privacy_cockpit_extras.selfPrivacy);
+  // 恢复必须沿用目标机的备份目的地，导出也不应暴露源机器的地址、用户和历史文件名。
+  assert.deepEqual(Object.keys(snapshot.config.user_config).filter(key =>
+    key.startsWith('webdav_sync_') || key === 'backup_directory'), []);
   assert.ok(!text.includes('never-export') && !text.includes('local-only'));
   clearMocks();
   step(source, 'denied', { port });

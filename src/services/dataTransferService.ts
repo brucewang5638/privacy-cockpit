@@ -701,17 +701,22 @@ function resolveAccountRefsToIds(
   return { ids, unresolved };
 }
 
+// 与 Rust 提交时保留的本机设置一致。新归档不带出服务地址和同步历史，旧归档也不能将它们传给写入命令。
+function portableUserSettings(fields: Record<string, unknown>) {
+  return Object.fromEntries(Object.entries(fields).filter(([key]) =>
+    key !== 'backup_directory' && !key.startsWith('webdav_sync_'),
+  ));
+}
+
 function exportUserConfig(config: RawUserConfig, registry: AccountRegistry): ExportedUserConfig {
   const {
     auto_switch_selected_account_ids,
     codex_auto_switch_selected_account_ids,
-    webdav_sync_password: _webdavSyncPassword,
-    backup_directory: _backupDirectory,
     ...rest
   } = config;
 
   return {
-    ...rest,
+    ...portableUserSettings(rest),
     auto_switch_selected_account_refs: mapAccountIdsToRefs(
       'antigravity',
       auto_switch_selected_account_ids,
@@ -740,7 +745,7 @@ function importUserConfig(
 
   return {
     config: {
-      ...rest,
+      ...portableUserSettings(rest),
       auto_switch_selected_account_ids: antigravityResolved.ids,
       codex_auto_switch_selected_account_ids: codexResolved.ids,
     },
