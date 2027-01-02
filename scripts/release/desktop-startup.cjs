@@ -155,7 +155,7 @@ async function exercise(temp) {
       // 关闭后跨过后台任务的五分钟启动延迟。只查状态、进程和文件，不把静态设置当作断网证据。
       const checkPreferences = () => {
         if (win && !failures.length) verifyDisabledPreferences(
-          read(path.join(root, 'vault/privacy_consent.json')), read(path.join(data, 'update_settings.json')));
+          read(path.join(root, 'vault/privacy_consent.json')), read(path.join(root, 'vault/update_settings.json')));
       };
       checkPreferences();
       if (phase === 'disabled' && process.env.IDLE_PROBE === '1') {

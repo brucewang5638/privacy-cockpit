@@ -63,7 +63,8 @@ function Set-Preference([string]$Label, [string]$File, [string]$Key, [bool]$Expe
 }
 
 $consent = Join-Path $root 'vault/privacy_consent.json'
-$update = Join-Path $root 'empty-profile/update_settings.json'
+# 更新设置与统计授权同在隐私目录，插件发现文件才在账号数据目录。
+$update = Join-Path $root 'vault/update_settings.json'
 $first = Find-Action '检查要发给 AI 的文字'
 $null = Find-Action '检查项目'
 $null = Find-Action '添加账号'
