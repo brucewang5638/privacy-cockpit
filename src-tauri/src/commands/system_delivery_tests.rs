@@ -1,6 +1,6 @@
 //! 本机验收把两台“电脑”分成不同进程，避免静态缓存和真实账号目录影响结果。
 use super::{backup_json_from_zip_bytes, build_auto_backup_zip_bytes, build_stored_zip};
-use crate::modules::{account, claude_account, codex_account, webdav_sync};
+use crate::modules::{account, claude_account, codex_account, config, webdav_sync};
 use serde_json::{json, Value};
 use std::{env, fs, path::PathBuf};
 
@@ -100,6 +100,35 @@ async fn isolated_transfer_step() {
                 .await
                 .unwrap())
             }
+        }
+        "seed-config" => {
+            // 只在上述已确认的临时用户目录生成完整配置，保留 Rust 的真实默认值和字段类型。
+            assert_eq!(
+                config::get_user_config_path().unwrap().parent(),
+                Some(store.as_path())
+            );
+            let mut values = serde_json::to_value(config::UserConfig::default()).unwrap();
+            values
+                .as_object_mut()
+                .unwrap()
+                .extend(request["config"].as_object().unwrap().clone());
+            let initial: config::UserConfig = serde_json::from_value(values).unwrap();
+            config::patch_user_config(|current| {
+                *current = initial;
+                Ok(())
+            })
+            .unwrap();
+            Value::Null
+        }
+        "read-config" => {
+            assert!(config::get_user_config_path().unwrap().is_file());
+            // 每次调用都是新进程，不能用上一次写入后的内存缓存通过断言。
+            json!(crate::commands::data_transfer::data_transfer_get_user_config().unwrap())
+        }
+        "restore-config" => {
+            let incoming = serde_json::from_value(request["config"].clone()).unwrap();
+            crate::commands::data_transfer::apply_isolated_backup_config(incoming).unwrap();
+            Value::Null
         }
         "switch-code" => {
             let row = claude_account::load_account(id).unwrap();

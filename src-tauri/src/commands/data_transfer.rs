@@ -203,6 +203,17 @@ pub fn data_transfer_replace_instance_store(
     save_instance_store_by_platform(platform.trim(), &sanitized)
 }
 
+// 隔离恢复测试走实际配置事务和目的地保留逻辑，跳过依赖 AppHandle 的自启动及托盘操作。
+#[cfg(test)]
+pub(super) fn apply_isolated_backup_config(mut incoming: UserConfig) -> Result<(), String> {
+    config::patch_user_config(|current| {
+        preserve_backup_destination(&mut incoming, current);
+        *current = incoming;
+        Ok(())
+    })?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod backup_tests {
     use super::*;

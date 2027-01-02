@@ -125,12 +125,12 @@ function useStore(store, entries = []) {
     }
     if (command === 'read_mfa_vault') return { progress, records: [], removed: [] };
     if (command === 'change_mfa_vault') return { ...progress, revision: 1 };
-    if (command === 'data_transfer_get_user_config') return {
-      language: 'en', backup_directory: 'local-only', webdav_sync_password: 'never-export',
-      webdav_sync_username: 'fixture-owner', webdav_sync_url: 'https://example.invalid/private-dav',
-      webdav_sync_remote_dir: '/fixture-only', webdav_sync_last_upload_file_name: 'private-file.zip',
-      codex_auto_switch_selected_account_ids: entries.filter(entry => entry.platformId === 'codex').map(entry => entry.id),
-    };
+    if (command === 'data_transfer_get_user_config') return step(store, 'read-config');
+    if (command === 'data_transfer_apply_user_config') {
+      // 保留 Tauri 系统自启动和托盘的测试替身，用户配置本身由 Rust 在隔离目录写盘。
+      step(store, 'restore-config', { config: args.config });
+      return false;
+    }
     if (command === 'get_general_config') return { codex_app_path: '', unrelated: 'never-export' };
     if (command === 'patch_general_config') { applied.paths = args.updates; return; }
     if (command === 'get_group_settings') return { groupMappings: { model: 'g' }, groupNames: { g: '自定义' }, groupOrder: ['g'] };
@@ -139,10 +139,10 @@ function useStore(store, entries = []) {
     if (['wakeup_initialize_state', 'wakeup_load_state', 'codex_wakeup_get_state'].includes(command)) {
       return { enabled: false, rulesRevision: 1, tasks: [] };
     }
-    if (['data_transfer_apply_user_config', 'save_group_settings', 'save_account_groups',
+    if (['save_group_settings', 'save_account_groups',
       'data_transfer_replace_instance_store', 'wakeup_sync_state', 'codex_wakeup_save_state'].includes(command)) {
       applied[command] = args;
-      return command === 'data_transfer_apply_user_config' ? false : args;
+      return args;
     }
     if (command === 'load_account_group_snapshot' && !['codex', code].includes(args.platform)) return { revision: 0, data: '[]' };
     if (['load_account_group_snapshot', 'save_codex_account_groups', 'save_platform_account_groups'].includes(command)) {
@@ -319,6 +319,13 @@ async function verifySwitch(accounts, url, requests) {
 }
 
 async function verifyDav(port, entries) {
+  const codexIds = entries.filter(entry => entry.platformId === 'codex').map(entry => entry.id);
+  step(target, 'seed-config', { config: {
+    language: 'en', auto_backup_enabled: true, codex_auto_switch_selected_account_ids: codexIds,
+    backup_directory: 'local-only', webdav_sync_password: 'never-export',
+    webdav_sync_username: 'fixture-owner', webdav_sync_url: 'https://example.invalid/private-dav',
+    webdav_sync_remote_dir: '/fixture-only', webdav_sync_last_upload_file_name: 'private-file.zip',
+  } });
   useStore(target, entries);
   // 和设置页共用完整导出入口，快照以外的本地字段不能进入归档。
   useAccountPrivacyStore.setState({ profiles: Object.fromEntries(entries.map(({ platformId, id, policy: saved }) =>
@@ -340,6 +347,15 @@ async function verifyDav(port, entries) {
   const downloaded = step(restored, 'read', { port });
   assert.ok(downloaded === text);
   assert.equal(inspectFullEnvironmentBackup(downloaded).accountCount, entries.length);
+  const destination = {
+    backup_directory: 'target-backup', webdav_sync_enabled: true,
+    webdav_sync_url: 'https://example.invalid/target', webdav_sync_username: 'target-user',
+    webdav_sync_password: 'target-synthetic-only', webdav_sync_remote_dir: 'target-folder',
+    webdav_sync_retention_days: 14, webdav_sync_last_upload_at: '2026-04-01T00:00:00Z',
+    webdav_sync_last_upload_file_name: 'old-upload.zip', webdav_sync_last_download_at: '2026-04-02T00:00:00Z',
+    webdav_sync_last_download_file_name: 'old-download.zip',
+  };
+  step(restored, 'seed-config', { config: { language: 'zh', auto_backup_enabled: false, ...destination } });
   const into = useStore(restored);
   assert.equal(window.localStorage.getItem('songsong.ambient.v1'), null);
   const report = await importFullEnvironmentBackup(downloaded);
@@ -347,8 +363,13 @@ async function verifyDav(port, entries) {
   assert.equal(report.importedAccountCount, entries.length);
   assert.deepEqual(report.warnings, []);
   assert.ok(report.restoredPrivacyExtras && report.restoredConfig);
-  const user = into.applied.data_transfer_apply_user_config.config;
+  const user = step(restored, 'read-config');
   assert.equal(user.language, 'en');
+  assert.equal(user.auto_backup_enabled, true);
+  for (const [key, value] of Object.entries(destination)) {
+    assert.ok(user[key] === value, '接收端备份配置被覆盖 ' + key);
+  }
+  console.log('PASS fresh process reloaded restored settings and retained destination fields', Object.keys(destination).length);
   assert.deepEqual(into.applied.paths, { codex_app_path: '' });
   assert.equal(window.localStorage.getItem('app-language'), JSON.parse(text).privacy_cockpit_extras.language);
   assert.deepEqual(user.codex_auto_switch_selected_account_ids, [entries.find(entry => entry.platformId === 'codex').id]);
