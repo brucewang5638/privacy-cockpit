@@ -38,9 +38,13 @@ test('Mac 安装后的 WKWebView 必须来自指定程序并稳定完成，禁�
     stableForMs: 2000, consecutiveValidSnapshots: 2, snapshots: [snapshot, snapshot],
     frontendStages: ['script_loaded'], pageLoads: [{ event: 'Finished', url: 'tauri://localhost/' }] };
   verifyReceipt(ok, identity);
+  // WKWebView 的自定义协议可以把根页面序列化为没有尾斜线的 URL。
+  verifyReceipt({ ...ok, pageLoads: [{ event: 'Finished', url: 'tauri://localhost' }] }, identity);
   for (const change of [{ pid: 77 }, { executable: '/other' }, { artifactSha256: 'wrong' }, { stableForMs: 1 },
     { eventLoopExited: false }, { nonPersistentWebview: false }, { productionPluginsRegistered: true },
-    { productionHandlersRegistered: true }, { pageLoads: [] }, { snapshots: [] },
+    { productionHandlersRegistered: true }, { pageLoads: [] },
+    { pageLoads: [{ event: 'Finished', url: 'tauri://localhost.invalid/' }] },
+    { pageLoads: [{ event: 'Finished', url: 'https://example.invalid/' }] }, { snapshots: [] },
     { snapshots: [snapshot, { ...snapshot, resourceErrors: ['missing'] }] }]) {
     assert.throws(() => verifyReceipt({ ...ok, ...change }, identity));
   }

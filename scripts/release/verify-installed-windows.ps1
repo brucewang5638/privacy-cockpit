@@ -54,17 +54,9 @@ function Uninstall-TestBuild([string]$Label) {
     Write-Host "PASS $Kind uninstall $Label retained data"
 }
 
-# 同版本重装不能只比版本号。分别和同批便携包里的主程序和 CLI 逐字节比对。
 $expected = @{}
 foreach ($label in 'previous', 'current') {
-    $dir = Join-Path $root "$label-portable"
-    Expand-Archive -LiteralPath (Join-Path $root "$label/Privacy.Cockpit_$($pair.$label.version)_x64-portable.zip") -DestinationPath $dir
-    $expected[$label] = @{}
-    foreach ($name in 'privacy-cockpit.exe', 'cockpit-cli-bundled.exe') {
-        $matchesInArchive = @(Get-ChildItem -LiteralPath $dir -File -Filter $name -Recurse)
-        if ($matchesInArchive.Count -ne 1) { throw "Missing or ambiguous $name" }
-        $expected[$label][$name] = (Get-FileHash -LiteralPath $matchesInArchive[0].FullName).Hash
-    }
+    $expected[$label] = & "$PSScriptRoot/read-installer-digests.ps1" -Package (Get-SetupPackage $label) -Destination (Join-Path $root "$label-extracted")
 }
 if ($expected.previous['privacy-cockpit.exe'] -eq $expected.current['privacy-cockpit.exe']) { throw 'Duplicate binaries' }
 function Assert-InstalledBuild([string]$Label, [string]$Phase) {

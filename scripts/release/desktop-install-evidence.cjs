@@ -44,7 +44,9 @@ function verifyReceipt(record, identity) {
   assert.equal(record.productionHandlersRegistered, false);
   assert.equal(record.productionPluginsRegistered, false);
   assert.equal(record.nonPersistentWebview, true);
-  assert.ok(record.pageLoads.some(load => load.event === 'Finished' && /^tauri:\/\/localhost\//.test(load.url)));
+  assert.ok(record.pageLoads.some(load => load.event === 'Finished' &&
+    /^tauri:\/\/localhost(?:\/.*)?$/.test(load.url)), 'Missing finished local navigation: ' +
+    JSON.stringify(record.pageLoads.map(load => [load.event, load.url.split(/[?#]/)[0]])));
   assert.ok(record.frontendStages.includes('script_loaded'));
   assert.ok(record.stableForMs >= 2000 && record.consecutiveValidSnapshots >= 2 && record.snapshots.length >= 2);
   for (const snapshot of record.snapshots.slice(-2)) {
