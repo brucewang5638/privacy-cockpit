@@ -1,5 +1,5 @@
 #requires -Version 7.0
-param([Parameter(Mandatory)][int]$AppPid, [Parameter(Mandatory)][string]$ProfileRoot)
+param([Parameter(Mandatory)][int]$AppPid, [Parameter(Mandatory)][string]$ProfileRoot, [switch]$Quit)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:GITHUB_REPOSITORY -ne 'brucewang5638/privacy-cockpit' -or !$IsWindows) { throw 'Hosted Windows required' }
@@ -60,6 +60,23 @@ function Set-Preference([string]$Label, [string]$File, [string]$Key, [bool]$Expe
     }
     Wait-Preference $File $Key $Expected
     Start-Sleep -Milliseconds 450
+}
+
+if ($Quit) {
+    # 首次退出保留产品默认询问。只确认本次退出，不替用户记住选择。
+    if (!$process.CloseMainWindow()) { throw 'Could not request a normal window close' }
+    $stop = [datetime]::UtcNow.AddSeconds(15)
+    do {
+        foreach ($item in $window.FindAll($descendants, $buttons)) {
+            if ($item.Current.Name -match '^(退出应用|Quit Application)') {
+                $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                Write-Host 'PASS default close confirmation and quit action'
+                exit 0
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    } while ([datetime]::UtcNow -lt $stop)
+    throw 'Missing first-run quit confirmation'
 }
 
 $consent = Join-Path $root 'vault/privacy_consent.json'

@@ -14,15 +14,17 @@ const run = (file, args) => execFileSync(file, args, { timeout: 30000, encoding:
 const ps = script => run('pwsh', ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop';" + script]);
 const read = file => fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
 
-function verifyService({ pid, port, enabled }, record, sockets) {
+function verifyService({ pid, port, enabled, preferred = port }, record, sockets) {
   // 只检查投影字段。不要在断言失败时打印完整记录，其中包含会话鉴权信息。
   assert.equal(Boolean(record), enabled, '启动状态文件不符');
   assert.ok(!sockets.some(s => s.port === 18081), '默认网页报告不应监听');
-  const bound = sockets.filter(s => s.port === port);
+  // 覆盖应用允许的 100 个插件端口，不能漏掉停用后遗留的备用端口。
+  const bound = sockets.filter(s => s.port >= preferred && s.port < preferred + 100);
   assert.equal(bound.length, Number(enabled), '服务端口未按配置启停');
   if (enabled) {
     assert.equal(record.pid, pid);
     assert.equal(record.ws_port, port);
+    assert.equal(bound[0].port, port);
     assert.equal(bound[0].address, '127.0.0.1');
   }
 }
@@ -116,10 +118,6 @@ async function exercise(temp) {
       fs.writeFileSync(config, JSON.stringify({ ...read(config), ws_enabled: enabled, ws_port: preferred,
         external_network_enabled: false, report_enabled: false, close_behavior: 'quit' }));
     }
-    if (win && phase === 'fresh') {
-      // 仅预置关闭窗口后退出，其他项目均使用应用默认值。
-      fs.writeFileSync(config, JSON.stringify({ close_behavior: 'quit' }), { flag: 'wx' });
-    }
     const env = { ...process.env, PRIVACY_COCKPIT_DATA_DIR: data,
       PRIVACY_COCKPIT_VAULT_DIR: path.join(root, 'vault') };
     assert.ok(!env.GH_TOKEN && !env.GITHUB_TOKEN);
@@ -128,6 +126,9 @@ async function exercise(temp) {
     const finished = once(child, 'exit');
     const pid = child.pid;
     assert.ok(pid);
+    const nativeUI = (...args) => spawnSync('pwsh', ['-NoProfile', '-STA', '-NonInteractive', '-File',
+      path.join(__dirname, 'first-use-windows.ps1'), '-AppPid', String(pid), '-ProfileRoot', root, ...args],
+      { timeout: 120000, stdio: 'inherit' }).status;
     const alive = () => assert.ok(child.exitCode === null && !child.signalCode, '桌面提前退出');
     try {
       const initial = await until(() => {
@@ -138,10 +139,7 @@ async function exercise(temp) {
       const first = Date.now() - start;
       console.log('WINDOW', phase, first, 'ms, main process RSS', Math.round(initial.rss / 1048576), 'MiB');
       if (win && phase === 'fresh') {
-        const ui = spawnSync('pwsh', ['-NoProfile', '-STA', '-NonInteractive', '-File',
-          path.join(__dirname, 'first-use-windows.ps1'), '-AppPid', String(pid), '-ProfileRoot', root],
-          { timeout: 120000, stdio: 'inherit' });
-        if (ui.status !== 0) failures.push('首次使用');
+        if (nativeUI() !== 0) failures.push('首次使用');
       }
       await delay(5000);
       alive();
@@ -149,12 +147,12 @@ async function exercise(temp) {
       const record = read(status);
       const port = occupied ? record?.ws_port : preferred;
       if (occupied) assert.ok(port > preferred && port < preferred + 100);
-      verifyService({ pid, port, enabled }, record, current.sockets);
+      verifyService({ pid, port, enabled, preferred }, record, current.sockets);
       assert.ok(!fs.existsSync(path.join(data, 'account_usage_attribution.json')), '空库出现用量归因文件');
       console.log('PASS', phase, 'service state, default report off, no attribution file, window count', current.windows);
       // 关闭后跨过后台任务的五分钟启动延迟。只查状态、进程和文件，不把静态设置当作断网证据。
       const checkPreferences = () => {
-        if (win && !failures.length) verifyDisabledPreferences(
+        if (win) verifyDisabledPreferences(
           read(path.join(root, 'vault/privacy_consent.json')), read(path.join(root, 'vault/update_settings.json')));
       };
       checkPreferences();
@@ -165,14 +163,15 @@ async function exercise(temp) {
           alive();
           const next = observe(pid, temp);
           assert.ok(next.windows > 0);
-          verifyService({ pid, port, enabled }, read(status), next.sockets);
+          verifyService({ pid, port, enabled, preferred }, read(status), next.sockets);
           checkPreferences();
           assert.ok(!fs.existsSync(path.join(data, 'account_usage_attribution.json')));
           console.log('PASS idle minute', minute, 'main RSS MiB', Math.round(next.rss / 1048576));
         }
       }
       if (win) {
-        assert.equal(ps('(Get-Process -Id ' + pid + ').CloseMainWindow()'), 'True');
+        if (phase === 'fresh') assert.equal(nativeUI('-Quit'), 0);
+        else assert.equal(ps('(Get-Process -Id ' + pid + ').CloseMainWindow()'), 'True');
       } else run(path.join(temp, 'window-probe'), [String(pid), 'quit']);
       await until(() => child.exitCode !== null || child.signalCode, '正常退出超时', 30);
       assert.equal(child.exitCode, 0);
