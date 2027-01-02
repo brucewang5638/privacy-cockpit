@@ -49,8 +49,8 @@ jobs:
       - name: Verify two unsigned builds before installation
         env:
           GH_TOKEN: ${{ github.token }}
-          PREVIOUS_RUN: ${{ inputs.previous_run || '53240015663' }}
-          CURRENT_RUN: ${{ inputs.current_run || '53261834348' }}
+          PREVIOUS_RUN: ${{ inputs.previous_run || '53261834348' }}
+          CURRENT_RUN: ${{ inputs.current_run || '53275006249' }}
         run: node scripts/release/desktop-install-evidence.cjs
       - name: Exercise installed Windows binaries
         if: runner.os == 'Windows' && runner.environment == 'github-hosted'
