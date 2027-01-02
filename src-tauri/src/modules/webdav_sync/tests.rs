@@ -75,8 +75,22 @@ async fn loopback_rejects_denied_list_and_exercises_remote_backup_lifecycle() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/dav/", listener.local_addr().unwrap());
     let server = tokio::spawn(serve(listener));
-    let denied = connection_from_parts(&url, "test", "example", "denied").unwrap();
-    let conn = connection_from_parts(&url, "test", "example", "daily").unwrap();
+    let denied = connection_from_parts(
+        &url,
+        "test",
+        "example",
+        "denied",
+        config::WebdavRevision::Isolated,
+    )
+    .unwrap();
+    let conn = connection_from_parts(
+        &url,
+        "test",
+        "example",
+        "daily",
+        config::WebdavRevision::Isolated,
+    )
+    .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         assert!(list_remote_backups(&denied).await.is_err());
         assert!(list_remote_backups(&conn).await.unwrap().is_empty());

@@ -998,25 +998,27 @@ pub async fn test_webdav_sync_connection(
     clear_password: Option<bool>,
     remote_dir: String,
 ) -> Result<modules::webdav_sync::WebdavTestResult, String> {
-    let current = config::get_user_config();
+    let (current, revision) = config::webdav_snapshot()?;
     modules::webdav_sync::check_destination(&current, &url)?;
     let next_password =
         resolve_webdav_password_update(&current, &url, &username, password, clear_password)?;
     let connection =
-        modules::webdav_sync::connection_from_parts(&url, &username, &next_password, &remote_dir)?;
-    modules::webdav_sync::test_connection(&connection).await
+        modules::webdav_sync::connection_from_parts(&url, &username, &next_password, &remote_dir, revision)?;
+    let result = modules::webdav_sync::test_connection(&connection).await?;
+    config::check_webdav_revision(revision)?;
+    Ok(result)
 }
 
 #[tauri::command]
 pub async fn upload_auto_backup_to_webdav(
     file_name: String,
 ) -> Result<modules::webdav_sync::WebdavUploadResult, String> {
-    let config = config::get_user_config();
+    let (config, revision) = config::webdav_snapshot()?;
     if !config.webdav_sync_enabled {
         return Err("WebDAV 同步未启用".to_string());
     }
 
-    let connection = modules::webdav_sync::connection_from_config(&config)?;
+    let connection = modules::webdav_sync::connection_from_config(&config, revision)?;
     let safe_name = sanitize_auto_backup_file_name(&file_name)?;
     if !safe_name.ends_with(".json") {
         return Err("WebDAV 同步入口文件必须为 JSON 备份".to_string());
@@ -1050,6 +1052,7 @@ pub async fn upload_auto_backup_to_webdav(
     let remote_dir = connection.remote_dir.clone();
 
     config::patch_user_config(|current| {
+        config::check_webdav_history_target(revision, &config, current)?;
         current.webdav_sync_last_upload_at = Some(uploaded_at.clone());
         current.webdav_sync_last_upload_file_name = Some(archive_name.clone());
         Ok(())
@@ -1066,16 +1069,18 @@ pub async fn upload_auto_backup_to_webdav(
 #[tauri::command]
 pub async fn list_webdav_backup_files(
 ) -> Result<Vec<modules::webdav_sync::WebdavBackupFileEntry>, String> {
-    let config = config::get_user_config();
-    let connection = modules::webdav_sync::connection_from_config(&config)?;
-    modules::webdav_sync::list_remote_backups(&connection).await
+    let (config, revision) = config::webdav_snapshot()?;
+    let connection = modules::webdav_sync::connection_from_config(&config, revision)?;
+    let files = modules::webdav_sync::list_remote_backups(&connection).await?;
+    config::check_webdav_revision(revision)?;
+    Ok(files)
 }
 
 #[tauri::command]
 pub async fn read_webdav_backup_file(file_name: String) -> Result<String, String> {
-    let config = config::get_user_config();
+    let (config, revision) = config::webdav_snapshot()?;
     let safe_name = sanitize_auto_backup_file_name(&file_name)?;
-    let connection = modules::webdav_sync::connection_from_config(&config)?;
+    let connection = modules::webdav_sync::connection_from_config(&config, revision)?;
 
     let downloaded_at = chrono::Utc::now().to_rfc3339();
     let content = if safe_name.ends_with(".zip") {
@@ -1088,6 +1093,7 @@ pub async fn read_webdav_backup_file(file_name: String) -> Result<String, String
     };
 
     config::patch_user_config(move |current| {
+        config::check_webdav_history_target(revision, &config, current)?;
         current.webdav_sync_last_download_at = Some(downloaded_at);
         current.webdav_sync_last_download_file_name = Some(safe_name);
         Ok(())
@@ -1097,9 +1103,9 @@ pub async fn read_webdav_backup_file(file_name: String) -> Result<String, String
 
 #[tauri::command]
 pub async fn delete_webdav_backup_file(file_name: String) -> Result<(), String> {
-    let config = config::get_user_config();
+    let (config, revision) = config::webdav_snapshot()?;
     let safe_name = sanitize_auto_backup_file_name(&file_name)?;
-    let connection = modules::webdav_sync::connection_from_config(&config)?;
+    let connection = modules::webdav_sync::connection_from_config(&config, revision)?;
     modules::webdav_sync::delete_remote_backup(&connection, &safe_name).await
 }
 

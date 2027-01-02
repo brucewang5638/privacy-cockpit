@@ -19,7 +19,7 @@ const { mockIPC, clearMocks } = require('@tauri-apps/api/mocks');
 const binary = fs.realpathSync(process.argv[2]);
 const mode = process.argv[3];
 const exchange = mode === '--send' || mode === '--receive';
-const claude = exchange ? undefined : fs.realpathSync(mode);
+const claude = exchange || mode === '--webdav' ? undefined : fs.realpathSync(mode);
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-delivery-')));
 const [source, target, restored] = ['source', 'target', 'restored'].map(name => path.join(root, name));
 const code = 'claude_manager';
@@ -224,7 +224,6 @@ async function verifyMigration(url) {
     // 只输出脚本本次生成的合成样本，不枚举已有账号目录，不上传临时用户文件。
     fs.writeFileSync('fixture.songsong', pack, { flag: 'wx' });
     console.log('PASS prepared', process.platform, entries.length);
-    return;
   }
   const into = useStore(target);
   const excluded = await into.importOne(code, other);
@@ -259,19 +258,19 @@ async function verifyMigration(url) {
   return { entries, ids };
 }
 
-async function verifySwitch(accounts, url, requests) {
-  const directory = scoped(target).CLAUDE_CONFIG_DIR;
+async function verifySwitch(store, accounts, url, requests) {
+  const directory = scoped(store).CLAUDE_CONFIG_DIR;
   fs.mkdirSync(directory, { recursive: true });
   const settings = path.join(directory, 'settings.json');
   write(settings, { env: { KEEP_ME: 'original' }, language: 'english' });
-  const marker = path.join(target, 'project.txt');
+  const marker = path.join(store, 'project.txt');
   fs.writeFileSync(marker, 'retain project');
-  const env = { ...scoped(target), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  const env = { ...scoped(store), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_MAX_RETRIES: '0' };
   // 只检查登录方式和状态。不要在失败日志输出客户端返回的用户目录或账号信息。
   function checkAuth(expected) {
     const result = spawnSync(claude, ['auth', 'status', '--json'], {
-      cwd: target, env, encoding: 'utf8', windowsHide: true, timeout: 15000,
+      cwd: store, env, encoding: 'utf8', windowsHide: true, timeout: 15000,
     });
     assert.equal(result.status, expected ? 0 : 1);
     const info = JSON.parse(result.stdout);
@@ -281,9 +280,8 @@ async function verifySwitch(accounts, url, requests) {
   }
   checkAuth(false);
   const gatewayId = accounts.get('gateway');
-  const desktopBefore = exported(target, code, gatewayId);
-  async function switchAndCheck(label) {
-    step(target, 'switch-code', { id: accounts.get(label) });
+  const desktopBefore = exported(store, code, gatewayId);
+  async function checkRequest(label) {
     const config = read(settings);
     assert.equal(config.env.KEEP_ME, 'original');
     assert.equal(config.language, 'english');
@@ -297,7 +295,7 @@ async function verifySwitch(accounts, url, requests) {
       const child = execFile(claude, ['--print', '--no-session-persistence', '--tools', '',
         '--strict-mcp-config', '--setting-sources', 'user', '--permission-mode', 'dontAsk',
         '--model', 'claude-sonnet-4-6', 'fixture request ' + label],
-      { cwd: target, env, windowsHide: true, timeout: 50000 }, error => {
+      { cwd: store, env, windowsHide: true, timeout: 50000 }, error => {
         if (error?.killed || error?.code === 'ENOENT') reject(Error('Claude Code 未完成'));
         else resolve();
       });
@@ -305,8 +303,22 @@ async function verifySwitch(accounts, url, requests) {
     });
     assert.ok(requests.length && requests.every(id => id === label), 'Claude Code 请求与目标账号不符');
     assert.equal(fs.readFileSync(marker, 'utf8'), 'retain project');
-    assert.ok(exported(target, code, gatewayId) === desktopBefore, '切换 Code 不应改写 Desktop 网关账号');
+    assert.ok(exported(store, code, gatewayId) === desktopBefore, '切换 Code 不应改写 Desktop 网关账号');
     console.log('PASS Claude Code auth status + API key', label, 'requests', requests.length);
+  }
+  async function switchAndCheck(label) {
+    step(store, 'switch-code', { id: accounts.get(label) });
+    await checkRequest(label);
+  }
+  if (store === restored) {
+    // 从完整备份复原后首次启用 B，失败切换不能清空 B 或悄悄换回 A。
+    await switchAndCheck('B');
+    const before = fs.readFileSync(settings);
+    assert.equal(step(store, 'reject-missing-code'), true);
+    assert.ok(before.equals(fs.readFileSync(settings)), '不存在的账号不应改写登录设置');
+    await checkRequest('B');
+    console.log('PASS Claude Code after full restore, rejected missing account, next request still B');
+    return;
   }
   for (const label of ['A', 'B', 'A']) await switchAndCheck(label);
   // 仅修改隔离目录的合成授权，验证本地密钥丢失后重选同一账号，避免触及系统钥匙串。
@@ -318,10 +330,55 @@ async function verifySwitch(accounts, url, requests) {
   console.log('PASS restored local Code authorization, Desktop gateway account unchanged');
 }
 
+function verifyInterruptedDav(port) {
+  const remote = path.join(root, 'dav', 'pause');
+  fs.mkdirSync(remote);
+  const old = path.join(remote, 'cockpit_auto_backup_full_old.zip');
+  const uploaded = path.join(remote, 'cockpit_auto_backup_full_interrupted.zip');
+  const probe = ['PROPFIND'];
+  const sent = [...probe, 'PUT'];
+  const cleanup = [...sent, 'PROPFIND', 'PROPFIND'];
+  // 暂停第 N 次请求，设置保存之前已发出的请求允许完成，之后不能继续用旧授权。
+  const probes = [
+    ['network', probe], ['sync', probe], ['restart', probe], ['allowlist', probe],
+    ['network', sent], ['directory', sent], ['read-dir', ['GET']],
+    ['retention', cleanup], ['unrelated', [...cleanup, 'DELETE']],
+  ];
+  const failures = [];
+  for (const [index, [change, expected]] of probes.entries()) {
+    const store = path.join(root, 'isolated-sync-' + index);
+    fs.mkdirSync(store);
+    fs.writeFileSync(old, 'synthetic backup');
+    const oldTime = new Date(Date.now() - 30 * 86400000);
+    fs.utimesSync(old, oldTime, oldTime);
+    if (change !== 'read-dir') fs.rmSync(uploaded, { force: true });
+    else assert.ok(fs.existsSync(uploaded));
+    const stop = change !== 'unrelated';
+    fs.writeFileSync(path.join(root, 'pause-at'), String(stop ? expected.length : 1));
+    fs.writeFileSync(path.join(root, 'methods'), '');
+    const result = step(store, 'interrupt-dav', { port, change });
+    const methods = fs.readFileSync(path.join(root, 'methods'), 'ascii').trim().split(/\s+/);
+    const saved = step(store, 'read-config');
+    if (change === 'network') assert.equal(saved.external_network_enabled, false);
+    if (change === 'sync' || change === 'restart') assert.equal(saved.webdav_sync_enabled, change === 'restart');
+    if (change.endsWith('dir') || change === 'directory') assert.equal(saved.webdav_sync_remote_dir, 'different');
+    if (change === 'unrelated') assert.equal(saved.language, 'en');
+    const correct = methods.join() === expected.join() && result.stopped === stop && result.local &&
+      fs.existsSync(old) === stop && fs.existsSync(uploaded) === (expected.includes('PUT') || change === 'read-dir') &&
+      Boolean(saved.webdav_sync_last_upload_at) === !stop && !saved.webdav_sync_last_download_at;
+    if (!correct) failures.push(change + '/' + expected.length);
+    console.log(correct ? 'PASS' : 'FAIL', 'WebDAV', change, 'after', stop ? expected.length : 1,
+      methods.join(','), 'upload history', Boolean(saved.webdav_sync_last_upload_at),
+      'download history', Boolean(saved.webdav_sync_last_download_at), 'old backup retained', fs.existsSync(old));
+  }
+  assert.deepEqual(failures, [], '设置变化后 WebDAV 仍有后续请求、历史错写或文件状态不符 ' + failures.join(','));
+}
+
 async function verifyDav(port, entries) {
   const codexIds = entries.filter(entry => entry.platformId === 'codex').map(entry => entry.id);
   step(target, 'seed-config', { config: {
     language: 'en', auto_backup_enabled: true, codex_auto_switch_selected_account_ids: codexIds,
+    auto_backup_retention_days: process.platform === 'win32' ? 17 : 23,
     backup_directory: 'local-only', webdav_sync_password: 'never-export',
     webdav_sync_username: 'fixture-owner', webdav_sync_url: 'https://example.invalid/private-dav',
     webdav_sync_remote_dir: '/fixture-only', webdav_sync_last_upload_file_name: 'private-file.zip',
@@ -330,7 +387,7 @@ async function verifyDav(port, entries) {
   // 和设置页共用完整导出入口，快照以外的本地字段不能进入归档。
   useAccountPrivacyStore.setState({ profiles: Object.fromEntries(entries.map(({ platformId, id, policy: saved }) =>
     [platformId + ':' + id, { platformId, accountId: id, ...saved }])) });
-  const ambient = { enabled: true, active: 'workbench' };
+  const ambient = { enabled: true, active: 'workbench', fixtureOrigin: process.platform };
   window.localStorage.setItem('songsong.ambient.v1', JSON.stringify(ambient));
   const { json: text, accountCount, platformCount } = await exportFullEnvironmentBackup();
   assert.equal(accountCount, entries.length);
@@ -346,46 +403,25 @@ async function verifyDav(port, entries) {
   step(source, 'upload', { port, text });
   const downloaded = step(restored, 'read', { port });
   assert.ok(downloaded === text);
-  assert.equal(inspectFullEnvironmentBackup(downloaded).accountCount, entries.length);
-  const destination = {
-    backup_directory: 'target-backup', webdav_sync_enabled: true,
-    webdav_sync_url: 'https://example.invalid/target', webdav_sync_username: 'target-user',
-    webdav_sync_password: 'target-synthetic-only', webdav_sync_remote_dir: 'target-folder',
-    webdav_sync_retention_days: 14, webdav_sync_last_upload_at: '2026-04-01T00:00:00Z',
-    webdav_sync_last_upload_file_name: 'old-upload.zip', webdav_sync_last_download_at: '2026-04-02T00:00:00Z',
-    webdav_sync_last_download_file_name: 'old-download.zip',
-  };
-  step(restored, 'seed-config', { config: { language: 'zh', auto_backup_enabled: false, ...destination } });
-  const into = useStore(restored);
-  assert.equal(window.localStorage.getItem('songsong.ambient.v1'), null);
-  const report = await importFullEnvironmentBackup(downloaded);
-  assert.deepEqual(JSON.parse(window.localStorage.getItem('songsong.ambient.v1')), ambient);
-  assert.equal(report.importedAccountCount, entries.length);
-  assert.deepEqual(report.warnings, []);
-  assert.ok(report.restoredPrivacyExtras && report.restoredConfig);
-  const user = step(restored, 'read-config');
-  assert.equal(user.language, 'en');
-  assert.equal(user.auto_backup_enabled, true);
-  for (const [key, value] of Object.entries(destination)) {
-    assert.ok(user[key] === value, '接收端备份配置被覆盖 ' + key);
-  }
-  console.log('PASS fresh process reloaded restored settings and retained destination fields', Object.keys(destination).length);
-  assert.deepEqual(into.applied.paths, { codex_app_path: '' });
-  assert.equal(window.localStorage.getItem('app-language'), JSON.parse(text).privacy_cockpit_extras.language);
-  assert.deepEqual(user.codex_auto_switch_selected_account_ids, [entries.find(entry => entry.platformId === 'codex').id]);
-  assert.equal(into.applied.save_group_settings.groupNames.g, '自定义');
-  assert.equal(into.applied.wakeup_sync_state.enabled, false);
-  assert.equal(into.applied.codex_wakeup_save_state.enabled, false);
-  assert.equal(into.ui.values['agtools.codex_show_code_review_quota'], '1');
-  console.log('PASS full configuration, account references, preferences, schedules and group settings');
-  for (const entry of entries) {
-    verifyFields(JSON.parse(entry.raw)[0], JSON.parse(exported(restored, entry.platformId, entry.id))[0]);
-    assert.deepEqual(into.settingsFor(entry), policy);
-    assert.deepEqual(await groupsFor(entry.platformId, entry.id), ['组 ' + entry.label]);
-  }
-  clearMocks();
-  // 模拟远端同长度损坏，原文仍然是合法 JSON，错误必须在恢复前被发现。
   const file = path.join(root, 'dav', 'roundtrip', '工作台 备份', 'cockpit_manual_backup_full_roundtrip.zip');
+  if (mode === '--send') {
+    // 仅复制本轮合成账号经 WebDAV 上传的 ZIP，不读取本机备份目录。
+    fs.copyFileSync(file, 'fixture-full.zip', fs.constants.COPYFILE_EXCL);
+    console.log('PASS exported synthetic full backup ZIP', process.platform);
+  }
+  await restoreSnapshot(restored, downloaded, entries, process.platform);
+  if (mode === '--receive') {
+    const peer = process.platform === 'win32' ? 'darwin' : 'win32';
+    const foreign = path.join(root, 'foreign');
+    fs.mkdirSync(foreign);
+    // 替换回环服务中的样本文件，用新用户目录重新下载并恢复，不能沿用刚才的接收端配置。
+    fs.copyFileSync('incoming/fixture-full.zip', file);
+    const snapshot = step(foreign, 'read', { port });
+    assert.ok(snapshot !== downloaded);
+    await restoreSnapshot(foreign, snapshot, entries, peer);
+    console.log('PASS full backup ZIP', peer, '->', process.platform, 'restored via WebDAV');
+  }
+  // 模拟远端同长度损坏，原文仍然是合法 JSON，错误必须在恢复前被发现。
   const bytes = fs.readFileSync(file);
   const at = bytes.indexOf('Fixture A');
   assert.ok(at > 0);
@@ -395,6 +431,49 @@ async function verifyDav(port, entries) {
   step(source, 'cleanup', { port });
   assert.ok(!fs.existsSync(file));
   console.log('PASS WebDAV auth, Unicode path, upload, list, read, restore, damaged payload rejected, delete');
+}
+
+async function restoreSnapshot(store, downloaded, entries, origin) {
+  assert.equal(inspectFullEnvironmentBackup(downloaded).accountCount, entries.length);
+  const ambient = { enabled: true, active: 'workbench', fixtureOrigin: origin };
+  const destination = {
+    backup_directory: 'target-backup', webdav_sync_enabled: true,
+    webdav_sync_url: 'https://example.invalid/target', webdav_sync_username: 'target-user',
+    webdav_sync_password: 'target-synthetic-only', webdav_sync_remote_dir: 'target-folder',
+    webdav_sync_retention_days: 14, webdav_sync_last_upload_at: '2026-04-01T00:00:00Z',
+    webdav_sync_last_upload_file_name: 'old-upload.zip', webdav_sync_last_download_at: '2026-04-02T00:00:00Z',
+    webdav_sync_last_download_file_name: 'old-download.zip',
+  };
+  step(store, 'seed-config', { config: { language: 'zh', auto_backup_enabled: false, ...destination } });
+  const into = useStore(store);
+  assert.equal(window.localStorage.getItem('songsong.ambient.v1'), null);
+  const report = await importFullEnvironmentBackup(downloaded);
+  assert.deepEqual(JSON.parse(window.localStorage.getItem('songsong.ambient.v1')), ambient);
+  assert.equal(report.importedAccountCount, entries.length);
+  assert.deepEqual(report.warnings, []);
+  assert.ok(report.restoredPrivacyExtras && report.restoredConfig);
+  const user = step(store, 'read-config');
+  assert.equal(user.language, 'en');
+  assert.equal(user.auto_backup_enabled, true);
+  assert.equal(user.auto_backup_retention_days, origin === 'win32' ? 17 : 23);
+  for (const [key, value] of Object.entries(destination)) {
+    assert.ok(user[key] === value, '接收端备份配置被覆盖 ' + key);
+  }
+  console.log('PASS fresh process reloaded restored settings and retained destination fields', Object.keys(destination).length);
+  assert.deepEqual(into.applied.paths, { codex_app_path: '' });
+  assert.equal(window.localStorage.getItem('app-language'), JSON.parse(downloaded).privacy_cockpit_extras.language);
+  assert.deepEqual(user.codex_auto_switch_selected_account_ids, [entries.find(entry => entry.platformId === 'codex').id]);
+  assert.equal(into.applied.save_group_settings.groupNames.g, '自定义');
+  assert.equal(into.applied.wakeup_sync_state.enabled, false);
+  assert.equal(into.applied.codex_wakeup_save_state.enabled, false);
+  assert.equal(into.ui.values['agtools.codex_show_code_review_quota'], '1');
+  console.log('PASS full configuration, account references, preferences, schedules and group settings');
+  for (const entry of entries) {
+    verifyFields(JSON.parse(entry.raw)[0], JSON.parse(exported(store, entry.platformId, entry.id))[0]);
+    assert.deepEqual(into.settingsFor(entry), policy);
+    assert.deepEqual(await groupsFor(entry.platformId, entry.id), ['组 ' + entry.label]);
+  }
+  clearMocks();
 }
 
 async function receive() {
@@ -419,11 +498,6 @@ async function receive() {
 async function main() {
   fs.writeFileSync(path.join(root, 'fixture-only'), '');
   for (const store of [source, target, restored]) fs.mkdirSync(store);
-  if (mode === '--send') {
-    try { await verifyMigration('http://127.0.0.1:1'); }
-    finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
-    return;
-  }
   const requests = [];
   const receiver = http.createServer((req, res) => {
     if (req.method === 'POST' && req.url.split('?')[0] === '/v1/messages') {
@@ -440,6 +514,13 @@ async function main() {
   const exited = once(server, 'close');
   try {
     const port = await startDav(server);
+    if (mode === '--send') {
+      const { entries } = await verifyMigration('http://127.0.0.1:1');
+      await verifyDav(port, entries);
+      return;
+    }
+    verifyInterruptedDav(port);
+    if (mode === '--webdav') return;
     if (mode === '--receive') {
       await verifyDav(port, await receive());
       return;
@@ -448,8 +529,9 @@ async function main() {
     await once(receiver, 'listening');
     const url = 'http://127.0.0.1:' + receiver.address().port;
     const { entries, ids } = await verifyMigration(url);
-    await verifySwitch(ids, url, requests);
+    await verifySwitch(target, ids, url, requests);
     await verifyDav(port, entries);
+    await verifySwitch(restored, ids, url, requests);
   } finally {
     receiver.close();
     server.kill();

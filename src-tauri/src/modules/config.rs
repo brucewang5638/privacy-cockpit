@@ -1751,6 +1751,8 @@ struct RuntimeState {
     actual_port: Option<u16>,
     /// 用户配置
     user_config: UserConfig,
+    // 只为影响 WebDAV 请求的设置递增，停用后立刻重开也不能恢复旧批次。
+    webdav_revision: u64,
 }
 
 /// 全局运行时状态
@@ -1765,6 +1767,7 @@ fn get_runtime_state() -> &'static RwLock<RuntimeState> {
         RwLock::new(RuntimeState {
             actual_port: None,
             user_config: initial_config,
+            webdav_revision: 0,
         })
     })
 }
@@ -2892,7 +2895,13 @@ where
     // Keep the writer transaction and cross-process file lock through commit,
     // while only holding the cache write lock for the in-memory assignment.
     persist(&next_config)?;
-    state.write().map_err(|_| "用户配置状态锁已损坏".to_string())?.user_config = next_config.clone();
+    {
+        let mut current = state.write().map_err(|_| "用户配置状态锁已损坏".to_string())?;
+        if !same_webdav_settings(&current.user_config, &next_config) {
+            current.webdav_revision = current.webdav_revision.wrapping_add(1);
+        }
+        current.user_config = next_config.clone();
+    }
     commit(&next_config);
 
     Ok(next_config)
@@ -2934,6 +2943,57 @@ pub(crate) fn persist_codex_native_predictions_default() {
             "[Config] 保存 Codex 下一步预测默认值失败，下次启动将重试: {error}"
         ));
     }
+}
+
+// 排除最近收发时间和无关偏好，否则一次成功上传会中断其他有效读取。
+fn same_webdav_settings(a: &UserConfig, b: &UserConfig) -> bool {
+    a.external_network_enabled == b.external_network_enabled
+        && a.webdav_allowed_domains == b.webdav_allowed_domains
+        && a.webdav_sync_enabled == b.webdav_sync_enabled
+        && a.webdav_sync_url == b.webdav_sync_url
+        && a.webdav_sync_username == b.webdav_sync_username
+        && a.webdav_sync_password == b.webdav_sync_password
+        && a.webdav_sync_remote_dir == b.webdav_sync_remote_dir
+        && a.webdav_sync_retention_days == b.webdav_sync_retention_days
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WebdavRevision {
+    Saved(u64),
+    // 仅供直接验证协议的隔离测试使用，不读取本机配置。
+    #[cfg(test)]
+    Isolated,
+}
+
+pub(crate) fn webdav_snapshot() -> Result<(UserConfig, WebdavRevision), String> {
+    let state = get_runtime_state().read().map_err(|_| "无法读取 WebDAV 设置")?;
+    Ok((state.user_config.clone(), WebdavRevision::Saved(state.webdav_revision)))
+}
+
+/// 请求发出后可能已经生效，只能停止后续请求。写入历史时还要核对事务读到的最新磁盘配置。
+pub(crate) fn check_webdav_revision(revision: WebdavRevision) -> Result<(), String> {
+    let revision = match revision {
+        WebdavRevision::Saved(id) => id,
+        #[cfg(test)]
+        WebdavRevision::Isolated => return Ok(()),
+    };
+    let state = get_runtime_state().read().map_err(|_| "无法读取 WebDAV 设置")?;
+    if state.webdav_revision != revision {
+        return Err("WebDAV 设置已变化，已停止后续操作。已发送的请求可能完成，请核对原目录。".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn check_webdav_history_target(
+    revision: WebdavRevision,
+    original: &UserConfig,
+    latest: &UserConfig,
+) -> Result<(), String> {
+    check_webdav_revision(revision)?;
+    if !same_webdav_settings(original, latest) {
+        return Err("WebDAV 设置已变化，未更新当前目录的收发记录，请核对原目录。".into());
+    }
+    Ok(())
 }
 
 /// 获取用户配置（从内存）

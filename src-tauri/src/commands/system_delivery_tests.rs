@@ -130,6 +130,14 @@ async fn isolated_transfer_step() {
             crate::commands::data_transfer::apply_isolated_backup_config(incoming).unwrap();
             Value::Null
         }
+        "reject-missing-code" => {
+            let missing = "absent-test-account";
+            assert!(claude_account::load_account(missing).is_none());
+            json!(
+                claude_account::inject_to_claude_config(missing, Some(&store.join("code")))
+                    .is_err()
+            )
+        }
         "switch-code" => {
             let row = claude_account::load_account(id).unwrap();
             assert!(row
@@ -139,6 +147,74 @@ async fn isolated_transfer_step() {
                 .starts_with("sk-ant-test-only-"));
             claude_account::inject_to_claude_config(id, Some(&store.join("code"))).unwrap();
             Value::Null
+        }
+        "interrupt-dav" => {
+            let port = u16::try_from(request["port"].as_u64().unwrap()).unwrap();
+            let file = "cockpit_auto_backup_full_interrupted.json";
+            let url = format!("http://127.0.0.1:{port}/");
+            super::save_webdav_sync_settings(
+                true,
+                url,
+                "fixture".into(),
+                Some("test-only".into()),
+                None,
+                "pause".into(),
+                7,
+            )
+            .unwrap();
+            assert!(super::get_auto_backup_dir_path()
+                .unwrap()
+                .starts_with(&store));
+            super::write_managed_backup_file(file.into(), "{}".into()).unwrap();
+
+            // 服务端收到请求后暂不回复，在同一个应用进程保存设置，避免依赖固定延时。
+            let gate = root.join("waiting");
+            let change = request["change"].as_str().unwrap();
+            let operation = async {
+                if change == "read-dir" {
+                    super::read_webdav_backup_file(file.replace(".json", ".zip"))
+                        .await
+                        .map(|_| ())
+                } else {
+                    super::upload_auto_backup_to_webdav(file.into())
+                        .await
+                        .map(|_| ())
+                }
+            };
+            tokio::pin!(operation);
+            tokio::select! {
+                _ = &mut operation => panic!("未到达预期 WebDAV 请求"),
+                _ = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    while !gate.exists() {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                }) => assert!(gate.exists()),
+            }
+            config::patch_user_config(|current| {
+                match change {
+                    "network" => current.external_network_enabled = false,
+                    "sync" | "restart" => current.webdav_sync_enabled = false,
+                    "retention" => current.webdav_sync_retention_days = 365,
+                    "unrelated" => current.language = "en".into(),
+                    "allowlist" => current.webdav_allowed_domains = "example.invalid".into(),
+                    "directory" | "read-dir" => current.webdav_sync_remote_dir = "different".into(),
+                    _ => panic!("未知测试变更"),
+                }
+                Ok(())
+            })
+            .unwrap();
+            if change == "restart" {
+                config::patch_user_config(|current| {
+                    current.webdav_sync_enabled = true;
+                    Ok(())
+                })
+                .unwrap();
+            }
+            if change == "network" {
+                assert!(!config::get_user_config().external_network_enabled);
+            }
+            fs::remove_file(gate).unwrap();
+            json!({ "stopped": operation.await.is_err(), "local": super::read_auto_backup_file(file.into()).unwrap() == "{}" })
         }
         operation @ ("upload" | "read" | "reject" | "cleanup" | "denied") => {
             let port = u16::try_from(request["port"].as_u64().unwrap()).unwrap();
@@ -152,6 +228,7 @@ async fn isolated_transfer_step() {
                 "fixture",
                 password,
                 "roundtrip/工作台 备份",
+                config::WebdavRevision::Isolated,
             )
             .unwrap();
             let client = webdav_sync::WebdavSyncClient::new(&settings).unwrap();

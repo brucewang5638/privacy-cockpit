@@ -3,10 +3,11 @@ use reqwest_dav::types::list_cmd::ListEntity;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::modules::config::UserConfig;
+use crate::modules::config::{self, UserConfig};
 
 #[derive(Debug, Clone)]
 pub struct WebdavConnectionSettings {
+    revision: config::WebdavRevision,
     pub base_url: String,
     pub username: String,
     pub password: String,
@@ -36,12 +37,14 @@ pub struct WebdavUploadResult {
 }
 
 pub struct WebdavSyncClient {
-    pub client: reqwest_dav::Client,
+    client: reqwest_dav::Client,
+    revision: config::WebdavRevision,
     pub remote_dir: String,
 }
 
 impl WebdavSyncClient {
     pub fn new(settings: &WebdavConnectionSettings) -> Result<Self, String> {
+        let revision = settings.revision;
         let auth = reqwest_dav::Auth::Basic(settings.username.clone(), settings.password.clone());
         // DAV 使用工作区已有的 reqwest 0.13。限制单次请求时间，禁止重定向至未选定的服务器。
         let builder = reqwest_updater_socks::Client::builder();
@@ -55,17 +58,20 @@ impl WebdavSyncClient {
             .connect_timeout(std::time::Duration::from_secs(12))
             .timeout(std::time::Duration::from_secs(120))
             // 兼容同源目录补斜杠的重定向，不能将备份转发到其他来源。
-            .redirect(reqwest_updater_socks::redirect::Policy::custom(|attempt| {
-                let same_origin = attempt
-                    .previous()
-                    .first()
-                    .is_some_and(|original| original.origin() == attempt.url().origin());
-                if same_origin && attempt.previous().len() < 10 {
-                    attempt.follow()
-                } else {
-                    attempt.stop()
-                }
-            }))
+            .redirect(reqwest_updater_socks::redirect::Policy::custom(
+                move |attempt| {
+                    let same_origin = attempt
+                        .previous()
+                        .first()
+                        .is_some_and(|original| original.origin() == attempt.url().origin());
+                    let current = config::check_webdav_revision(revision).is_ok();
+                    if current && same_origin && attempt.previous().len() < 10 {
+                        attempt.follow()
+                    } else {
+                        attempt.stop()
+                    }
+                },
+            ))
             .build()
             .map_err(|_| "无法初始化 WebDAV 网络连接".to_string())?;
         let client = reqwest_dav::ClientBuilder::new()
@@ -77,13 +83,24 @@ impl WebdavSyncClient {
 
         Ok(Self {
             client,
+            revision,
             remote_dir: settings.remote_dir.clone(),
         })
     }
 
+    // 每次发请求前重新确认，包括多级建目录、查询后上传和清理循环中的逐个删除。
+    fn current_client(&self) -> Result<&reqwest_dav::Client, String> {
+        config::check_webdav_revision(self.revision)?;
+        Ok(&self.client)
+    }
+
     async fn check_dir_exists(&self, path: &str) -> Result<bool, String> {
         // 只有明确的 404 才说明目录不存在。认证或网络失败不能被误报成空列表或触发建目录。
-        match self.client.list(path, reqwest_dav::Depth::Number(0)).await {
+        match self
+            .current_client()?
+            .list(path, reqwest_dav::Depth::Number(0))
+            .await
+        {
             Ok(_) => Ok(true),
             Err(reqwest_dav::Error::Decode(reqwest_dav::DecodeError::StatusMismatched(err)))
                 if err.response_code == 404 =>
@@ -107,7 +124,7 @@ impl WebdavSyncClient {
             if self.check_dir_exists(&current_dir).await? {
                 continue;
             }
-            if let Err(err) = self.client.mkcol(&current_dir).await {
+            if let Err(err) = self.current_client()?.mkcol(&current_dir).await {
                 match &err {
                     reqwest_dav::Error::Decode(reqwest_dav::DecodeError::StatusMismatched(
                         status_err,
@@ -132,7 +149,7 @@ impl WebdavSyncClient {
         }
 
         let entities = self
-            .client
+            .current_client()?
             .list(&self.remote_dir, reqwest_dav::Depth::Number(1))
             .await
             .map_err(|err| format!("读取 WebDAV 备份列表失败: {:?}", err))?;
@@ -189,7 +206,7 @@ impl WebdavSyncClient {
         let path = format!("{}/{}", self.remote_dir, file_name);
         let size_bytes = bytes.len() as u64;
 
-        self.client
+        self.current_client()?
             .put(&path, bytes)
             .await
             .map_err(|err| format!("上传 WebDAV 备份失败: {:?}", err))?;
@@ -208,7 +225,7 @@ impl WebdavSyncClient {
         }
         let path = format!("{}/{}", self.remote_dir, file_name);
         let response = self
-            .client
+            .current_client()?
             .get(&path)
             .await
             .map_err(|err| format!("读取 WebDAV 备份失败: {:?}", err))?;
@@ -225,7 +242,7 @@ impl WebdavSyncClient {
         }
         let path = format!("{}/{}", self.remote_dir, file_name);
         let response = self
-            .client
+            .current_client()?
             .get(&path)
             .await
             .map_err(|err| format!("读取 WebDAV 备份失败: {:?}", err))?;
@@ -243,7 +260,7 @@ impl WebdavSyncClient {
         }
         let path = format!("{}/{}", self.remote_dir, file_name);
 
-        if let Err(err) = self.client.delete(&path).await {
+        if let Err(err) = self.current_client()?.delete(&path).await {
             match &err {
                 reqwest_dav::Error::Decode(reqwest_dav::DecodeError::StatusMismatched(
                     status_err,
@@ -267,7 +284,7 @@ impl WebdavSyncClient {
         }
 
         let entities = self
-            .client
+            .current_client()?
             .list(&self.remote_dir, reqwest_dav::Depth::Number(1))
             .await
             .map_err(|err| format!("读取 WebDAV 备份列表失败: {:?}", err))?;
@@ -298,7 +315,7 @@ impl WebdavSyncClient {
                     }
 
                     let path = format!("{}/{}", self.remote_dir, file_name);
-                    if let Err(err) = self.client.delete(&path).await {
+                    if let Err(err) = self.current_client()?.delete(&path).await {
                         match &err {
                             reqwest_dav::Error::Decode(
                                 reqwest_dav::DecodeError::StatusMismatched(status_err),
@@ -395,21 +412,26 @@ pub(crate) fn check_destination(config: &UserConfig, url: &str) -> Result<(), St
     )
 }
 
-pub fn connection_from_config(config: &UserConfig) -> Result<WebdavConnectionSettings, String> {
+pub(crate) fn connection_from_config(
+    config: &UserConfig,
+    revision: config::WebdavRevision,
+) -> Result<WebdavConnectionSettings, String> {
     check_destination(config, &config.webdav_sync_url)?;
     connection_from_parts(
         &config.webdav_sync_url,
         &config.webdav_sync_username,
         &config.webdav_sync_password,
         &config.webdav_sync_remote_dir,
+        revision,
     )
 }
 
-pub fn connection_from_parts(
+pub(crate) fn connection_from_parts(
     base_url: &str,
     username: &str,
     password: &str,
     remote_dir: &str,
+    revision: config::WebdavRevision,
 ) -> Result<WebdavConnectionSettings, String> {
     let normalized_base_url = normalize_base_url(base_url)?;
     let normalized_remote_dir = normalize_remote_dir(remote_dir)?;
@@ -422,6 +444,7 @@ pub fn connection_from_parts(
     }
 
     Ok(WebdavConnectionSettings {
+        revision,
         base_url: normalized_base_url,
         username: normalized_username,
         password: password.to_string(),
@@ -434,7 +457,7 @@ pub async fn test_connection(
     let client = WebdavSyncClient::new(settings)?;
     client.ensure_remote_dir().await?;
     let _ = client
-        .client
+        .current_client()?
         .list(&settings.remote_dir, reqwest_dav::Depth::Number(1))
         .await
         .map_err(|err| format!("连接测试失败: {:?}", err))?;
