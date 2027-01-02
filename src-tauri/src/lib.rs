@@ -2239,6 +2239,7 @@ pub fn run() {
             }
             RunEvent::Exit => {
                 let first_shutdown = modules::app_lifecycle::begin_shutdown();
+                modules::websocket::clear_discovery_on_exit();
                 if first_shutdown {
                     commands::codex_instance::restore_mixed_model_profiles_for_app_exit();
                 }

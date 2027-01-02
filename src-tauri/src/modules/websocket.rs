@@ -535,6 +535,18 @@ fn prepare_ws_startup(
     true
 }
 
+/// 在事件循环最终退出时同步执行；托盘隐藏和关闭确认期间仍需保留插件发现记录。
+pub(crate) fn clear_discovery_on_exit() {
+    let Some(port) = super::config::get_actual_port() else {
+        return;
+    };
+    if let Err(error) = super::config::get_server_status_path()
+        .and_then(|path| super::config::clear_owned_server_status(&path, port, ws_auth_token()))
+    {
+        super::logger::log_warn(&format!("[WS] 退出时清理服务状态失败: {error}"));
+    }
+}
+
 /// 启动 WebSocket 服务（支持动态端口尝试）
 pub async fn start_server() {
     if !prepare_ws_startup(

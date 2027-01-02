@@ -3001,6 +3001,12 @@ pub fn save_server_status(status: &ServerStatus) -> Result<(), String> {
         fs::create_dir_all(&data_dir).map_err(|e| format!("创建配置目录失败: {}", e))?;
     }
 
+    // 应用退出与后台绑定端口可能同时发生。锁内重新检查，防止退出清理后又写回失效会话。
+    let _guard = acquire_config_file_lock(&status_path.with_extension("lock"))?;
+    if super::app_lifecycle::is_shutdown_started() {
+        return Ok(());
+    }
+
     // 写入状态文件
     let json =
         serde_json::to_string_pretty(status).map_err(|e| format!("序列化状态失败: {}", e))?;
@@ -3045,6 +3051,26 @@ pub fn init_server_status(actual_port: u16, auth_token: String) -> Result<(), St
     Ok(())
 }
 
+/// 退出时只撤销本轮发布的记录。新进程已经接管、文件不完整或无法确认归属时保留原文件。
+pub(super) fn clear_owned_server_status(path: &Path, port: u16, token: &str) -> Result<(), String> {
+    let _guard = acquire_config_file_lock(&path.with_extension("lock"))?;
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("读取服务状态失败: {error}")),
+    };
+    if let Ok(status) = serde_json::from_slice::<ServerStatus>(&bytes) {
+        if status.pid == std::process::id()
+            && status.ws_port == port
+            && !token.is_empty()
+            && status.auth_token == token
+        {
+            clear_server_status_file(path)?;
+        }
+    }
+    Ok(())
+}
+
 /// 清理服务状态（WebSocket 服务禁用或停止时调用）
 pub fn clear_server_status() -> Result<(), String> {
     if let Ok(mut state) = get_runtime_state().write() {
@@ -3052,6 +3078,7 @@ pub fn clear_server_status() -> Result<(), String> {
     }
 
     let status_path = get_server_status_path()?;
+    let _guard = acquire_config_file_lock(&status_path.with_extension("lock"))?;
     clear_server_status_file(&status_path)
 }
 
@@ -3065,7 +3092,34 @@ fn clear_server_status_file(status_path: &std::path::Path) -> Result<(), String>
 
 #[cfg(test)]
 mod server_status_tests {
-    use super::clear_server_status_file;
+    use super::{clear_owned_server_status, clear_server_status_file};
+
+    #[test]
+    fn exit_clears_only_this_process_and_session_even_after_a_successor_takes_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.json");
+        let pid = std::process::id();
+        let record = |owner: u32, port: u16, token: &str| {
+            serde_json::json!({
+                "pid": owner, "ws_port": port, "auth_token": token, "version": "test", "started_at": 1
+            }).to_string()
+        };
+        for other in [
+            record(pid.wrapping_add(1), 19528, "fixture"),
+            record(pid, 19529, "fixture"),
+            record(pid, 19528, "successor"),
+            record(pid, 19528, ""),
+            "{".to_string(),
+        ] {
+            std::fs::write(&path, &other).unwrap();
+            clear_owned_server_status(&path, 19528, "fixture").unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), other);
+        }
+        std::fs::write(&path, record(pid, 19528, "fixture")).unwrap();
+        clear_owned_server_status(&path, 19528, "fixture").unwrap();
+        assert!(!path.exists());
+        clear_owned_server_status(&path, 19528, "fixture").unwrap();
+    }
 
     #[test]
     fn clear_server_status_file_removes_stale_file_and_ignores_missing() {
