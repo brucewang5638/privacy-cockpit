@@ -38,3 +38,20 @@ test('关闭后重启必须读到明确的统计撤销和更新停用，缺文�
     assert.throws(() => verifyDisabledPreferences(consent, state));
   }
 });
+
+test('定时备份须有本地新归档，停用后无请求，启用后只有一次与本地一致的上传', () => {
+  const { verifyScheduledBackup } = require('./scheduled-backup-probe.cjs');
+  const bytes = Buffer.from('synthetic');
+  const name = 'cockpit_auto_backup_config_20270102_030000.zip';
+  const at = '2027-01-02T03:00:00Z';
+  const disabled = { enabled: false, name, bytes, lastBackup: at, methods: [] };
+  const enabled = { ...disabled, enabled: true, methods: ['PROPFIND', 'PUT'], remote: bytes, lastUpload: at, uploaded: name };
+  verifyScheduledBackup(disabled);
+  verifyScheduledBackup(enabled);
+  for (const invalid of [
+    { ...disabled, name: null }, { ...disabled, lastBackup: null }, { ...disabled, bytes: Buffer.alloc(0) },
+    { ...disabled, methods: ['PROPFIND'] }, { ...disabled, lastUpload: at }, { ...disabled, remote: bytes },
+    { ...enabled, methods: ['PUT', 'PUT'] }, { ...enabled, uploaded: 'old.zip' },
+    { ...enabled, remote: Buffer.from('different') }, { ...enabled, lastUpload: null },
+  ]) assert.throws(() => verifyScheduledBackup(invalid));
+});

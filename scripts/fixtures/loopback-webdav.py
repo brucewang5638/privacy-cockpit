@@ -18,6 +18,9 @@ app = WsgiDAVApp({
 
 # 在指定请求抵达后等待隔离客户端保存新设置。只记录方法名，不记录请求正文和凭据。
 def observed(environ, start_response):
+    if (root / "scheduled-methods").is_file():
+        with (root / "scheduled-methods").open("a", encoding="ascii") as log:
+            log.write(environ["REQUEST_METHOD"] + "\n")
     if environ["PATH_INFO"].startswith("/pause"):
         with (root / "methods").open("a", encoding="ascii") as log:
             log.write(environ["REQUEST_METHOD"] + "\n")

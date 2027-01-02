@@ -9,6 +9,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { download, requireHosted } = require('./desktop-install-evidence.cjs');
 const { createDmgMounts } = require('./dmg-mounts.cjs');
 
+const { withScheduledBackupProbe } = require('./scheduled-backup-probe.cjs');
 const win = process.platform === 'win32';
 const run = (file, args) => execFileSync(file, args, { timeout: 30000, encoding: 'utf8' }).trim();
 const ps = script => run('pwsh', ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop';" + script]);
@@ -98,7 +99,7 @@ async function reserve() {
   return server;
 }
 
-async function exercise(temp) {
+async function exercise(temp, dav) {
   const root = fs.realpathSync(process.env.STARTUP_ROOT);
   assert.equal(path.dirname(root), temp);
   assert.match(path.basename(root), /^ordinary-[\w-]+$/);
@@ -116,7 +117,7 @@ async function exercise(temp) {
     const preferred = occupied?.address().port ?? 19528;
     if (phase !== 'fresh') {
       fs.writeFileSync(config, JSON.stringify({ ...read(config), ws_enabled: enabled, ws_port: preferred,
-        external_network_enabled: false, report_enabled: false, close_behavior: 'quit' }));
+        ...dav.settings(phase === 'occupied'), report_enabled: false, close_behavior: 'quit' }));
     }
     const env = { ...process.env, PRIVACY_COCKPIT_DATA_DIR: data,
       PRIVACY_COCKPIT_VAULT_DIR: path.join(root, 'vault') };
@@ -169,12 +170,20 @@ async function exercise(temp) {
           console.log('PASS idle minute', minute, 'main RSS MiB', Math.round(next.rss / 1048576));
         }
       }
+      if (phase === 'occupied') {
+        // 再次启动后启用回环 WebDAV，等待正式的五分钟调度器，不直接调用上传接口。
+        await until(() => {
+          alive();
+          return read(config)?.webdav_sync_last_upload_at;
+        }, '启用外联后未发现定时上传记录', 420);
+      }
       if (win) {
         if (phase === 'fresh') assert.equal(nativeUI('-Quit'), 0);
         else assert.equal(ps('(Get-Process -Id ' + pid + ').CloseMainWindow()'), 'True');
       } else run(path.join(temp, 'window-probe'), [String(pid), 'quit']);
       await until(() => child.exitCode !== null || child.signalCode, '正常退出超时', 30);
       assert.equal(child.exitCode, 0);
+      if (phase !== 'fresh') dav.verify(phase === 'occupied', read(config));
       checkPreferences();
       console.log('EXIT status retained', fs.existsSync(status));
       if (fs.existsSync(status)) stale.push(phase);
@@ -201,7 +210,7 @@ if (require.main === module) {
   if (process.argv[2] === 'prepare') prepare(temp);
   else {
     assert.equal(process.argv[2], 'exercise');
-    exercise(temp).catch(error => { console.error(error.message.split('\n')[0], error.stack.split('\n')[1]); process.exit(1); });
+    withScheduledBackupProbe(temp, dav => exercise(temp, dav)).catch(error => { console.error(error.message.split('\n')[0], error.stack.split('\n')[1]); process.exit(1); });
   }
 }
 module.exports = { verifyService, verifyDisabledPreferences };

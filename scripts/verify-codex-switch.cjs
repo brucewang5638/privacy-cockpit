@@ -67,7 +67,10 @@ async function main() {
     const marker = path.join(home, 'sessions', 'preserve.txt');
     fs.mkdirSync(path.dirname(marker));
     fs.writeFileSync(marker, 'unchanged');
-    const identities = ['alpha', 'beta'].map(id => ({ id, email: id + '@example.invalid', created_at: 1, last_used: 1 }));
+    // 用大小写不同的同一邮箱覆盖歧义选择，同时验证明确 ID 仍能准确切换。
+    const identities = ['alpha', 'beta'].map(id => ({
+      id, email: id === 'alpha' ? 'Team@example.invalid' : 'team@example.invalid', created_at: 1, last_used: 1,
+    }));
     for (const row of identities) {
       fs.writeFileSync(path.join(data, 'codex_accounts', row.id + '.json'), JSON.stringify({
         ...row, auth_mode: 'apikey', api_provider_mode: 'custom', api_provider_id: 'fixture',
@@ -93,7 +96,18 @@ async function main() {
       assert.equal(fs.readFileSync(marker, 'utf8'), 'unchanged');
       console.log('PASS', id, '本机文件、CLI 登录类型及下一次回环请求均匹配，会话标记保留');
     }
-    for (const id of ['alpha', 'beta', 'alpha']) await switchAndCheck(id);
+    await switchAndCheck('alpha');
+    await switchAndCheck('beta');
+    const before = fs.readFileSync(authFile);
+    const ambiguous = run(cockpit, ['--json', 'switch', 'codex', 'TEAM@example.invalid']);
+    assert.notEqual(ambiguous.status, 0, '同邮箱不能自动选中第一条账号');
+    assert.match(ambiguous.stderr, /more than one account/i);
+    assert.ok(before.equals(fs.readFileSync(authFile)), '歧义选择不应改写当前授权');
+    assert.equal(status().status, 0);
+    await checkRequest('beta');
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'unchanged');
+    console.log('PASS 同邮箱选择已拒绝，下一次请求仍属于明确选中的 beta');
+    await switchAndCheck('alpha');
     // 只移走一次性用户的合成授权。工作台仍记录 A，客户端已无法登录，重选 A 必须重新写入。
     fs.renameSync(authFile, authFile + '.missing');
     assert.notEqual(status().status, 0, '缺少授权文件时客户端仍报告已登录');
