@@ -86,8 +86,72 @@ pub(super) fn configure(command: &mut Command) {
     let _ = command;
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn probe_group_exists(mut check: impl FnMut() -> io::Result<bool>, budget: Duration) -> io::Result<bool> {
+    // Darwin 回收进程组最后一个成员时可能短暂返回 EPERM。只重查状态，
+    // 不重复发送终止信号。超时仍不确定时保留探测目录，绝不能据此认定已退出。
+    let deadline = Instant::now() + budget;
+    loop {
+        match check() {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_probe_rechecks_transient_permission_before_authorizing_cleanup() {
+    for expected in [false, true] {
+        let mut checks = 0;
+        let result = probe_group_exists(
+            || {
+                checks += 1;
+                if checks == 1 {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                Ok(expected)
+            },
+            EXIT_GRACE,
+        );
+        assert_eq!(result.unwrap(), expected);
+        assert_eq!(checks, 2);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_probe_never_treats_unverified_group_as_stopped() {
+    let denied = probe_group_exists(
+        || Err(io::ErrorKind::PermissionDenied.into()),
+        Duration::ZERO,
+    );
+    assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    let mut calls = 0;
+    let failed = probe_group_exists(
+        || {
+            calls += 1;
+            Err(io::ErrorKind::InvalidInput.into())
+        },
+        EXIT_GRACE,
+    );
+    assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(calls, 1);
+}
+
 #[cfg(unix)]
 fn signal_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    if signal == 0 {
+        return probe_group_exists(|| send_group_signal(group, 0), EXIT_GRACE);
+    }
+    send_group_signal(group, signal)
+}
+
+#[cfg(unix)]
+fn send_group_signal(group: libc::pid_t, signal: libc::c_int) -> io::Result<bool> {
     // The group ID was set to the probe child's PID at spawn.
     if unsafe { libc::kill(-group, signal) } == 0 {
         return Ok(true);
@@ -103,7 +167,6 @@ fn signal_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<bool> {
 #[cfg(unix)]
 pub(super) fn stop(child: &mut Child) -> io::Result<()> {
     let group = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
-    // Darwin can return EPERM for a group containing only an unreaped zombie.
     // A finished leader can also have live helpers, so check the group as well.
     if child.try_wait()?.is_some() && !signal_group(group, 0)? {
         return Ok(());

@@ -87,6 +87,15 @@ jobs:
           "$TEST_BINARY" process:: gemini_desktop:: qoder_native:: main_window_theme:: codebuddy_terminal_follow:: antigravity_ssh:: --test-threads=2 | tee platform.log
           grep -F 'codex_app_server_snapshot_assigns_each_process_to_its_own_profile ... ok' platform.log
           grep -F 'launch_error_is_separate_from_the_successful_native_account_switch ... ok' platform.log
+      - name: Confirm Claude probe cleanup after leader exit on macOS
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          # 既验证权限失败时拒绝清理，也重复覆盖真实进程组退出与系统回收之间的时序。
+          for attempt in {1..20}; do
+            "$TEST_BINARY" --exact modules::claude_account::desktop_probe_process::tests::desktop_probe_still_stops_descendants_after_leader_exit | tee probe.log
+            grep -F '1 passed' probe.log
+          done
       - name: Export synthetic migration package
         run: node scripts/verify-desktop-transfer.cjs "$TEST_BINARY" --send
       - uses: actions/upload-artifact@v6

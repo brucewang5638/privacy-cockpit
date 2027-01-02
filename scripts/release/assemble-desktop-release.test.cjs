@@ -5,6 +5,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { assemble } = require('./assemble-desktop-release.cjs');
+const { verifyPairedDownload } = require('./verify-paired-download.cjs');
 
 function inputs(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-pair-'));
@@ -72,6 +73,20 @@ test('无密钥的验证构建只收集安装件，没有可分发的更新清�
   }
   assemble({...args, signed:false});
   assert.equal(fs.readdirSync(args.output).length, 6);
+  assert.equal(verifyPairedDownload(args.output, args.version).length, 5);
+  assert.throws(() => verifyPairedDownload(args.output, '1.2.4'), /不匹配/);
+  const manifest = path.join(args.output, 'SHA256SUMS.txt');
+  const original = fs.readFileSync(manifest, 'utf8');
+  const entries = original.trimEnd().split('\n');
+  // 行数正确也可能重复列出同一个包，漏掉另一个目标。
+  fs.writeFileSync(manifest, [entries[0], ...entries.slice(0, -1)].join('\n'));
+  assert.throws(() => verifyPairedDownload(args.output, args.version), /清单/);
+  fs.writeFileSync(manifest, original);
+  const dmg = path.join(args.output, 'Privacy.Cockpit_1.2.3_aarch64.dmg');
+  const bytes = fs.readFileSync(dmg);
+  bytes[0] ^= 1;
+  fs.writeFileSync(dmg, bytes);
+  assert.throws(() => verifyPairedDownload(args.output, args.version), /校验失败/);
 });
 
 test('草稿复核必须拒绝缺包、残留旧文件、已公开或下载摘要不一致', t => {
