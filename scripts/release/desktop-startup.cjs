@@ -96,7 +96,7 @@ async function windowsPage(port, temp) {
   await until(async () => {
     try { return (await fetch(endpoint + '/json/version', { signal: AbortSignal.timeout(1500) })).ok; }
     catch { return false; }
-  }, 'WebView2 未就绪');
+  }, 'WebView2 未就绪', 20);
   const browser = await chromium.connectOverCDP(endpoint, { timeout: 15000 });
   return until(() => browser.contexts().flatMap(context => context.pages()).find(page => localPage(page.url())),
     '未找到本机桌面入口');
@@ -146,14 +146,20 @@ async function exercise(temp) {
       fs.writeFileSync(config, JSON.stringify({ ...read(config), ws_enabled: enabled, ws_port: preferred,
         external_network_enabled: false, report_enabled: false, close_behavior: 'quit' }));
     }
-    const env = { ...process.env, PRIVACY_COCKPIT_DATA_DIR: data };
+    if (win && phase === 'fresh') {
+      // 仅预置关闭窗口后退出，避免驱动不可用时卡在确认框，其他项目均使用应用默认值。
+      fs.writeFileSync(config, JSON.stringify({ close_behavior: 'quit' }), { flag: 'wx' });
+    }
+    const env = { ...process.env, PRIVACY_COCKPIT_DATA_DIR: data,
+      PRIVACY_COCKPIT_VAULT_DIR: path.join(root, 'vault') };
     assert.ok(!env.GH_TOKEN && !env.GITHUB_TOKEN);
     let debug;
     if (win) {
       const socket = await reserve();
       debug = socket.address().port;
       await new Promise(resolve => socket.close(resolve));
-      env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-address=127.0.0.1 --remote-debugging-port=' + debug;
+      env.WEBVIEW2_USER_DATA_FOLDER = path.join(root, 'webview');
+      env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=' + debug;
     }
     const start = Date.now();
     const child = spawn(exe, [], { cwd: root, env, stdio: 'ignore' });
@@ -169,7 +175,17 @@ async function exercise(temp) {
       }, '未发现可见的主窗口');
       const first = Date.now() - start;
       console.log('WINDOW', phase, first, 'ms, main process RSS', Math.round(initial.rss / 1048576), 'MiB');
-      const page = win ? await windowsPage(debug, temp) : undefined;
+      let page;
+      if (win) {
+        try { page = await windowsPage(debug, temp); }
+        catch (error) {
+          console.log('FAIL browser', error.message.split('\n')[0].slice(0, 100),
+            'alive', child.exitCode === null, 'status', fs.existsSync(status), 'profile', fs.existsSync(env.WEBVIEW2_USER_DATA_FOLDER),
+            'driverPort', ps('@(Get-NetTCPConnection -LocalPort ' + debug + ' -State Listen -ErrorAction SilentlyContinue).Count'),
+            'views', ps('@(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue).Count'));
+          failures.push('WebView2');
+        }
+      }
       if (page && phase === 'fresh') {
         try { await walkthrough(page); }
         catch (error) {
@@ -190,10 +206,11 @@ async function exercise(temp) {
       console.log('PASS', phase, 'service state, default report off, no attribution file, window count', current.windows);
       if (win) {
         assert.equal(ps('(Get-Process -Id ' + pid + ').CloseMainWindow()'), 'True');
-        if (phase === 'fresh') await page.locator('.close-option-btn.quit').click({ timeout: 10000 });
+
       } else run(path.join(temp, 'window-probe'), [String(pid), 'quit']);
       await until(() => child.exitCode !== null || child.signalCode, '正常退出超时', 30);
       assert.equal(child.exitCode, 0);
+      console.log('EXIT status retained', fs.existsSync(status));
       if (fs.existsSync(status)) stale.push(phase);
       // 同一端口可再次独占绑定，才能证明实际释放。
       const check = net.createServer();

@@ -1,9 +1,9 @@
 import AppKit
 
 // 只返回被测 PID 的窗口数量，不抓屏、不记录标题，无需给辅助功能或屏幕录制授权。
-guard CommandLine.arguments.count == 3, let pid = Int32(CommandLine.arguments[1]),
-      let app = NSRunningApplication(processIdentifier: pid) else { exit(2) }
+guard CommandLine.arguments.count == 3, let pid = Int32(CommandLine.arguments[1]) else { exit(2) }
 if CommandLine.arguments[2] == "quit" {
+    guard let app = NSRunningApplication(processIdentifier: pid) else { exit(2) }
     exit(app.terminate() ? 0 : 3)
 }
 let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
