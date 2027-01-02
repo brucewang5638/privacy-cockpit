@@ -1,0 +1,59 @@
+name: Desktop installation rehearsal
+on:
+  workflow_dispatch:
+    inputs:
+      previous_run:
+        description: Earlier successful unsigned Release run ID
+        required: true
+        type: string
+      current_run:
+        description: Candidate successful unsigned Release run ID
+        required: true
+        type: string
+  push:
+    branches: ['verify/desktop-acceptance/**']
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  install:
+    if: github.repository == 'brucewang5638/privacy-cockpit'
+    name: Install and restore ${{ matrix.kind }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            kind: msi
+          - os: windows-latest
+            kind: nsis
+          - os: macos-latest
+            kind: arm64
+          - os: macos-15-intel
+            kind: x64
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: node --test scripts/release/desktop-install-evidence.test.cjs
+      # 只在取件阶段持有只读令牌，安装程序与被测应用都不继承它。
+      - name: Verify two unsigned builds before installation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_RUN: ${{ inputs.previous_run || '53240015663' }}
+          CURRENT_RUN: ${{ inputs.current_run || '53261834348' }}
+        run: node scripts/release/desktop-install-evidence.cjs
+      - name: Exercise installed Windows binaries
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: ./scripts/release/verify-installed-windows.ps1 -Kind ${{ matrix.kind }}
+      - name: Exercise installed macOS bundles
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
+        run: node scripts/release/verify-installed-macos.cjs ${{ matrix.kind }}
