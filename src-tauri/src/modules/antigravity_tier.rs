@@ -1,6 +1,7 @@
 //! Display rules for the native menu and embedded desktop scripts.
 //! The React account overview imports these same two resources directly.
-#[cfg(test)]
+// 原生菜单使用同一份套餐规则，非 macOS 仅在回归测试时编译解析器。
+#[cfg(any(target_os = "macos", test))]
 use serde::Deserialize;
 use std::sync::LazyLock;
 
@@ -17,7 +18,7 @@ pub(super) fn injected_resolver() -> &'static str {
 }
 
 #[derive(Deserialize)]
-#[cfg(test)]
+#[cfg(any(target_os = "macos", test))]
 struct Rules {
     prefixes: Vec<String>,
     suffix: String,
@@ -25,7 +26,7 @@ struct Rules {
 }
 
 #[derive(Deserialize)]
-#[cfg(test)]
+#[cfg(any(target_os = "macos", test))]
 struct Badge {
     label: String,
     aliases: Vec<String>,
@@ -33,12 +34,12 @@ struct Badge {
     tokens: Vec<String>,
 }
 
-#[cfg(test)]
+#[cfg(any(target_os = "macos", test))]
 static RULES: LazyLock<Rules> = LazyLock::new(|| {
     serde_json::from_str(RULES_JSON).expect("invalid Antigravity subscription definitions")
 });
 
-#[cfg(test)]
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn display_label(raw: Option<&str>) -> Option<String> {
     let raw = raw?.trim();
     if raw.is_empty() || raw.eq_ignore_ascii_case("unknown") {

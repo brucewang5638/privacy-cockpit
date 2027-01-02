@@ -452,8 +452,9 @@ pub fn show_floating_card_window<R: Runtime>(
         window.set_focus().map_err(|err| err.to_string())?;
     }
 
+    // 显示浮窗可能改变 Dock 状态，重新应用设置中保存的显示偏好。
     #[cfg(target_os = "macos")]
-    reassert_presence_policy(app);
+    crate::modules::app_presence::apply_configured_policy(app);
 
     Ok(())
 }
@@ -481,7 +482,7 @@ pub fn show_instance_floating_card_window<R: Runtime>(
     }
 
     #[cfg(target_os = "macos")]
-    reassert_presence_policy(app);
+    crate::modules::app_presence::apply_configured_policy(app);
 
     Ok(())
 }

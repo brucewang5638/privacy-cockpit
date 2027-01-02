@@ -930,7 +930,7 @@ pub(crate) fn build_incognito_oauth_window(
     authorize: Url,
     callback: Url,
     browser_proxy: Option<Url>,
-    login_id: &str,
+    _login_id: &str,
 ) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(label) {
         window.destroy().map_err(|_| "OAuth window reset failed")?;
@@ -946,7 +946,7 @@ pub(crate) fn build_incognito_oauth_window(
                 .app_cache_dir()
                 .map_err(|_| "PROXY_OAUTH_UNAVAILABLE")?
                 .join("oauth-proxy-webview")
-                .join(login_id);
+                .join(_login_id);
             builder = builder.data_directory(isolated);
         }
         builder = builder.proxy_url(proxy).on_new_window(|_, _| {
