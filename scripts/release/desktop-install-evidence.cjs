@@ -90,4 +90,4 @@ if (require.main === module) {
   fs.appendFileSync(process.env.GITHUB_ENV, 'PAIR_DIR=' + root + '\n');
 }
 
-module.exports = { requireHosted, verifyRun, verifyReceipt, verifyReplacement };
+module.exports = { download, requireHosted, verifyRun, verifyReceipt, verifyReplacement };

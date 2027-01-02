@@ -1,0 +1,47 @@
+name: Normal desktop startup
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Successful unsigned Release run ID
+        required: true
+        type: string
+  push:
+    branches: ['verify/desktop-startup/**']
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  startup:
+    if: github.repository == 'brucewang5638/privacy-cockpit'
+    name: Normal startup on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: node --test scripts/release/desktop-install-evidence.test.cjs scripts/release/desktop-startup.test.cjs
+      - name: Verify candidate and prepare a clean profile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate || '53275006249' }}
+        run: node scripts/release/desktop-startup.cjs prepare
+      - name: Install browser test driver
+        if: runner.os == 'Windows'
+        run: npm install --prefix "$env:RUNNER_TEMP/browser-driver" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
+      - name: Build native window probe
+        if: runner.os == 'macOS'
+        run: swiftc scripts/release/window-probe.swift -o "$RUNNER_TEMP/window-probe"
+      - name: Launch ordinary desktop and check restarts
+        if: runner.environment == 'github-hosted'
+        run: node scripts/release/desktop-startup.cjs exercise
