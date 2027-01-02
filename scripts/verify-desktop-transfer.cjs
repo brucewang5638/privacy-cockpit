@@ -278,7 +278,9 @@ async function verifySwitch(accounts, url, requests) {
     if (expected) assert.equal(info.apiKeySource, 'ANTHROPIC_API_KEY');
   }
   checkAuth(false);
-  for (const label of ['A', 'B', 'A']) {
+  const gatewayId = accounts.get('gateway');
+  const desktopBefore = exported(target, code, gatewayId);
+  async function switchAndCheck(label) {
     step(target, 'switch-code', { id: accounts.get(label) });
     const config = read(settings);
     assert.equal(config.env.KEEP_ME, 'original');
@@ -301,8 +303,17 @@ async function verifySwitch(accounts, url, requests) {
     });
     assert.ok(requests.length && requests.every(id => id === label), 'Claude Code 请求与目标账号不符');
     assert.equal(fs.readFileSync(marker, 'utf8'), 'retain project');
+    assert.ok(exported(target, code, gatewayId) === desktopBefore, '切换 Code 不应改写 Desktop 网关账号');
     console.log('PASS Claude Code auth status + API key', label, 'requests', requests.length);
   }
+  for (const label of ['A', 'B', 'A']) await switchAndCheck(label);
+  // 仅修改隔离目录的合成授权，验证本地密钥丢失后重选同一账号，避免触及系统钥匙串。
+  const missingKey = read(settings);
+  delete missingKey.env.ANTHROPIC_API_KEY;
+  write(settings, missingKey);
+  checkAuth(false);
+  await switchAndCheck('A');
+  console.log('PASS restored local Code authorization, Desktop gateway account unchanged');
 }
 
 async function verifyDav(port, entries) {

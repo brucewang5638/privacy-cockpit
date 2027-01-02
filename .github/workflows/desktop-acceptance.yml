@@ -31,6 +31,8 @@ jobs:
             kind: msi
           - os: windows-latest
             kind: nsis
+          - os: windows-latest
+            kind: portable
           - os: macos-latest
             kind: arm64
           - os: macos-15-intel

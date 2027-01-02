@@ -5,10 +5,10 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { execFile } = require('node:child_process');
 
-const { root, env, cli, command, localProvider, checkNotice, verifyPolicy } = require('./client-hook-probe.cjs');
+const { root, env, cli, expectedCommands, localProvider, checkNotice, verifyPolicy } = require('./client-hook-probe.cjs');
 const home = path.join(root, 'claude');
 const settings = JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8'));
-assert.equal(settings.hooks.UserPromptSubmit[0].hooks[0].command, command);
+assert.deepEqual(settings.hooks.UserPromptSubmit.flatMap(group => group.hooks.map(h => h.command)), expectedCommands);
 
 Object.assign(env, {
   CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1',
@@ -29,16 +29,19 @@ async function submit(text, expected) {
   assert.ok(!result.timedOut);
   const events = result.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
   const response = events.filter(e => e.subtype === 'hook_response' && e.hook_event === 'UserPromptSubmit');
-  assert.equal(response.length, 1);
+  assert.equal(response.length, expectedCommands.length);
+  const managed = response.find(e => e.exit_code === 2) ?? response[0];
+  assert.equal(response.filter(e => e.exit_code === 2).length, expected === 'blocked' ? 1 : 0);
+  assert.ok(response.every(e => e.exit_code === 0 || e === managed));
   const notices = events.filter(e => e.subtype === 'informational');
   const info = notices.map(e => e.content).join(' ');
   // 客户端进程退出码与 Hook 结果独立，拒绝把网络失败当作拦截。
   if (expected === 'blocked') {
-    assert.equal(response[0].exit_code, 2);
+    assert.equal(managed.exit_code, 2);
     const outcome = notices.find(e => e.prompt_submit_outcome)?.prompt_submit_outcome;
     assert.equal(outcome?.kind, 'blocked_by_hook');
     checkNotice(outcome.reason, expected);
-    checkNotice(response[0].stderr, expected);
+    checkNotice(managed.stderr, expected);
     checkNotice(info, expected);
   } else {
     assert.equal(response[0].exit_code, 0);

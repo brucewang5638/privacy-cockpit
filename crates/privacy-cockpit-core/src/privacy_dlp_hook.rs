@@ -695,12 +695,21 @@ pub fn is_managed_songsong_hook_obj(hook: &Value, managed_script_path: &Path) ->
     let Some(cmd) = hook.get("command").and_then(|c| c.as_str()) else {
         return false;
     };
-    let needle = normalize_path_for_match(&managed_script_path.display().to_string());
-    if needle.is_empty() {
+    // 用户命令可能只把受管路径作为日志参数，或调用同名前缀的脚本。
+    // 只接管本应用生成的完整调用。用户添加的额外命令和其他 Hook 类型必须保留。
+    if hook.get("type").is_some_and(|kind| kind != "command") {
         return false;
     }
-    let cmd_norm = normalize_path_for_match(cmd);
-    cmd_norm.contains(&needle)
+    let Some(dir) = managed_script_path.parent() else {
+        return false;
+    };
+    if managed_script_path.file_name() != Some(HOOK_SCRIPT_NAME.as_ref()) {
+        return false;
+    }
+    let actual = normalize_path_for_match(cmd);
+    ["standard", "enhanced"].iter().any(|mode| {
+        actual == normalize_path_for_match(&build_hook_command(dir, mode))
+    })
 }
 
 /// Non-destructively merges Songsong's UserPromptSubmit hook into a JSON value,
@@ -759,7 +768,8 @@ pub fn merge_songsong_hook_into_json_value(
                         other_count += 1;
                     }
                 }
-                if !next_inner.is_empty() {
+                // 空分组可能带有用户自定义的 matcher，除非本次移除了最后一项，否则保留。
+                if inner.is_empty() || !next_inner.is_empty() {
                     let mut cloned = group_obj.clone();
                     cloned.insert("hooks".to_string(), Value::Array(next_inner));
                     next_groups.push(Value::Object(cloned));
@@ -822,7 +832,7 @@ pub fn remove_songsong_hook_from_json_value(
                     })
                     .cloned()
                     .collect();
-                if !kept.is_empty() {
+                if inner.is_empty() || !kept.is_empty() {
                     let mut cloned = group_obj.clone();
                     cloned.insert("hooks".to_string(), Value::Array(kept));
                     next_groups.push(Value::Object(cloned));
@@ -1356,6 +1366,71 @@ mod tests {
     // runners do not hit .NET Framework cold-start contention and time out.
     #[cfg(target_os = "windows")]
     static PS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn managed_hook_requires_our_entire_invocation_not_a_path_fragment() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(HOOK_SCRIPT_NAME);
+        let command = build_hook_command(dir.path(), "standard");
+        for mode in ["standard", "enhanced"] {
+            let generated = build_hook_command(dir.path(), mode);
+            assert!(is_managed_songsong_hook_obj(
+                &json!({"type":"command","command":generated}),
+                &path
+            ));
+        }
+        for user in [
+            command.replace(".ps1\"", ".ps1.backup\""),
+            format!("echo \"{}\"", path.display()),
+            format!("{} && echo custom", command),
+            format!("powershell.exe -File other.ps1 -Log \"{}\"", path.display()),
+        ] {
+            assert!(!is_managed_songsong_hook_obj(
+                &json!({"type":"command","command":user}),
+                &path
+            ));
+        }
+        assert!(!is_managed_songsong_hook_obj(
+            &json!({"type":"other","command":command}),
+            &path
+        ));
+    }
+
+    #[test]
+    fn hook_install_update_remove_preserve_empty_and_user_owned_groups() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(HOOK_SCRIPT_NAME);
+        let user = json!({"hooks":{"UserPromptSubmit":[
+            {"matcher":"unchanged","hooks":[]},
+            {"hooks":[{"type":"command","command":format!("echo \"{}\"", path.display())}]},
+            {"hooks":[{"type":"command","command":"echo after"}]}
+        ]},"language":"english"});
+        // 单纯引用脚本路径不等于接入成功，健康检查和安装/移除要遵守相同的归属边界。
+        let file = dir.path().join("hooks.json");
+        fs::write(&file, serde_json::to_vec(&user).unwrap()).unwrap();
+        assert_eq!(
+            inspect_json_hook_entries(Some(&file), &path),
+            (false, false, 2, false)
+        );
+        let mut config = user.clone();
+        assert!(!remove_songsong_hook_from_json_value(&mut config, &path).unwrap());
+        assert_eq!(config, user);
+        for mode in ["standard", "enhanced", "standard"] {
+            let command = build_hook_command(dir.path(), mode);
+            merge_songsong_hook_into_json_value(&mut config, &path, &command, mode == "enhanced")
+                .unwrap();
+            let groups = config["hooks"]["UserPromptSubmit"].as_array().unwrap();
+            assert_eq!(groups.len(), 4);
+            assert_eq!(groups[3]["hooks"][0]["command"], command);
+            fs::write(&file, serde_json::to_vec(&config).unwrap()).unwrap();
+            assert_eq!(
+                inspect_json_hook_entries(Some(&file), &path),
+                (true, mode == "enhanced", 2, false)
+            );
+        }
+        assert!(remove_songsong_hook_from_json_value(&mut config, &path).unwrap());
+        assert_eq!(config, user);
+    }
 
     #[test]
     fn dlp_scanner_detects_and_masks_synthetic_secrets() {

@@ -80,10 +80,11 @@ async function main() {
     }));
     const status = () => run(codex, ['-c', 'cli_auth_credentials_store="file"', 'login', 'status']);
     assert.notEqual(status().status, 0, '隔离目录初始状态不应登录');
-    for (const id of ['alpha', 'beta', 'alpha']) {
+    const authFile = path.join(home, 'auth.json');
+    async function switchAndCheck(id) {
       const switched = run(cockpit, ['--json', 'switch', 'codex', id]);
       assert.equal(switched.status, 0, '工作台切号失败');
-      const auth = JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8'));
+      const auth = JSON.parse(fs.readFileSync(authFile, 'utf8'));
       assert.equal(auth.OPENAI_API_KEY === 'sk-synthetic-testing-only-' + id, true, '目标凭据不一致');
       const client = status();
       assert.equal(client.status, 0, 'Codex CLI 未识别本机授权');
@@ -92,8 +93,14 @@ async function main() {
       assert.equal(fs.readFileSync(marker, 'utf8'), 'unchanged');
       console.log('PASS', id, '本机文件、CLI 登录类型及下一次回环请求均匹配，会话标记保留');
     }
+    for (const id of ['alpha', 'beta', 'alpha']) await switchAndCheck(id);
+    // 只移走一次性用户的合成授权。工作台仍记录 A，客户端已无法登录，重选 A 必须重新写入。
+    fs.renameSync(authFile, authFile + '.missing');
+    assert.notEqual(status().status, 0, '缺少授权文件时客户端仍报告已登录');
+    await switchAndCheck('alpha');
+    console.log('PASS 丢失本地授权后重选原账号恢复');
     assert.notEqual(run(cockpit, ['--json', 'switch', 'codex', 'missing']).status, 0);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).OPENAI_API_KEY ===
+    assert.equal(JSON.parse(fs.readFileSync(authFile, 'utf8')).OPENAI_API_KEY ===
       'sk-synthetic-testing-only-alpha', true);
     // 磁盘未变仍不足以确认客户端会继续使用原账号，再验证一次实际请求。
     assert.equal(status().status, 0);

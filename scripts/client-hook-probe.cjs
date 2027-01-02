@@ -8,7 +8,12 @@ const path = require('node:path');
 const root = process.cwd();
 assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
 assert.match(path.basename(root), /^cockpit-hook-[\w-]+$/);
-const [cli, command] = process.argv.slice(2);
+const [cli, command, phase] = process.argv.slice(2);
+assert.ok([undefined, 'coexist', 'restored'].includes(phase));
+const other = 'powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+  path.join(root, 'counter.ps1') + '" "' +
+  path.join(root, 'test hooks', 'dlp-pre-send-hook.ps1') + '"';
+const expectedCommands = !phase ? [command] : phase === 'coexist' ? [other, command] : [other];
 assert.ok(command && path.isAbsolute(cli));
 
 const env = {
@@ -65,6 +70,17 @@ function checkNotice(text, expected) {
 
 const sensitive = 'fixture error\nAPI_KEY=synthetic-only';
 async function verifyPolicy(submit) {
+  if (phase) {
+    // 先核对原处理器确实执行一次。移除松松后，再用相同合成输入核对请求能抵达回环服务。
+    const marker = path.join(root, 'ran');
+    fs.rmSync(marker, { force: true });
+    await submit('fixture error', 'normal');
+    assert.equal(fs.readFileSync(marker, 'utf8'), '1');
+    await submit(sensitive, phase === 'coexist' ? 'blocked' : 'restored');
+    if (phase === 'restored') assert.equal(fs.readFileSync(marker, 'utf8'), '11');
+    console.log('PASS existing hook', phase);
+    return;
+  }
   await submit('fixture error', 'normal');
   await submit(sensitive, 'blocked');
   await submit('fixture error\nsample@example.invalid', 'warn');
@@ -82,4 +98,4 @@ async function verifyPolicy(submit) {
   await submit(sensitive, 'blocked');
 }
 
-module.exports = { root, env, cli, command, localProvider, sensitive, checkNotice, verifyPolicy };
+module.exports = { root, env, cli, command, phase, expectedCommands, localProvider, sensitive, checkNotice, verifyPolicy };

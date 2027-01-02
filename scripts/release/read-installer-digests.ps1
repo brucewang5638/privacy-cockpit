@@ -25,6 +25,10 @@ if ([IO.Path]::GetExtension($Package) -eq '.msi') {
 $null = New-Item -ItemType Directory -Path $Destination
 & $seven x -y "-o$Destination" $Package | Out-Null
 if ($LASTEXITCODE) { throw 'Cannot extract package' }
+if ([IO.Path]::GetExtension($Package) -eq '.zip') {
+    # 便携包顶层必须是与包名一致的版本目录，禁止递归查找并误选其他文件。
+    $Destination = Join-Path $Destination ([IO.Path]::GetFileNameWithoutExtension($Package))
+}
 $result = @{}
 foreach ($name in $names) {
     $id = $ids[$name]

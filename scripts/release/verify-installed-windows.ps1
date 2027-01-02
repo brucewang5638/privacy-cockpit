@@ -1,5 +1,5 @@
 #requires -Version 7.0
-param([Parameter(Mandatory)][ValidateSet('msi', 'nsis')][string]$Kind)
+param([Parameter(Mandatory)][ValidateSet('msi', 'nsis', 'portable')][string]$Kind)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -9,7 +9,11 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 $root = (Resolve-Path -LiteralPath $env:PAIR_DIR).Path
 if ((Split-Path -Parent $root) -ne (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path) { throw 'Unexpected root' }
 $pair = Get-Content -LiteralPath (Join-Path $root 'pair.json') -Raw | ConvertFrom-Json
-$base = if ($Kind -eq 'msi') { $env:ProgramFiles } else { $env:LOCALAPPDATA }
+$base = switch ($Kind) {
+    'msi' { $env:ProgramFiles }
+    'nsis' { $env:LOCALAPPDATA }
+    'portable' { $root }
+}
 $install = Join-Path $base 'Privacy Cockpit'
 $exe = Join-Path $install 'privacy-cockpit.exe'
 $cli = Join-Path $install 'cockpit-cli-bundled.exe'
@@ -29,12 +33,34 @@ function Invoke-Setup([string]$Program, [string[]]$Arguments) {
     Assert-FixtureRetained
 }
 function Get-SetupPackage([string]$Label) {
-    $suffix = if ($Kind -eq 'msi') { '_x64_en-US.msi' } else { '_x64-setup.exe' }
+    $suffix = switch ($Kind) {
+        'msi' { '_x64_en-US.msi' }
+        'nsis' { '_x64-setup.exe' }
+        'portable' { '_x64-portable.zip' }
+    }
     return Join-Path $root "$Label/Privacy.Cockpit_$($pair.$Label.version)$suffix"
+}
+# 便携版用完整目录替换。只在本次托管任务的临时目录内改名，保留旧目录供核对。
+function Retire-PortableDirectory {
+    $folder = Get-Item -LiteralPath $install
+    if ($Kind -ne 'portable' -or $folder.LinkType -or $folder.Parent.FullName -ne $root) {
+        throw 'Unexpected portable directory'
+    }
+    Rename-Item -LiteralPath $folder.FullName -NewName ("retired-" + [guid]::NewGuid().ToString('N'))
+    Assert-FixtureRetained
 }
 function Install-TestBuild([string]$Label, [bool]$Updating) {
     $package = Get-SetupPackage $Label
-    if ($Kind -eq 'msi') {
+    if ($Kind -eq 'portable') {
+        $folder = Join-Path $root ([IO.Path]::GetFileNameWithoutExtension($package))
+        if (Test-Path -LiteralPath $folder) { throw 'Unexpected portable extraction target' }
+        Expand-Archive -LiteralPath $package -DestinationPath $root
+        $extracted = Get-Item -LiteralPath $folder
+        if ($extracted.LinkType -or $extracted.Parent.FullName -ne $root) { throw 'Invalid portable folder' }
+        if ($Updating) { Retire-PortableDirectory }
+        Rename-Item -LiteralPath $folder -NewName (Split-Path -Leaf $install)
+        Assert-FixtureRetained
+    } elseif ($Kind -eq 'msi') {
         Invoke-Setup 'msiexec.exe' @('/i', ('"' + $package + '"'), '/qn', '/norestart')
     } elseif ($Updating) {
         Invoke-Setup $package @('/S', '/UPDATE')
@@ -43,7 +69,9 @@ function Install-TestBuild([string]$Label, [bool]$Updating) {
     }
 }
 function Uninstall-TestBuild([string]$Label) {
-    if ($Kind -eq 'msi') {
+    if ($Kind -eq 'portable') {
+        Retire-PortableDirectory
+    } elseif ($Kind -eq 'msi') {
         Invoke-Setup 'msiexec.exe' @('/x', ('"' + (Get-SetupPackage $Label) + '"'), '/qn', '/norestart')
     } else {
         Invoke-Setup $uninstaller @('/S')
