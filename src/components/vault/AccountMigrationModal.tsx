@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ChevronLeft, Radar, RefreshCw, X } from 'lucide-react';
+import { useDialogControls } from '../../hooks/useDialogControls';
 import { VaultDiscoveryStep } from './VaultDiscoveryStep';
 import { useVaultDiscovery } from './useVaultDiscovery';
 import { VaultJsonStep, type JsonDraft } from './VaultJsonStep';
@@ -98,6 +99,17 @@ export function AccountMigrationModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialTab, scopeAgent, platformId, reauthTarget?.accountId, reauthTarget?.platformId, reauthTarget?.claudeClient]);
 
+  const handleCloseModal = () => {
+    void cancelActiveOAuth();
+    onClose();
+  };
+
+  // Esc 仅关闭空闲发现页。导入中、授权流程和已有草稿均需用户显式选择返回或关闭。
+  const dialog = useDialogControls(
+    open, handleCloseModal,
+    step === 'discover' && !busy && !scan.ccCustomLoading && !scan.ccFilePath && !jsonDraft.content,
+  );
+
   if (!open) return null;
 
   const openManualSource = (next: ManualSourceKind) => {
@@ -105,11 +117,6 @@ export function AccountMigrationModal({
     setManualSource(next);
     setError(null);
     setStep('manual');
-  };
-
-  const handleCloseModal = () => {
-    void cancelActiveOAuth();
-    onClose();
   };
 
   const handleBackToDiscover = () => {
@@ -129,8 +136,7 @@ export function AccountMigrationModal({
     >
       <div
         className="dt-modal is-lg ss-mig-modal"
-        role="dialog"
-        aria-modal="true"
+        {...dialog}
         aria-label="添加账号"
       >
         <div className="dt-modal-head">
