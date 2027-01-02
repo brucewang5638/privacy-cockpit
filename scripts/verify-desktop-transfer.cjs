@@ -10,8 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { createTransport, openTransport, restoreTransport } = require('../src/services/selectedAccountTransfer.ts');
-const { exportDataTransferBundle } = require('../src/services/dataTransferService.ts');
-const { inspectFullEnvironmentBackup, importFullEnvironmentBackup } = require('../src/services/fullEnvironmentBackupService.ts');
+const { exportFullEnvironmentBackup, inspectFullEnvironmentBackup, importFullEnvironmentBackup } = require('../src/services/fullEnvironmentBackupService.ts');
 const { groupsFor, restoreGroups } = require('../src/services/portableAccountGroups.ts');
 const { exportPortableAccount, importPortableAccount } = require('../src/services/accountTransferService.ts');
 const { invalidateCodexModelProviderCache } = require('../src/services/codexModelProviderService.ts');
@@ -130,6 +129,8 @@ function useStore(store, entries = []) {
       language: 'en', backup_directory: 'local-only', webdav_sync_password: 'never-export',
       codex_auto_switch_selected_account_ids: entries.filter(entry => entry.platformId === 'codex').map(entry => entry.id),
     };
+    if (command === 'get_general_config') return { codex_app_path: '', unrelated: 'never-export' };
+    if (command === 'patch_general_config') { applied.paths = args.updates; return; }
     if (command === 'get_group_settings') return { groupMappings: { model: 'g' }, groupNames: { g: '自定义' }, groupOrder: ['g'] };
     if (command === 'data_transfer_get_instance_store') return { defaultSettings: { extraArgs: '' }, instances: [] };
     if (command === 'codex_wakeup_get_cli_status') return {};
@@ -306,11 +307,15 @@ async function verifySwitch(accounts, url, requests) {
 
 async function verifyDav(port, entries) {
   useStore(target, entries);
-  const bundle = await exportDataTransferBundle({ includeAccounts: true, includeConfig: true }, 'backup');
-  assert.equal(bundle.accounts.summary.account_count, entries.length);
-  const profiles = Object.fromEntries(entries.map(({ platformId, id, policy: saved }) =>
-    [platformId + ':' + id, { platformId, accountId: id, ...saved }]));
-  const text = JSON.stringify({ ...bundle, privacy_cockpit_extras: { accountPrivacyProfiles: profiles } });
+  // 和设置页共用完整导出入口，快照以外的本地字段不能进入归档。
+  useAccountPrivacyStore.setState({ profiles: Object.fromEntries(entries.map(({ platformId, id, policy: saved }) =>
+    [platformId + ':' + id, { platformId, accountId: id, ...saved }])) });
+  const ambient = { enabled: true, active: 'workbench' };
+  window.localStorage.setItem('songsong.ambient.v1', JSON.stringify(ambient));
+  const { json: text, accountCount, platformCount } = await exportFullEnvironmentBackup();
+  assert.equal(accountCount, entries.length);
+  assert.equal(platformCount, 2);
+  assert.ok(JSON.parse(text).privacy_cockpit_extras.selfPrivacy);
   assert.ok(!text.includes('never-export') && !text.includes('local-only'));
   clearMocks();
   step(source, 'denied', { port });
@@ -319,12 +324,16 @@ async function verifyDav(port, entries) {
   assert.ok(downloaded === text);
   assert.equal(inspectFullEnvironmentBackup(downloaded).accountCount, entries.length);
   const into = useStore(restored);
+  assert.equal(window.localStorage.getItem('songsong.ambient.v1'), null);
   const report = await importFullEnvironmentBackup(downloaded);
+  assert.deepEqual(JSON.parse(window.localStorage.getItem('songsong.ambient.v1')), ambient);
   assert.equal(report.importedAccountCount, entries.length);
   assert.deepEqual(report.warnings, []);
   assert.ok(report.restoredPrivacyExtras && report.restoredConfig);
   const user = into.applied.data_transfer_apply_user_config.config;
   assert.equal(user.language, 'en');
+  assert.deepEqual(into.applied.paths, { codex_app_path: '' });
+  assert.equal(window.localStorage.getItem('app-language'), JSON.parse(text).privacy_cockpit_extras.language);
   assert.deepEqual(user.codex_auto_switch_selected_account_ids, [entries.find(entry => entry.platformId === 'codex').id]);
   assert.equal(into.applied.save_group_settings.groupNames.g, '自定义');
   assert.equal(into.applied.wakeup_sync_state.enabled, false);

@@ -108,7 +108,7 @@ test('草稿复核必须拒绝缺包、残留旧文件、已公开或下载摘�
 });
 
 // 在独立测试进程生成一次性材料，绝不读取工作区的发布密钥或调用发布 API。
-test('Tauri 真实签名交给发布校验器，内容改变后必须拒绝', t => {
+function withTestSigner(t, check) {
   const { execFileSync, spawnSync } = require('node:child_process');
   if (spawnSync('minisign', ['-v'], { windowsHide: true }).error?.code === 'ENOENT') {
     return t.skip('使用安装了 minisign 的环境执行签名回归');
@@ -124,12 +124,51 @@ test('Tauri 真实签名交给发布校验器，内容改变后必须拒绝', t 
   const key = path.join(dir, 'fixture.key');
   signer('generate', '--ci', '--write-keys', key, '--password', '');
   const publicKey = fs.readFileSync(key + '.pub', 'utf8').trim();
+  return check({
+    dir, publicKey, verifySignature,
+    sign: (file, version) => signer('sign', '--private-key-path', key, '--password', '', '--app-version', version, file),
+  });
+}
+
+test('Tauri 真实签名交给发布校验器，内容改变后必须拒绝', t => withTestSigner(t, ({
+  dir, publicKey, verifySignature, sign,
+}) => {
   const file = path.join(dir, 'fixture.msi');
   fs.writeFileSync(file, 'local updater fixture');
-  signer('sign', '--private-key-path', key, '--password', '', '--app-version', '1.2.3', file);
+  sign(file, '1.2.3');
   verifySignature(file, file + '.sig', '1.2.3', publicKey);
   // 即便包本身的签名有效，签名中绑定的版本仍须与本次发行号一致。
   assert.throws(() => verifySignature(file, file + '.sig', '1.2.4', publicKey), /version mismatch/);
   fs.appendFileSync(file, ' changed');
   assert.throws(() => verifySignature(file, file + '.sig', '1.2.3', publicKey), /minisign/);
-});
+}));
+
+test('同版本的四个更新目标逐件验签，跨架构串用签名时中止整批组装', t => withTestSigner(t, ({
+  publicKey, verifySignature, sign,
+}) => {
+  const args = inputs(t);
+  const packages = [
+    ['windows', '1.2.3_x64_en-US.msi'], ['windows', '1.2.3_x64-setup.exe'],
+    ['aarch64', 'aarch64.app.tar.gz'], ['x64', 'x64.app.tar.gz'],
+  ].map(([arch, name]) => path.join(args.incoming, arch, 'Privacy.Cockpit_' + name));
+  for (const file of packages) {
+    fs.unlinkSync(file + '.sig');
+    sign(file, args.version);
+  }
+  args.verify = (file, sig, version) => verifySignature(file, sig, version, publicKey);
+  const armSignature = fs.readFileSync(packages[2] + '.sig');
+  // 同一密钥、同一版本的签名也不能互换，必须覆盖正确架构的原始字节。
+  fs.copyFileSync(packages[3] + '.sig', packages[2] + '.sig');
+  assert.throws(() => assemble(args), /minisign/);
+  assert.equal(fs.existsSync(args.output), false);
+  fs.writeFileSync(packages[2] + '.sig', armSignature);
+  assemble(args);
+  const manifests = fs.readdirSync(args.output).filter(file => file.startsWith('latest-'));
+  assert.equal(manifests.length, 4);
+  for (const name of manifests) {
+    const entry = JSON.parse(fs.readFileSync(path.join(args.output, name), 'utf8'));
+    const file = path.join(args.output, path.basename(entry.url));
+    assert.equal(entry.signature, fs.readFileSync(file + '.sig', 'utf8').trim());
+    verifySignature(file, file + '.sig', args.version, publicKey);
+  }
+}));
