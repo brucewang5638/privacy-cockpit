@@ -1,0 +1,78 @@
+name: Desktop transfer round trip
+on:
+  workflow_dispatch:
+  push:
+    branches: ['verify/desktop-transfer/**']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  transfer:
+    name: Import on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            peer: macos-latest
+          - os: macos-latest
+            peer: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build isolated account store
+        run: |
+          set -eo pipefail
+          npm ci --no-audit --no-fund
+          python -m pip install WsgiDAV==4.4.1 cheroot==11.1.2
+          cargo test --locked --profile ci -p privacy-cockpit --no-default-features --lib --no-run --message-format=json-render-diagnostics > compiled.jsonl
+          node -e '
+            const fs = require("node:fs");
+            const bins = fs.readFileSync("compiled.jsonl", "utf8").trim().split("\n")
+              .map(line => JSON.parse(line)).filter(r => r.executable && r.profile.test && r.target.name === "privacy_cockpit_lib");
+            if (bins.length !== 1) throw Error("Expected one test binary");
+            fs.appendFileSync(process.env.GITHUB_ENV, "TEST_BINARY=" + bins[0].executable.replaceAll("\\","/") + "\n");
+          '
+      - name: Export synthetic migration package
+        run: node scripts/verify-desktop-transfer.cjs "$TEST_BINARY" --send
+      - uses: actions/upload-artifact@v6
+        with:
+          name: fixture-${{ matrix.os }}-${{ github.run_attempt }}
+          path: fixture.songsong
+          retention-days: 1
+          if-no-files-found: error
+      # 两端只读同一轮对端生成的合成包，禁止读取工作目录、测试账号库或历史运行的文件。
+      - name: Download this run's other platform package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PEER: fixture-${{ matrix.peer }}-${{ github.run_attempt }}
+        run: |
+          set -eu
+          for i in {1..100}; do
+            if gh run download "$GITHUB_RUN_ID" --name "$PEER" --dir incoming; then exit 0; fi
+            failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '[.jobs[]|select(.conclusion=="failure")] | length')
+            if [ "$failed" -gt 0 ]; then exit 1; fi
+            sleep 15
+          done
+          exit 1
+      - name: Import foreign package and recover through loopback WebDAV
+        run: node scripts/verify-desktop-transfer.cjs "$TEST_BINARY" --receive
+      - name: Check console isolation on a clean Windows runner
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        run: '"$TEST_BINARY" --ignored --exact modules::antigravity_background::windows::tests::forced_console_descendant_uses_the_private_desktop --test-threads=1'

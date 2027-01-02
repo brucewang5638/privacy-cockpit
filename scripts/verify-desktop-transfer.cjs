@@ -1,0 +1,357 @@
+// 用真实导入器、隔离的账号库、独立 WebDAV 和 Claude Code 的下一次请求核验迁移。
+// 只传入本地测试二进制和客户端路径，不接受个人账号、服务地址或登录信息。
+require('tsx/cjs');
+const assert = require('node:assert/strict');
+const { execFile, spawn, spawnSync } = require('node:child_process');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { createInterface } = require('node:readline');
+const { createTransport, openTransport, restoreTransport } = require('../src/services/selectedAccountTransfer.ts');
+const { inspectFullEnvironmentBackup, importFullEnvironmentBackup } = require('../src/services/fullEnvironmentBackupService.ts');
+const { groupsFor, restoreGroups } = require('../src/services/portableAccountGroups.ts');
+const { exportPortableAccount, importPortableAccount } = require('../src/services/accountTransferService.ts');
+const { invalidateCodexModelProviderCache } = require('../src/services/codexModelProviderService.ts');
+const { mockIPC, clearMocks } = require('@tauri-apps/api/mocks');
+
+const binary = fs.realpathSync(process.argv[2]);
+const mode = process.argv[3];
+const exchange = mode === '--send' || mode === '--receive';
+const claude = exchange ? undefined : fs.realpathSync(mode);
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-delivery-')));
+const [source, target, restored] = ['source', 'target', 'restored'].map(name => path.join(root, name));
+const code = 'claude_manager';
+const password = 'fixture only password';
+const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+const write = (file, data) => fs.writeFileSync(file, JSON.stringify(data));
+function scoped(store) {
+  return {
+    COCKPIT_TRANSFER_TEST_ROOT: root, COCKPIT_TOOLS_DATA_DIR: store, COCKPIT_TOOLS_TEST_DATA_DIR: store,
+    HOME: store, USERPROFILE: store, APPDATA: store, LOCALAPPDATA: store,
+    TEMP: store, TMP: store, TMPDIR: store, XDG_CONFIG_HOME: store, XDG_DATA_HOME: store,
+    CODEX_HOME: path.join(store, 'codex'), CLAUDE_CONFIG_DIR: path.join(store, 'code'),
+    SystemRoot: process.env.SystemRoot, COMSPEC: process.env.COMSPEC, PATH: process.env.PATH,
+    HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1',
+  };
+}
+
+// 每次操作单独启动，读取结果不能复用上次进程的内存数据。
+function step(store, action, data = {}) {
+  const result = path.join(store, 'result.json');
+  fs.rmSync(result, { force: true });
+  write(path.join(store, 'step.json'), { ...data, action });
+  const child = spawnSync(binary, ['commands::system::delivery_tests::isolated_transfer_step',
+    '--ignored', '--exact', '--test-threads=1'], {
+    cwd: store, env: scoped(store), encoding: 'utf8', windowsHide: true, timeout: 45000,
+  });
+  if (child.status !== 0 || !child.stdout.includes('1 passed')) {
+    const location = child.stdout?.match(/panicked at ([^:\r\n]+:\d+:\d+)/)?.[1];
+    throw Error(action + ' failed ' + (location ?? child.error?.code ?? ''));
+  }
+  return read(result);
+}
+
+async function startDav(server) {
+  const lines = createInterface({ input: server.stdout });
+  const timer = setTimeout(() => server.kill(), 15000);
+  try {
+    for await (const line of lines) {
+      if (/^\d+$/.test(line)) return Number(line);
+    }
+    throw Error('无法启动本机 WebDAV，请检查 WsgiDAV 和 cheroot 依赖');
+  } finally { clearTimeout(timer); lines.close(); }
+}
+
+function sample(label, url) {
+  return label === 'codex' ? {
+    id: 'codex-fixture', email: 'fixture', created_at: 1, last_used: 1,
+    auth_mode: 'apikey', openai_api_key: 'sk-synthetic-test-only-00000000000000',
+    api_provider_mode: 'custom', api_provider_name: 'Example', api_base_url: 'https://example.invalid/v1',
+    api_model_catalog: ['model-1'], api_model_mappings: [{ client_model: 'alias', upstream_model: 'model-1' }],
+    api_model_context_windows: { 'model-1': 64000 }, api_instance_access_mode: 'direct',
+    api_startup_model: 'model-1', api_wire_api: 'responses', tokens: { access_token: '', id_token: '' },
+  } : {
+    email: 'Fixture ' + label, api_key: 'sk-ant-test-only-' + label, api_base_url: url,
+    api_provider_name: 'Local', api_extra_env: { COCKPIT_TEST_LABEL: label },
+    ...(label === 'gateway'
+      ? { auth_mode: 'desktop_gateway', desktop_gateway_models: ['claude-sonnet-4-6'] }
+      : { auth_mode: 'api_key', api_key_field: 'ANTHROPIC_API_KEY', api_model_catalog: ['claude-sonnet-4-6'] }),
+  };
+}
+
+const { restoreAccountPolicy } = require('../src/services/accountPolicyRestore.ts');
+const { readStoredPrivacyProfile, useAccountPrivacyStore } = require('../src/stores/privacy/useAccountPrivacyStore.ts');
+const policy = { networkPolicy: 'dedicated_egress', useCustomProxy: false, proxyUrl: '', telemetryBlocked: true };
+const exported = (store, platform, id) => step(store, 'export', { platform, id });
+function verifyFields(expected, actual) {
+  for (const field of Object.keys(expected)) {
+    if (['created_at', 'last_used', 'token_updated_at', 'desktop_gateway_config_id',
+      'claude_credentials_raw', 'claude_config_raw'].includes(field)) continue;
+    assert.ok(require('node:util').isDeepStrictEqual(expected[field], actual[field]), '字段不一致 ' + field);
+  }
+}
+
+// 分组转给真实存储命令。隐私设置仅模拟桌面 IPC 和 WebView 存储，不访问本机系统钥匙串。
+function useStore(store) {
+  invalidateCodexModelProviderCache();
+  const policies = new Map();
+  const storage = new Map();
+  global.window = { localStorage: {
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+  } };
+  useAccountPrivacyStore.setState({ profiles: {} });
+  mockIPC((command, args) => {
+    if (['load_account_group_snapshot', 'save_codex_account_groups', 'save_platform_account_groups'].includes(command)) {
+      return step(store, command, args);
+    }
+    if (command === 'export_claude_accounts' || command === 'export_codex_accounts') {
+      const platform = command === 'export_claude_accounts' ? code : 'codex';
+      const ids = args.accountIds;
+      assert.equal(ids.length, 1);
+      const json = exported(store, platform, ids[0]);
+      return { json, requestedIds: ids, exported: JSON.parse(json).length, exportedIds: ids, failedIds: [], excludedIds: [] };
+    }
+    if (command === 'import_claude_from_json' || command === 'import_codex_from_json') {
+      const platform = command === 'import_claude_from_json' ? code : 'codex';
+      const imported = JSON.parse(args.jsonContent).map(row => {
+        const id = step(store, 'import', { platform, text: JSON.stringify([row]) });
+        return JSON.parse(exported(store, platform, id))[0];
+      });
+      return platform === code ? { imported, failed: [] } : imported;
+    }
+    const providers = path.join(store, 'codex_model_providers.json');
+    if (command === 'load_codex_model_providers') return fs.existsSync(providers) ? fs.readFileSync(providers, 'utf8') : '[]';
+    if (command === 'save_codex_model_providers') return fs.writeFileSync(providers, args.data);
+    if (command === 'privacy_list_account_egress_policies') return [...policies.values()];
+    if (command === 'privacy_save_account_egress_policy') {
+      const saved = { ...args.input, hasCredentials: false, proxyHostUrl: '' };
+      policies.set(saved.platformId + ':' + saved.accountId, saved);
+      return saved;
+    }
+    throw Error('unexpected IPC ' + command);
+  });
+  return {
+    exportOne: exportPortableAccount,
+    groupsFor, restoreGroups, settingsFor: ({ platformId, id }) => {
+      const { networkPolicy, useCustomProxy, proxyUrl, telemetryBlocked } = readStoredPrivacyProfile(platformId, id);
+      return { networkPolicy, useCustomProxy, proxyUrl, telemetryBlocked };
+    },
+    restoreSettings: restoreAccountPolicy,
+    restoreMetadata: async (platform, id, { tags, note }) => step(store, 'metadata', { platform, id, tags, text: note }),
+    importOne: importPortableAccount,
+  };
+}
+
+async function verifyMigration(url) {
+  const from = useStore(source);
+  const selected = [];
+  for (const label of ['A', 'B', 'gateway', 'codex']) {
+    const platformId = label === 'codex' ? 'codex' : code;
+    const row = sample(label, url);
+    const id = await from.importOne(platformId, JSON.stringify([row]));
+    const extras = { tags: ['工作', label], note: process.platform + ' 备注 ' + label };
+    await from.restoreMetadata(platformId, id, extras);
+    await restoreGroups(platformId, id, ['组 ' + label]);
+    await restoreAccountPolicy(platformId, id, label, policy);
+    const saved = JSON.parse(exported(source, platformId, id))[0];
+    assert.ok(saved.tags.includes(label) && saved.account_note === extras.note);
+    if (platformId === 'codex') {
+      assert.deepEqual(saved.api_model_mappings, row.api_model_mappings);
+      assert.deepEqual(saved.api_model_context_windows, row.api_model_context_windows);
+    } else {
+      assert.deepEqual(saved.api_extra_env, row.api_extra_env);
+    }
+    selected.push({ platformId, id, label, extras });
+  }
+  const other = JSON.stringify([sample('other', url)]);
+  await from.importOne(code, other);
+  const pack = await createTransport(selected, password, from);
+  assert.ok(!pack.includes('test-only') && !pack.includes('备注'));
+  await assert.rejects(openTransport(pack, password + 'x'));
+  const broken = JSON.parse(pack);
+  broken.payload = (broken.payload[0] === 'A' ? 'B' : 'A') + broken.payload.slice(1);
+  await assert.rejects(openTransport(JSON.stringify(broken), password));
+  const entries = await openTransport(pack, password);
+  assert.equal(entries.length, selected.length);
+  assert.ok(!JSON.stringify(entries).includes('test-only-other'));
+  clearMocks();
+  if (mode === '--send') {
+    // 只输出脚本本次生成的合成样本，不枚举已有账号目录，不上传临时用户文件。
+    fs.writeFileSync('fixture.songsong', pack, { flag: 'wx' });
+    console.log('PASS prepared', process.platform, entries.length);
+    return;
+  }
+  const into = useStore(target);
+  const excluded = await into.importOne(code, other);
+  const untouched = exported(target, code, excluded);
+  const ids = new Map();
+  for (const pass of ['new', 'existing']) {
+    const report = await restoreTransport(entries, into);
+    assert.deepEqual(report, { imported: entries.length, warnings: [] });
+    for (const entry of entries) {
+      const { platformId, id, label } = entry;
+      const original = JSON.parse(entry.raw)[0];
+      const current = JSON.parse(exported(target, platformId, id))[0];
+      verifyFields(original, current);
+      assert.deepEqual(await groupsFor(platformId, id), ['组 ' + label]);
+      assert.deepEqual(into.settingsFor(entry), policy);
+      ids.set(label, current.id);
+    }
+    assert.equal(exported(target, code, excluded), untouched);
+    console.log('PASS selected', pass, entries.length, 'accounts, groups, policies, unselected unchanged');
+  }
+  // 由接收端重新打包，再回到原库复核，避免只证明单向写入。
+  const back = await openTransport(await createTransport(selected, password, into), password);
+  clearMocks();
+  const original = useStore(source);
+  assert.deepEqual(await restoreTransport(back, original), { imported: entries.length, warnings: [] });
+  for (const entry of entries) {
+    verifyFields(JSON.parse(entry.raw)[0], JSON.parse(exported(source, entry.platformId, entry.id))[0]);
+    assert.deepEqual(await groupsFor(entry.platformId, entry.id), ['组 ' + entry.label]);
+  }
+  console.log('PASS return migration', back.length, 'accounts');
+  clearMocks();
+  return { entries, ids };
+}
+
+async function verifySwitch(accounts, url, requests) {
+  const directory = scoped(target).CLAUDE_CONFIG_DIR;
+  fs.mkdirSync(directory, { recursive: true });
+  const settings = path.join(directory, 'settings.json');
+  write(settings, { env: { KEEP_ME: 'original' }, language: 'english' });
+  const marker = path.join(target, 'project.txt');
+  fs.writeFileSync(marker, 'retain project');
+  for (const label of ['A', 'B', 'A']) {
+    step(target, 'switch-code', { id: accounts.get(label) });
+    const config = read(settings);
+    assert.equal(config.env.KEEP_ME, 'original');
+    assert.equal(config.language, 'english');
+    assert.equal(config.env.ANTHROPIC_BASE_URL, url);
+    assert.equal(config.env.COCKPIT_TEST_LABEL, label);
+    assert.ok(config.env.ANTHROPIC_API_KEY === sample(label, url).api_key);
+    requests.length = 0;
+    const env = { ...scoped(target), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_MAX_RETRIES: '0' };
+    // 不给客户端注入密钥或服务地址，避免环境变量覆盖切号后生成的配置。
+    await new Promise((resolve, reject) => {
+      const child = execFile(claude, ['--print', '--no-session-persistence', '--tools', '',
+        '--strict-mcp-config', '--setting-sources', 'user', '--permission-mode', 'dontAsk',
+        '--model', 'claude-sonnet-4-6', 'fixture request ' + label],
+      { cwd: target, env, windowsHide: true, timeout: 50000 }, error => {
+        if (error?.killed || error?.code === 'ENOENT') reject(Error('Claude Code 未完成'));
+        else resolve();
+      });
+      child.stdin.end();
+    });
+    assert.ok(requests.length && requests.every(id => id === label), 'Claude Code 请求与目标账号不符');
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'retain project');
+    console.log('PASS Claude Code', label, 'requests', requests.length);
+  }
+}
+
+async function verifyDav(port, entries) {
+  const platforms = {};
+  const profiles = {};
+  for (const { platformId, id, raw, policy: saved } of entries) {
+    const section = platforms[platformId] ??= { account_count: 0, exported_data: [] };
+    section.exported_data.push(JSON.parse(raw)[0]);
+    section.account_count++;
+    profiles[platformId + ':' + id] = { platformId, accountId: id, ...saved };
+  }
+  const text = JSON.stringify({
+    schema: 'cockpit-tools.data-transfer', version: 1, sections: { accounts: true, config: false },
+    accounts: { schema: 'cockpit-tools.account-transfer', version: 1, platforms },
+    privacy_cockpit_extras: { accountPrivacyProfiles: profiles },
+  });
+  step(source, 'denied', { port });
+  step(source, 'upload', { port, text });
+  const downloaded = step(restored, 'read', { port });
+  assert.ok(downloaded === text);
+  assert.equal(inspectFullEnvironmentBackup(downloaded).accountCount, entries.length);
+  const into = useStore(restored);
+  const report = await importFullEnvironmentBackup(downloaded);
+  assert.equal(report.importedAccountCount, entries.length);
+  assert.deepEqual(report.warnings, []);
+  assert.ok(report.restoredPrivacyExtras);
+  for (const entry of entries) {
+    verifyFields(JSON.parse(entry.raw)[0], JSON.parse(exported(restored, entry.platformId, entry.id))[0]);
+    assert.deepEqual(into.settingsFor(entry), policy);
+  }
+  clearMocks();
+  // 模拟远端同长度损坏，原文仍然是合法 JSON，错误必须在恢复前被发现。
+  const file = path.join(root, 'dav', 'roundtrip', '工作台 备份', 'cockpit_manual_backup_full_roundtrip.zip');
+  const bytes = fs.readFileSync(file);
+  const at = bytes.indexOf('Fixture A');
+  assert.ok(at > 0);
+  bytes[at] = 88;
+  fs.writeFileSync(file, bytes);
+  step(restored, 'reject', { port });
+  step(source, 'cleanup', { port });
+  assert.ok(!fs.existsSync(file));
+  console.log('PASS WebDAV auth, Unicode path, upload, list, read, restore, damaged payload rejected, delete');
+}
+
+async function receive() {
+  const peer = process.platform === 'win32' ? 'darwin' : 'win32';
+  const entries = await openTransport(fs.readFileSync('incoming/fixture.songsong', 'utf8'), password);
+  assert.deepEqual(entries.map(item => item.label), ['A', 'B', 'gateway', 'codex']);
+  const into = useStore(target);
+  const report = await restoreTransport(entries, into);
+  assert.deepEqual(report, { imported: entries.length, warnings: [] });
+  for (const entry of entries) {
+    const expected = JSON.parse(entry.raw)[0];
+    assert.equal(expected.account_note, peer + ' 备注 ' + entry.label);
+    verifyFields(expected, JSON.parse(exported(target, entry.platformId, entry.id))[0]);
+    assert.deepEqual(await groupsFor(entry.platformId, entry.id), ['组 ' + entry.label]);
+    assert.deepEqual(into.settingsFor(entry), policy);
+  }
+  clearMocks();
+  console.log('PASS', peer, '->', process.platform, entries.length, 'accounts');
+  return entries;
+}
+
+async function main() {
+  fs.writeFileSync(path.join(root, 'fixture-only'), '');
+  for (const store of [source, target, restored]) fs.mkdirSync(store);
+  if (mode === '--send') {
+    try { await verifyMigration('http://127.0.0.1:1'); }
+    finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+    return;
+  }
+  const requests = [];
+  const receiver = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url.split('?')[0] === '/v1/messages') {
+      requests.push(['A', 'B'].find(label => req.headers['x-api-key'] === sample(label, '').api_key));
+    }
+    req.resume();
+    res.writeHead(400, { 'Content-Type': 'application/json', Connection: 'close' });
+    res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'synthetic stop' } }));
+  });
+  const server = spawn(process.env.PYTHON || 'python', ['-B', '-u', path.join(__dirname, 'fixtures', 'loopback-webdav.py')], {
+    cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'],
+    env: { ...scoped(root), PYTHONPATH: process.env.PYTHONPATH },
+  });
+  const exited = once(server, 'close');
+  try {
+    const port = await startDav(server);
+    if (mode === '--receive') {
+      await verifyDav(port, await receive());
+      return;
+    }
+    receiver.listen(0, '127.0.0.1');
+    await once(receiver, 'listening');
+    const url = 'http://127.0.0.1:' + receiver.address().port;
+    const { entries, ids } = await verifyMigration(url);
+    await verifySwitch(ids, url, requests);
+    await verifyDav(port, entries);
+  } finally {
+    receiver.close();
+    server.kill();
+    await exited;
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+main().catch(error => { console.error(error.message, error.stack?.split('\n')[1]); process.exitCode = 1; });

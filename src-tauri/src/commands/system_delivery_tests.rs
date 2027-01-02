@@ -81,6 +81,26 @@ async fn isolated_transfer_step() {
             }
             Value::Null
         }
+        "load_account_group_snapshot"
+        | "save_codex_account_groups"
+        | "save_platform_account_groups" => {
+            let platform = if claude { "claude_manager" } else { "codex" }.to_string();
+            if request["action"] == "load_account_group_snapshot" {
+                json!(
+                    crate::commands::account::load_account_group_snapshot(platform)
+                        .await
+                        .unwrap()
+                )
+            } else {
+                json!(crate::commands::account::save_platform_account_groups(
+                    platform,
+                    request["data"].as_str().unwrap().to_string(),
+                    request["expectedRevision"].as_u64(),
+                )
+                .await
+                .unwrap())
+            }
+        }
         "switch-code" => {
             let row = claude_account::load_account(id).unwrap();
             assert!(row
@@ -91,7 +111,7 @@ async fn isolated_transfer_step() {
             claude_account::inject_to_claude_config(id, Some(&store.join("code"))).unwrap();
             Value::Null
         }
-        operation @ ("upload" | "read" | "cleanup" | "denied") => {
+        operation @ ("upload" | "read" | "reject" | "cleanup" | "denied") => {
             let port = u16::try_from(request["port"].as_u64().unwrap()).unwrap();
             let password = if operation == "denied" {
                 "wrong"
@@ -116,13 +136,19 @@ async fn isolated_transfer_step() {
                         .unwrap();
                 client.upload_backup_bytes(file, bytes).await.unwrap();
                 Value::Null
-            } else if operation == "read" {
+            } else if operation == "read" || operation == "reject" {
                 let files = client.list_remote_backups().await.unwrap();
                 assert_eq!(files.len(), 1);
                 assert_eq!(files[0].file_name, file);
                 let bytes = client.read_remote_backup_bytes(file).await.unwrap();
                 assert_eq!(bytes.len() as u64, files[0].size_bytes);
-                json!(backup_json_from_zip_bytes(&bytes).unwrap())
+                let snapshot = backup_json_from_zip_bytes(&bytes);
+                if operation == "reject" {
+                    assert!(snapshot.is_err());
+                    Value::Null
+                } else {
+                    json!(snapshot.unwrap())
+                }
             } else {
                 client.delete_remote_backup(file).await.unwrap();
                 assert!(client.list_remote_backups().await.unwrap().is_empty());
